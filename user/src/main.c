@@ -404,32 +404,50 @@ static int cmd_trace(int argc, char **argv) {
 		return 1;
 	}
 
+	const uint32_t flush_thresh = drain_cap - (256u * 1024u);
+	uint32_t cur_filled = 0;
 	uint64_t total_bytes = 0;
 	uint64_t total_dropped = 0;
 	uint64_t start_sec = monotonic_sec();
 	uint32_t idle_polls = 0;
+	uint32_t flush_idle = 0;
 	int header_bound = !deferred;
 
 	while (!g_stop_signal && cur_buf) {
 		uint32_t written = 0;
 		uint32_t dropped = 0;
-		rc = kt_client_drain(cur_buf, drain_cap, &written, &dropped);
+		rc = kt_client_drain(cur_buf + cur_filled, drain_cap - cur_filled,
+			&written, &dropped);
+		total_dropped += dropped;
 		if (rc == 0 && written > 0) {
-			kt_writer_commit(&writer, cur_idx, written);
+			cur_filled += written;
 			total_bytes += written;
 			idle_polls = 0;
-			cur_buf = kt_writer_acquire(&writer, &cur_idx);
-			if (!cur_buf) {
-				total_dropped += dropped;
-				break;
+			flush_idle = 0;
+			if (cur_filled >= flush_thresh) {
+				kt_writer_commit(&writer, cur_idx, cur_filled);
+				cur_filled = 0;
+				cur_buf = kt_writer_acquire(&writer, &cur_idx);
+				if (!cur_buf)
+					break;
 			}
 		}
-		total_dropped += dropped;
 
 		if (duration_sec > 0 && monotonic_sec() - start_sec >= duration_sec)
 			break;
 
 		if (written == 0) {
+			if (cur_filled > 0) {
+				flush_idle++;
+				if (flush_idle >= 25u) {
+					kt_writer_commit(&writer, cur_idx, cur_filled);
+					cur_filled = 0;
+					flush_idle = 0;
+					cur_buf = kt_writer_acquire(&writer, &cur_idx);
+					if (!cur_buf)
+						break;
+				}
+			}
 			idle_polls++;
 			if (idle_polls >= 25u) {
 				struct ktrace_status_rsp st;
@@ -457,16 +475,25 @@ static int cmd_trace(int argc, char **argv) {
 	for (int flush = 0; flush < 64 && cur_buf; flush++) {
 		uint32_t written = 0;
 		uint32_t dropped = 0;
-		if (kt_client_drain(cur_buf, drain_cap, &written, &dropped) != 0 || written == 0)
+		if (kt_client_drain(cur_buf + cur_filled, drain_cap - cur_filled,
+			&written, &dropped) != 0 || written == 0)
 			break;
-		kt_writer_commit(&writer, cur_idx, written);
+		cur_filled += written;
 		total_bytes += written;
 		total_dropped += dropped;
-		cur_buf = kt_writer_acquire(&writer, &cur_idx);
+		if (cur_filled >= flush_thresh) {
+			kt_writer_commit(&writer, cur_idx, cur_filled);
+			cur_filled = 0;
+			cur_buf = kt_writer_acquire(&writer, &cur_idx);
+		}
 	}
 
-	if (cur_buf)
-		kt_writer_recycle(&writer, cur_idx);
+	if (cur_buf) {
+		if (cur_filled > 0)
+			kt_writer_commit(&writer, cur_idx, cur_filled);
+		else
+			kt_writer_recycle(&writer, cur_idx);
+	}
 
 	struct ktrace_status_rsp final_st;
 	memset(&final_st, 0, sizeof(final_st));

@@ -60,6 +60,10 @@ static int resolve_symbols(void) {
 		(kt_file_path_fn_t)kallsyms_lookup_name("file_path");
 	g_kapi.syms.d_path =
 		(kt_d_path_fn_t)kallsyms_lookup_name("d_path");
+	g_kapi.syms.on_each_cpu =
+		(kt_on_each_cpu_fn_t)kallsyms_lookup_name("on_each_cpu");
+	g_kapi.syms.smp_call_function =
+		(kt_on_each_cpu_fn_t)kallsyms_lookup_name("smp_call_function");
 
 	if (!g_kapi.syms.single_step_handler ||
 	    !g_kapi.syms.breakpoint_handler ||
@@ -185,6 +189,23 @@ void kapi_kvfree(const void *addr) {
 		g_kapi.syms.kvfree(addr);
 }
 
+int kapi_copy_from_user_bytes(void *dst, const void *src, size_t len) {
+	void *tmp;
+
+	if (!dst || !src || !len)
+		return -EINVAL;
+	if (g_kapi.syms.copy_from_user_nofault &&
+	    g_kapi.syms.copy_from_user_nofault(dst, src, len) == 0)
+		return 0;
+	tmp = kapi_memdup_user(src, len);
+	if (!tmp || IS_ERR(tmp))
+		return tmp ? (int)PTR_ERR(tmp) : -EFAULT;
+	memcpy(dst, tmp, len);
+	memset(tmp, 0, len);
+	kapi_kvfree(tmp);
+	return 0;
+}
+
 int kapi_copy_to_user_bytes(void *dst, const void *src, int len) {
 	return compat_copy_to_user(dst, src, len);
 }
@@ -235,6 +256,22 @@ uint64_t kapi_timestamp(void) {
 void kapi_sync_rcu(void) {
 	if (g_kapi.syms.synchronize_rcu)
 		g_kapi.syms.synchronize_rcu();
+}
+
+void kapi_on_each_cpu(kt_smp_call_fn_t fn, void *info) {
+	uint64_t flags;
+
+	if (!fn)
+		return;
+	if (g_kapi.syms.on_each_cpu) {
+		g_kapi.syms.on_each_cpu(fn, info, 1);
+		return;
+	}
+	if (g_kapi.syms.smp_call_function)
+		g_kapi.syms.smp_call_function(fn, info, 1);
+	flags = kapi_irq_save();
+	fn(info);
+	kapi_irq_restore(flags);
 }
 
 int kapi_fd_basename(int32_t fd, char *out, size_t out_size) {

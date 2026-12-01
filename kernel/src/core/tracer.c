@@ -31,17 +31,6 @@ static uint32_t g_hooks_installed;
 static int g_mmap_hooked;
 static int g_mmap_is_fp;
 
-static inline uint64_t kt_irq_save(void) {
-	uint64_t flags;
-
-	asm volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(flags) :: "memory");
-	return flags;
-}
-
-static inline void kt_irq_restore(uint64_t flags) {
-	asm volatile("msr daif, %0" :: "r"(flags) : "memory");
-}
-
 static int hook_gate_enter(void) {
 	__atomic_add_fetch(&g_hook_active, 1, __ATOMIC_ACQ_REL);
 	return __atomic_load_n(&g_hook_accepting, __ATOMIC_ACQUIRE) != 0;
@@ -192,14 +181,19 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	uint64_t mask = 0;
 	uint32_t count = 0;
 	uint32_t i;
-	uint16_t cpu = kapi_cpu_id();
+	uint64_t irq_flags;
+	uint16_t cpu;
 	struct ktrace_record_hdr hdr;
 	int full;
+	int push_rc;
 
 	for (i = 0; i < 31u; i++)
 		cur[i] = regs->regs[i];
 	cur[31] = regs->sp;
 	cur[32] = regs->pstate;
+
+	irq_flags = kapi_irq_save();
+	cpu = kapi_cpu_id();
 
 	full = force_full || !slot->has_prev_regs ||
 		(slot->last_cpu != cpu) ||
@@ -229,7 +223,10 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	hdr.flags = flags;
 	hdr.reserved = 0;
 
-	if (ring_push_record(cpu, &hdr, vals, count) == 0) {
+	push_rc = ring_push_record(cpu, &hdr, vals, count);
+	kapi_irq_restore(irq_flags);
+
+	if (push_rc == 0) {
 		memcpy(slot->prev_regs, cur, sizeof(cur));
 		slot->last_cpu = cpu;
 		slot->has_prev_regs = 1;
@@ -647,7 +644,7 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 	__atomic_store_n(&g_resolved_entry_pc, entry_pc, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_target_pid, tgid, __ATOMIC_RELEASE);
 
-	irq_flags = kt_irq_save();
+	irq_flags = kapi_irq_save();
 	if (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
 		if (entry_pc) {
 			hwbp_set_current(KT_HWBP_SLOT_MAIN, entry_pc);
@@ -658,7 +655,7 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 				kapi_enable_single_step(current);
 		}
 	}
-	kt_irq_restore(irq_flags);
+	kapi_irq_restore(irq_flags);
 
 	logi("mmap auto-attach pid=%d file=%s base=0x%llx entry=0x%llx ranges=%u\n",
 		tgid, name_buf,
@@ -863,6 +860,7 @@ int tracer_stop(void) {
 		logi("trace stopped total_steps=%llu dropped=%llu\n",
 			(unsigned long long)__atomic_load_n(&g_total_steps, __ATOMIC_RELAXED),
 			(unsigned long long)ring_dropped_total());
+	hwbp_clear_all_cpus();
 	return 0;
 }
 

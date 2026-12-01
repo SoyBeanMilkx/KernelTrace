@@ -5,7 +5,7 @@
 
 #include "btf.h"
 
-#define KT_MAX_CPU_MAP 12u
+#define KT_MAX_CPU_MAP 16u
 #define KT_PIDTYPE_PID 0
 #define KT_PIDTYPE_TGID 1
 
@@ -30,6 +30,8 @@ typedef struct file *(*kt_fget_fn_t)(unsigned int fd);
 typedef void (*kt_fput_fn_t)(struct file *file);
 typedef char *(*kt_file_path_fn_t)(struct file *filp, char *buf, int buflen);
 typedef char *(*kt_d_path_fn_t)(const struct path *path, char *buf, int buflen);
+typedef void (*kt_smp_call_fn_t)(void *info);
+typedef void (*kt_on_each_cpu_fn_t)(kt_smp_call_fn_t func, void *info, int wait);
 
 struct kt_spinlock {
 	uint8_t storage[64];
@@ -55,6 +57,8 @@ struct kt_kapi_syms {
 	kt_fput_fn_t fput;
 	kt_file_path_fn_t file_path;
 	kt_d_path_fn_t d_path;
+	kt_on_each_cpu_fn_t on_each_cpu;
+	kt_on_each_cpu_fn_t smp_call_function;
 };
 
 struct kt_kapi_ctx {
@@ -81,7 +85,19 @@ void *kapi_vzalloc(unsigned long size);
 void kapi_vfree(const void *addr);
 void *kapi_memdup_user(const void *src, size_t len);
 void kapi_kvfree(const void *addr);
+int kapi_copy_from_user_bytes(void *dst, const void *src, size_t len);
 int kapi_copy_to_user_bytes(void *dst, const void *src, int len);
+
+static inline uint64_t kapi_irq_save(void) {
+	uint64_t flags;
+
+	asm volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(flags) :: "memory");
+	return flags;
+}
+
+static inline void kapi_irq_restore(uint64_t flags) {
+	asm volatile("msr daif, %0" :: "r"(flags) : "memory");
+}
 
 void kapi_spin_init(struct kt_spinlock *lock);
 unsigned long kapi_spin_lock_irqsave(struct kt_spinlock *lock);
@@ -90,6 +106,7 @@ void kapi_spin_unlock_irqrestore(struct kt_spinlock *lock, unsigned long flags);
 uint16_t kapi_cpu_id(void);
 uint64_t kapi_timestamp(void);
 void kapi_sync_rcu(void);
+void kapi_on_each_cpu(kt_smp_call_fn_t fn, void *info);
 int kapi_fd_basename(int32_t fd, char *out, size_t out_size);
 
 #endif

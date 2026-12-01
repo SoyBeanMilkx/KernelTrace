@@ -2,7 +2,6 @@
 
 #include <abi.h>
 #include <kputils.h>
-#include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/string.h>
 #include <log.h>
@@ -97,48 +96,41 @@ static int dispatch_rpc(const struct ktrace_req_hdr *req, struct ktrace_rsp_hdr 
 
 static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 	unsigned long rsp_addr, unsigned long rsp_size) {
-	struct ktrace_req_hdr *req = 0;
-	struct ktrace_rsp_hdr *rsp = 0;
+	union kt_rpc_req req_buf;
+	union kt_rpc_rsp rsp_buf;
+	struct ktrace_req_hdr *req = &req_buf.hdr;
+	struct ktrace_rsp_hdr *rsp = &rsp_buf.hdr;
 	uint32_t need_req;
 	uint32_t need_rsp;
 	int status;
 	int copied;
-	long rc = 0;
+	long rc;
 
 	if (current_uid() != 0)
 		return -EPERM;
 
 	if (!req_addr || !rsp_addr ||
-	    req_size < sizeof(struct ktrace_req_hdr) || req_size > KT_RPC_MAX_REQ ||
+	    req_size < sizeof(struct ktrace_req_hdr) || req_size > sizeof(req_buf) ||
 	    rsp_size < sizeof(struct ktrace_rsp_hdr) || rsp_size > KT_RPC_MAX_RSP)
 		return -EINVAL;
 
-	req = kapi_memdup_user((const void *)req_addr, (size_t)req_size);
-	if (!req || IS_ERR(req))
-		return req ? PTR_ERR(req) : -EFAULT;
+	rc = kapi_copy_from_user_bytes(&req_buf, (const void *)req_addr, (size_t)req_size);
+	if (rc)
+		return rc;
 
 	if (req->magic != KTRACE_MAGIC ||
 	    req->abi_major != KTRACE_ABI_MAJOR ||
 	    req->abi_minor > KTRACE_ABI_MINOR ||
 	    req->flags != 0 ||
-	    req->struct_size != req_size) {
-		rc = -EINVAL;
-		goto out_req;
-	}
+	    req->struct_size != req_size)
+		return -EINVAL;
 
 	need_req = expected_req_size(req->op);
 	need_rsp = expected_rsp_size(req->op);
-	if (!need_req || !need_rsp || req_size != need_req) {
-		rc = -EINVAL;
-		goto out_req;
-	}
+	if (!need_req || !need_rsp || req_size != need_req || need_rsp > sizeof(rsp_buf))
+		return -EINVAL;
 
-	rsp = kapi_vzalloc(need_rsp);
-	if (!rsp) {
-		rc = -ENOMEM;
-		goto out_req;
-	}
-
+	memset(&rsp_buf, 0, need_rsp);
 	if (rsp_size < need_rsp) {
 		init_rsp_hdr(rsp, sizeof(*rsp), -ENOSPC);
 		need_rsp = sizeof(*rsp);
@@ -147,15 +139,8 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 		init_rsp_hdr(rsp, need_rsp, status);
 	}
 
-	copied = kapi_copy_to_user_bytes((void *)rsp_addr, rsp, (int)need_rsp);
-	if (copied != (int)need_rsp)
-		rc = -EFAULT;
-
-	kapi_vfree(rsp);
-out_req:
-	memset(req, 0, (size_t)req_size);
-	kapi_kvfree(req);
-	return rc;
+	copied = kapi_copy_to_user_bytes((void *)rsp_addr, &rsp_buf, (int)need_rsp);
+	return copied == (int)need_rsp ? 0 : -EFAULT;
 }
 
 static void prctl_before(hook_fargs5_t *args, void *udata) {

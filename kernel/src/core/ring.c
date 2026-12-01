@@ -8,6 +8,7 @@
 static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
+static uint32_t g_drain_cursor;
 
 static void ring_write_bytes(struct kt_cpu_ring *r, uint64_t pos,
 	const void *src, uint32_t len) {
@@ -60,6 +61,7 @@ int ring_init(void) {
 	memset(g_rings, 0, sizeof(g_rings));
 	g_drain_busy = 0;
 	g_ring_ready = 0;
+	g_drain_cursor = 0;
 
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
 		g_rings[i].data = kapi_vzalloc(KTRACE_RING_CPU_BYTES);
@@ -94,6 +96,7 @@ void ring_exit(void) {
 void ring_reset(void) {
 	uint32_t i;
 
+	g_drain_cursor = 0;
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
 		__atomic_store_n(&g_rings[i].read_pos, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].write_pos, 0, __ATOMIC_RELEASE);
@@ -107,6 +110,7 @@ int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	struct kt_cpu_ring *r;
 	uint32_t payload_bytes;
 	uint32_t rec_len;
+	uint64_t irq_flags;
 	uint64_t w;
 	uint64_t rd;
 
@@ -122,10 +126,12 @@ int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	payload_bytes = reg_count * (uint32_t)sizeof(uint64_t);
 	rec_len = (uint32_t)sizeof(*hdr) + payload_bytes;
 
+	irq_flags = kapi_irq_save();
 	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
 	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
 	if (KTRACE_RING_CPU_BYTES - (w - rd) < rec_len) {
 		__atomic_add_fetch(&r->dropped, 1, __ATOMIC_RELAXED);
+		kapi_irq_restore(irq_flags);
 		return -ENOSPC;
 	}
 
@@ -134,6 +140,7 @@ int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 		ring_write_bytes(r, w + sizeof(*hdr), reg_vals, payload_bytes);
 
 	__atomic_store_n(&r->write_pos, w + rec_len, __ATOMIC_RELEASE);
+	kapi_irq_restore(irq_flags);
 	return 0;
 }
 
@@ -141,7 +148,8 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 	uint32_t *out_written, uint32_t *out_dropped) {
 	uint32_t written = 0;
 	uint32_t dropped_delta = 0;
-	uint32_t cpu;
+	uint32_t start_cpu;
+	uint32_t i;
 	int rc = 0;
 
 	if (out_written)
@@ -156,7 +164,9 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 	if (__atomic_exchange_n(&g_drain_busy, 1u, __ATOMIC_ACQ_REL))
 		return -EBUSY;
 
-	for (cpu = 0; cpu < KTRACE_MAX_CPUS; cpu++) {
+	start_cpu = g_drain_cursor;
+	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
+		uint32_t cpu = (start_cpu + i) & (KTRACE_MAX_CPUS - 1u);
 		struct kt_cpu_ring *r = &g_rings[cpu];
 		uint64_t d;
 		uint64_t rd;
@@ -216,8 +226,10 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 		if (corrupt)
 			__atomic_store_n(&r->read_pos, w, __ATOMIC_RELEASE);
 
-		if (user_buf_size - written < KT_MAX_REC_BYTES)
+		if (user_buf_size - written < KT_MAX_REC_BYTES) {
+			g_drain_cursor = (cpu + 1u) & (KTRACE_MAX_CPUS - 1u);
 			break;
+		}
 	}
 
 done:

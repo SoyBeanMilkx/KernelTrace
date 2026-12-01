@@ -4,7 +4,7 @@
 #include <abi.h>
 #include <ktypes.h>
 
-#define KTRACE_MAX_CPUS 12u
+#define KTRACE_MAX_CPUS 16u
 #define KTRACE_RING_CPU_BYTES (8u * 1024u * 1024u)
 #define KT_RING_MASK (KTRACE_RING_CPU_BYTES - 1u)
 #define KT_MAX_REC_BYTES (sizeof(struct ktrace_record_hdr) + KTRACE_REG_COUNT * sizeof(uint64_t))

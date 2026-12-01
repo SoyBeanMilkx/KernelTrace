@@ -87,8 +87,13 @@ int hwbp_init(void) {
 	return 0;
 }
 
-void hwbp_exit(void) {
+static void clear_all_cpu_cb(void *info) {
+	(void)info;
 	hwbp_clear_all_current();
+}
+
+void hwbp_exit(void) {
+	hwbp_clear_all_cpus();
 }
 
 uint32_t hwbp_slot_count(void) {
@@ -96,12 +101,14 @@ uint32_t hwbp_slot_count(void) {
 }
 
 int hwbp_set_current(enum kt_hwbp_slot slot, uint64_t va) {
+	uint64_t flags;
 	uint16_t cpu;
 	uint32_t reg_idx;
 
 	if ((uint32_t)slot >= g_usable_slots || !va)
 		return -EINVAL;
 
+	flags = kapi_irq_save();
 	cpu = kapi_cpu_id();
 	reg_idx = g_slot_reg[slot];
 
@@ -113,16 +120,19 @@ int hwbp_set_current(enum kt_hwbp_slot slot, uint64_t va) {
 
 	if (cpu < KTRACE_MAX_CPUS)
 		g_cpu_armed_mask[cpu] |= (1u << (uint32_t)slot);
+	kapi_irq_restore(flags);
 	return 0;
 }
 
 void hwbp_clear_current(enum kt_hwbp_slot slot) {
+	uint64_t flags;
 	uint16_t cpu;
 	uint32_t reg_idx;
 
 	if ((uint32_t)slot >= g_usable_slots)
 		return;
 
+	flags = kapi_irq_save();
 	cpu = kapi_cpu_id();
 	reg_idx = g_slot_reg[slot];
 
@@ -132,25 +142,39 @@ void hwbp_clear_current(enum kt_hwbp_slot slot) {
 
 	if (cpu < KTRACE_MAX_CPUS)
 		g_cpu_armed_mask[cpu] &= ~(1u << (uint32_t)slot);
+	kapi_irq_restore(flags);
 }
 
 void hwbp_clear_all_current(void) {
+	uint64_t flags = kapi_irq_save();
+	uint16_t cpu = kapi_cpu_id();
 	uint32_t i;
 
-	for (i = 0; i < g_usable_slots; i++)
-		hwbp_clear_current((enum kt_hwbp_slot)i);
+	for (i = 0; i < g_usable_slots; i++) {
+		write_dbgbcr(g_slot_reg[i], 0ULL);
+		write_dbgbvr(g_slot_reg[i], 0ULL);
+	}
+	asm volatile("isb" ::: "memory");
+	if (cpu < KTRACE_MAX_CPUS)
+		g_cpu_armed_mask[cpu] = 0u;
+	kapi_irq_restore(flags);
+}
+
+void hwbp_clear_all_cpus(void) {
+	kapi_on_each_cpu(clear_all_cpu_cb, 0);
 }
 
 void hwbp_clear_if_armed_current(void) {
+	uint64_t flags = kapi_irq_save();
 	uint16_t cpu = kapi_cpu_id();
 	uint32_t mask;
 	uint32_t i;
 
 	if (cpu >= KTRACE_MAX_CPUS)
-		return;
+		goto out;
 	mask = g_cpu_armed_mask[cpu];
 	if (!mask)
-		return;
+		goto out;
 
 	for (i = 0; i < g_usable_slots; i++) {
 		if (mask & (1u << i)) {
@@ -160,4 +184,6 @@ void hwbp_clear_if_armed_current(void) {
 	}
 	asm volatile("isb" ::: "memory");
 	g_cpu_armed_mask[cpu] = 0u;
+out:
+	kapi_irq_restore(flags);
 }
