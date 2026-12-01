@@ -4,11 +4,8 @@
 #include <linux/string.h>
 #include <log.h>
 
-#include "compat/compat.h"
+#include "kapi/kapi.h"
 #include "ring.h"
-
-#define KT_DBGBCR_EL0_EXEC ((1ULL << 0) | (2ULL << 1) | (0xfULL << 5))
-#define KT_MDSCR_MDE (1ULL << 15)
 
 static uint32_t g_brp_total;
 static uint32_t g_usable_slots;
@@ -105,7 +102,7 @@ int hwbp_set_current(enum kt_hwbp_slot slot, uint64_t va) {
 	if ((uint32_t)slot >= g_usable_slots || !va)
 		return -EINVAL;
 
-	cpu = compat_cpu_id();
+	cpu = kapi_cpu_id();
 	reg_idx = g_slot_reg[slot];
 
 	write_dbgbcr(reg_idx, 0ULL);
@@ -126,7 +123,7 @@ void hwbp_clear_current(enum kt_hwbp_slot slot) {
 	if ((uint32_t)slot >= g_usable_slots)
 		return;
 
-	cpu = compat_cpu_id();
+	cpu = kapi_cpu_id();
 	reg_idx = g_slot_reg[slot];
 
 	write_dbgbcr(reg_idx, 0ULL);
@@ -145,7 +142,7 @@ void hwbp_clear_all_current(void) {
 }
 
 void hwbp_clear_if_armed_current(void) {
-	uint16_t cpu = compat_cpu_id();
+	uint16_t cpu = kapi_cpu_id();
 	uint32_t mask;
 	uint32_t i;
 

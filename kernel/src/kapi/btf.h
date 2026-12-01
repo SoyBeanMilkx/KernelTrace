@@ -1,5 +1,5 @@
-#ifndef KTRACE_COMPAT_BTF_H
-#define KTRACE_COMPAT_BTF_H
+#ifndef KTRACE_KAPI_BTF_H
+#define KTRACE_KAPI_BTF_H
 
 #include <ktypes.h>
 
@@ -75,9 +75,9 @@ struct kt_btf_ctx {
 	int ready;
 };
 
-int compat_btf_init(struct kt_btf_ctx *ctx);
-void compat_btf_exit(struct kt_btf_ctx *ctx);
-int compat_btf_field_offset(const struct kt_btf_ctx *ctx,
+int kapi_btf_init(struct kt_btf_ctx *ctx);
+void kapi_btf_exit(struct kt_btf_ctx *ctx);
+int kapi_btf_field_offset(const struct kt_btf_ctx *ctx,
 	const char *struct_name, const char *field_name, int32_t *out_offset);
 
 #endif

@@ -1,7 +1,7 @@
 #include <kpmodule.h>
 #include <log.h>
 
-#include "compat/compat.h"
+#include "kapi/kapi.h"
 #include "core/control.h"
 #include "core/hwbp.h"
 #include "core/ring.h"
@@ -14,15 +14,15 @@ static long ktrace_init(const char *args, const char *event, void *__user reserv
 	(void)event;
 	(void)reserved;
 
-	rc = compat_init();
+	rc = kapi_init();
 	if (rc) {
-		loge("compat_init failed: %d\n", rc);
+		loge("kapi_init failed: %d\n", rc);
 		return rc;
 	}
 
 	rc = ring_init();
 	if (rc)
-		goto err_compat;
+		goto err_kapi;
 
 	rc = hwbp_init();
 	if (rc)
@@ -46,8 +46,8 @@ err_hwbp:
 	hwbp_exit();
 err_ring:
 	ring_exit();
-err_compat:
-	compat_exit();
+err_kapi:
+	kapi_exit();
 	return rc;
 }
 
@@ -58,7 +58,7 @@ static long ktrace_exit(void *__user reserved) {
 	tracer_exit();
 	hwbp_exit();
 	ring_exit();
-	compat_exit();
+	kapi_exit();
 	logi("exited\n");
 	return 0;
 }

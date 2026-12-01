@@ -3,6 +3,9 @@
 
 #include <ktypes.h>
 
+#define KT_DBGBCR_EL0_EXEC ((1ULL << 0) | (2ULL << 1) | (0xfULL << 5))
+#define KT_MDSCR_MDE (1ULL << 15)
+
 enum kt_hwbp_slot {
 	KT_HWBP_SLOT_MAIN = 0,
 	KT_HWBP_SLOT_ATOMIC_A = 1,

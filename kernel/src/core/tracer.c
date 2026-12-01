@@ -9,38 +9,9 @@
 #include <log.h>
 #include <syscall.h>
 
-#include "compat/compat.h"
+#include "kapi/kapi.h"
 #include "hwbp.h"
 #include "ring.h"
-
-#define DBG_SPSR_SS (1ULL << 21)
-#define KT_ATOMIC_SCAN_MAX 16u
-#define KT_FULL_FRAME_INTERVAL 256u
-#define KT_NR_MMAP 222
-#define KT_PROT_EXEC 4u
-
-enum kt_thread_state {
-	KT_THR_FREE = 0,
-	KT_THR_INITING = 1,
-	KT_THR_STEPPING = 2,
-	KT_THR_SKIP_EXT = 3,
-	KT_THR_SKIP_ATOMIC = 4,
-	KT_THR_SKIP_SVC = 5,
-};
-
-struct kt_thread_slot {
-	int32_t tid;
-	uint32_t state;
-	uint64_t return_va;
-	uint64_t atomic_exit_a;
-	uint64_t atomic_exit_b;
-	uint64_t step_count;
-	uint64_t last_pc;
-	uint32_t same_window_steps;
-	uint16_t last_cpu;
-	uint16_t has_prev_regs;
-	uint64_t prev_regs[KTRACE_REG_COUNT];
-};
 
 static struct ktrace_config_req g_saved_cfg;
 static struct ktrace_config_req g_cfg;
@@ -133,7 +104,7 @@ static int scan_atomic_exits(uint64_t ldxr_pc, uint64_t *exit_a, uint64_t *exit_
 
 	for (i = 1; i < KT_ATOMIC_SCAN_MAX; i++) {
 		uint32_t val = 0;
-		if (compat_read_user_u32_nofault(ldxr_pc + (uint64_t)i * 4u, &val) != 0)
+		if (kapi_read_user_u32_nofault(ldxr_pc + (uint64_t)i * 4u, &val) != 0)
 			return -EFAULT;
 		insns[i] = val;
 		if (is_store_exclusive(val)) {
@@ -221,7 +192,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	uint64_t mask = 0;
 	uint32_t count = 0;
 	uint32_t i;
-	uint16_t cpu = compat_cpu_id();
+	uint16_t cpu = kapi_cpu_id();
 	struct ktrace_record_hdr hdr;
 	int full;
 
@@ -249,7 +220,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 		}
 	}
 
-	hdr.timestamp = compat_timestamp();
+	hdr.timestamp = kapi_timestamp();
 	hdr.pc = regs->pc;
 	hdr.reg_mask = mask;
 	hdr.tid = (uint32_t)slot->tid;
@@ -269,7 +240,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 
 static void disarm_current_thread(struct task_struct *task, struct pt_regs *regs,
 	struct kt_thread_slot *slot) {
-	compat_disable_single_step(task);
+	kapi_disable_single_step(task);
 	hwbp_clear_all_current();
 	if (regs)
 		regs->pstate &= ~DBG_SPSR_SS;
@@ -317,11 +288,11 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		goto out;
 
 	task = current;
-	tgid = compat_task_tgid(task);
+	tgid = kapi_task_tgid(task);
 	if (tgid <= 0 || tgid != __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE))
 		goto out;
 
-	tid = compat_task_pid(task);
+	tid = kapi_task_pid(task);
 	slot = find_thread_slot(tid);
 
 	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
@@ -336,7 +307,7 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 	if (!slot) {
 		slot = acquire_thread_slot(tid);
 		if (!slot) {
-			compat_disable_single_step(task);
+			kapi_disable_single_step(task);
 			regs->pstate &= ~DBG_SPSR_SS;
 			args->skip_origin = 1;
 			args->ret = 0;
@@ -353,7 +324,7 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		goto out;
 	}
 
-	compat_read_user_u32_nofault(regs->pc, &insn);
+	kapi_read_user_u32_nofault(regs->pc, &insn);
 
 	if (g_cfg.loop_limit) {
 		diff = regs->pc >= slot->last_pc ?
@@ -380,7 +351,7 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		if (in_trace_ranges(lr) && hwbp_set_current(KT_HWBP_SLOT_MAIN, lr) == 0) {
 			slot->return_va = lr;
 			__atomic_store_n(&slot->state, KT_THR_SKIP_EXT, __ATOMIC_RELEASE);
-			compat_disable_single_step(task);
+			kapi_disable_single_step(task);
 			regs->pstate &= ~DBG_SPSR_SS;
 			__atomic_add_fetch(&g_ext_skips, 1, __ATOMIC_RELAXED);
 		} else {
@@ -398,7 +369,7 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		if (hwbp_set_current(KT_HWBP_SLOT_MAIN, next_pc) == 0) {
 			slot->return_va = next_pc;
 			__atomic_store_n(&slot->state, KT_THR_SKIP_SVC, __ATOMIC_RELEASE);
-			compat_disable_single_step(task);
+			kapi_disable_single_step(task);
 			regs->pstate &= ~DBG_SPSR_SS;
 			args->skip_origin = 1;
 			args->ret = 0;
@@ -416,7 +387,7 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 			if (exit_b && hwbp_set_current(KT_HWBP_SLOT_ATOMIC_B, exit_b) == 0)
 				slot->atomic_exit_b = exit_b;
 			__atomic_store_n(&slot->state, KT_THR_SKIP_ATOMIC, __ATOMIC_RELEASE);
-			compat_disable_single_step(task);
+			kapi_disable_single_step(task);
 			regs->pstate &= ~DBG_SPSR_SS;
 			__atomic_add_fetch(&g_atomic_skips, 1, __ATOMIC_RELAXED);
 			args->skip_origin = 1;
@@ -452,11 +423,11 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 		goto out;
 
 	task = current;
-	tgid = compat_task_tgid(task);
+	tgid = kapi_task_tgid(task);
 	if (tgid <= 0 || tgid != __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE))
 		goto out;
 
-	tid = compat_task_pid(task);
+	tid = kapi_task_pid(task);
 	pc = regs->pc;
 	slot = find_thread_slot(tid);
 
@@ -479,9 +450,9 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 			slot->atomic_exit_a = 0;
 			slot->atomic_exit_b = 0;
 			__atomic_store_n(&slot->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
-			compat_read_user_u32_nofault(pc, &insn);
+			kapi_read_user_u32_nofault(pc, &insn);
 			emit_record(slot, regs, insn, KTRACE_REC_ATOMIC_SKIP, 1);
-			compat_enable_single_step(task);
+			kapi_enable_single_step(task);
 			regs->pstate |= DBG_SPSR_SS;
 			args->skip_origin = 1;
 			args->ret = 0;
@@ -493,14 +464,14 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 				KTRACE_REC_EXT_RETURN : KTRACE_REC_FULL_REGS;
 			hwbp_clear_current(KT_HWBP_SLOT_MAIN);
 			slot->return_va = 0;
-			compat_read_user_u32_nofault(pc, &insn);
+			kapi_read_user_u32_nofault(pc, &insn);
 			emit_record(slot, regs, insn, rec_flags, 1);
 			if (is_svc_insn(insn) && hwbp_set_current(KT_HWBP_SLOT_MAIN, pc + 4u) == 0) {
 				slot->return_va = pc + 4u;
 				__atomic_store_n(&slot->state, KT_THR_SKIP_SVC, __ATOMIC_RELEASE);
 			} else {
 				__atomic_store_n(&slot->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
-				compat_enable_single_step(task);
+				kapi_enable_single_step(task);
 				regs->pstate |= DBG_SPSR_SS;
 			}
 			args->skip_origin = 1;
@@ -515,9 +486,9 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 		if (slot) {
 			slot->last_pc = pc;
 			slot->same_window_steps = 0;
-			compat_read_user_u32_nofault(pc, &insn);
+			kapi_read_user_u32_nofault(pc, &insn);
 			emit_record(slot, regs, insn, KTRACE_REC_FULL_REGS, 1);
-			compat_enable_single_step(task);
+			kapi_enable_single_step(task);
 			regs->pstate |= DBG_SPSR_SS;
 		}
 		args->skip_origin = 1;
@@ -541,16 +512,16 @@ static void sync_current_task_debug(void) {
 	if (!cur)
 		return;
 
-	tgid = compat_task_tgid(cur);
+	tgid = kapi_task_tgid(cur);
 	if (tgid <= 0 || tgid != __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE))
 		return;
 
-	tid = compat_task_pid(cur);
+	tid = kapi_task_pid(cur);
 	slot = find_thread_slot(tid);
 
 	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
 		if (slot) {
-			compat_disable_single_step(cur);
+			kapi_disable_single_step(cur);
 			release_thread_slot(slot);
 		}
 		return;
@@ -573,7 +544,7 @@ static void sync_current_task_debug(void) {
 	} else {
 		slot = acquire_thread_slot(tid);
 		if (slot)
-			compat_enable_single_step(cur);
+			kapi_enable_single_step(cur);
 	}
 }
 
@@ -635,7 +606,7 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 	if ((g_cfg.cfg_flags & KTRACE_CFG_MATCH_FILE_OFF) &&
 	    file_off != g_cfg.match_file_off)
 		goto out;
-	if (compat_fd_basename(fd, name_buf, sizeof(name_buf)) != 0)
+	if (kapi_fd_basename(fd, name_buf, sizeof(name_buf)) != 0)
 		goto out;
 	if (strcmp(name_buf, g_cfg.match_name) != 0)
 		goto out;
@@ -645,7 +616,7 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 		0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
 		goto out;
 
-	tgid = compat_task_tgid(current);
+	tgid = kapi_task_tgid(current);
 	if (tgid <= 0) {
 		__atomic_store_n(&g_waiting_mmap, 1u, __ATOMIC_RELEASE);
 		goto out;
@@ -682,9 +653,9 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 			hwbp_set_current(KT_HWBP_SLOT_MAIN, entry_pc);
 		} else {
 			struct kt_thread_slot *slot =
-				acquire_thread_slot(compat_task_pid(current));
+				acquire_thread_slot(kapi_task_pid(current));
 			if (slot)
-				compat_enable_single_step(current);
+				kapi_enable_single_step(current);
 		}
 	}
 	kt_irq_restore(irq_flags);
@@ -700,7 +671,7 @@ out:
 }
 
 int tracer_init(void) {
-	const struct kt_compat_ctx *compat = compat_get();
+	const struct kt_kapi_ctx *kapi = kapi_get();
 	hook_err_t err;
 
 	memset(&g_saved_cfg, 0, sizeof(g_saved_cfg));
@@ -720,10 +691,10 @@ int tracer_init(void) {
 	__atomic_store_n(&g_hook_active, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_hook_accepting, 1u, __ATOMIC_RELEASE);
 
-	if (!compat || !compat->ready)
+	if (!kapi || !kapi->ready)
 		return -EINVAL;
 
-	err = hook_wrap(compat->syms.single_step_handler, 3,
+	err = hook_wrap(kapi->syms.single_step_handler, 3,
 		single_step_before, 0, 0);
 	if (err) {
 		loge("hook single_step_handler failed: %d\n", err);
@@ -731,7 +702,7 @@ int tracer_init(void) {
 	}
 	g_hooks_installed |= 1u << 0;
 
-	err = hook_wrap(compat->syms.breakpoint_handler, 3,
+	err = hook_wrap(kapi->syms.breakpoint_handler, 3,
 		breakpoint_before, 0, 0);
 	if (err) {
 		loge("hook breakpoint_handler failed: %d\n", err);
@@ -740,7 +711,7 @@ int tracer_init(void) {
 	}
 	g_hooks_installed |= 1u << 1;
 
-	err = hook_wrap(compat->syms.switch_to, 2,
+	err = hook_wrap(kapi->syms.switch_to, 2,
 		0, switch_to_after, 0);
 	if (err) {
 		loge("hook __switch_to failed: %d\n", err);
@@ -749,8 +720,8 @@ int tracer_init(void) {
 	}
 	g_hooks_installed |= 1u << 2;
 
-	if (compat->syms.schedule_tail) {
-		err = hook_wrap(compat->syms.schedule_tail, 1,
+	if (kapi->syms.schedule_tail) {
+		err = hook_wrap(kapi->syms.schedule_tail, 1,
 			0, schedule_tail_after, 0);
 		if (!err)
 			g_hooks_installed |= 1u << 3;
@@ -774,7 +745,7 @@ int tracer_init(void) {
 }
 
 void tracer_exit(void) {
-	const struct kt_compat_ctx *compat = compat_get();
+	const struct kt_kapi_ctx *kapi = kapi_get();
 
 	tracer_stop();
 	__atomic_store_n(&g_hook_accepting, 0u, __ATOMIC_RELEASE);
@@ -791,21 +762,21 @@ void tracer_exit(void) {
 		g_mmap_is_fp = 0;
 	}
 
-	if (compat) {
-		if ((g_hooks_installed & (1u << 3)) && compat->syms.schedule_tail)
-			hook_unwrap_remove(compat->syms.schedule_tail, 0, schedule_tail_after, 0);
-		if ((g_hooks_installed & (1u << 2)) && compat->syms.switch_to)
-			hook_unwrap_remove(compat->syms.switch_to, 0, switch_to_after, 0);
-		if ((g_hooks_installed & (1u << 1)) && compat->syms.breakpoint_handler)
-			hook_unwrap_remove(compat->syms.breakpoint_handler,
+	if (kapi) {
+		if ((g_hooks_installed & (1u << 3)) && kapi->syms.schedule_tail)
+			hook_unwrap_remove(kapi->syms.schedule_tail, 0, schedule_tail_after, 0);
+		if ((g_hooks_installed & (1u << 2)) && kapi->syms.switch_to)
+			hook_unwrap_remove(kapi->syms.switch_to, 0, switch_to_after, 0);
+		if ((g_hooks_installed & (1u << 1)) && kapi->syms.breakpoint_handler)
+			hook_unwrap_remove(kapi->syms.breakpoint_handler,
 				breakpoint_before, 0, 0);
-		if ((g_hooks_installed & (1u << 0)) && compat->syms.single_step_handler)
-			hook_unwrap_remove(compat->syms.single_step_handler,
+		if ((g_hooks_installed & (1u << 0)) && kapi->syms.single_step_handler)
+			hook_unwrap_remove(kapi->syms.single_step_handler,
 				single_step_before, 0, 0);
 	}
 	g_hooks_installed = 0;
 
-	compat_sync_rcu();
+	kapi_sync_rcu();
 
 	while (__atomic_load_n(&g_hook_active, __ATOMIC_ACQUIRE))
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
@@ -900,7 +871,7 @@ void tracer_prepare_unload(void) {
 }
 
 void tracer_get_status(struct ktrace_status_rsp *out) {
-	const struct kt_compat_ctx *compat = compat_get();
+	const struct kt_kapi_ctx *kapi = kapi_get();
 
 	if (!out)
 		return;
@@ -911,8 +882,8 @@ void tracer_get_status(struct ktrace_status_rsp *out) {
 	out->dropped_records = ring_dropped_total();
 	out->atomic_skips = __atomic_load_n(&g_atomic_skips, __ATOMIC_RELAXED);
 	out->ext_skips = __atomic_load_n(&g_ext_skips, __ATOMIC_RELAXED);
-	out->kernel_version = compat ? compat->kernel_version : 0;
-	out->btf_ready = (compat && compat->btf.ready) ? 1u : 0u;
+	out->kernel_version = kapi ? kapi->kernel_version : 0;
+	out->btf_ready = (kapi && kapi->btf.ready) ? 1u : 0u;
 	out->resolved_pid = __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE);
 	out->waiting_mmap = __atomic_load_n(&g_waiting_mmap, __ATOMIC_ACQUIRE);
 	out->resolved_base = __atomic_load_n(&g_resolved_base, __ATOMIC_ACQUIRE);

@@ -141,7 +141,7 @@ static int find_member_in_type(const struct kt_btf_ctx *ctx,
 	return -ENOENT;
 }
 
-int compat_btf_init(struct kt_btf_ctx *ctx) {
+int kapi_btf_init(struct kt_btf_ctx *ctx) {
 	unsigned long start;
 	unsigned long stop;
 	const struct kt_btf_header *hdr;
@@ -204,12 +204,12 @@ int compat_btf_init(struct kt_btf_ctx *ctx) {
 	return 0;
 }
 
-void compat_btf_exit(struct kt_btf_ctx *ctx) {
+void kapi_btf_exit(struct kt_btf_ctx *ctx) {
 	if (ctx)
 		memset(ctx, 0, sizeof(*ctx));
 }
 
-int compat_btf_field_offset(const struct kt_btf_ctx *ctx,
+int kapi_btf_field_offset(const struct kt_btf_ctx *ctx,
 	const char *struct_name, const char *field_name, int32_t *out_offset) {
 	const struct kt_btf_type *type;
 

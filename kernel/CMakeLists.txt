@@ -17,8 +17,8 @@ set(KPM_SOURCES
 	src/core/ring.c
 	src/core/tracer.c
 	src/core/hwbp.c
-	src/compat/compat.c
-	src/compat/btf.c
+	src/kapi/kapi.c
+	src/kapi/btf.c
 )
 
 add_library(${KPM_NAME}_obj OBJECT ${KPM_SOURCES})
@@ -67,24 +67,66 @@ find_program(LLVM_OPT
 	HINTS "${LLVM_BIN_DIR}"
 	NO_DEFAULT_PATH
 )
-if(NOT LLVM_LINK OR NOT LLVM_OPT)
-	message(FATAL_ERROR "llvm-link and opt must be next to ${CMAKE_C_COMPILER}")
+if(NOT LLVM_LINK)
+	message(FATAL_ERROR "llvm-link must be next to ${CMAKE_C_COMPILER}")
+endif()
+
+find_program(KPM_LINKER
+	NAMES ld.lld ld.lld.exe
+	HINTS "${LLVM_BIN_DIR}"
+	NO_DEFAULT_PATH
+)
+if(NOT KPM_LINKER)
+	set(KPM_LINKER "${CMAKE_LINKER}")
+endif()
+
+find_program(KPM_STRIP
+	NAMES llvm-strip llvm-strip.exe
+	HINTS "${LLVM_BIN_DIR}"
+	NO_DEFAULT_PATH
+)
+if(NOT KPM_STRIP)
+	set(KPM_STRIP "${CMAKE_STRIP}")
+endif()
+
+if(LLVM_OPT)
+	set(KPM_IR_BYPRODUCTS "${KPM_LINKED_IR}" "${KPM_IR}" "${KPM_OBJ}")
+	set(KPM_IR_COMMANDS
+		COMMAND "${LLVM_LINK}" -o "${KPM_LINKED_IR}"
+			$<TARGET_OBJECTS:${KPM_NAME}_obj>
+		COMMAND "${LLVM_OPT}" -passes=internalize,globaldce
+			"${KPM_LINKED_IR}" -o "${KPM_IR}"
+	)
+else()
+	set(KPM_EMPTY_C "${CMAKE_BINARY_DIR}/empty.c")
+	set(KPM_EMPTY_BC "${CMAKE_BINARY_DIR}/empty.bc")
+	if(NOT EXISTS "${KPM_EMPTY_C}")
+		file(WRITE "${KPM_EMPTY_C}" "")
+	endif()
+	set(KPM_IR_BYPRODUCTS "${KPM_EMPTY_BC}" "${KPM_LINKED_IR}" "${KPM_IR}" "${KPM_OBJ}")
+	set(KPM_IR_COMMANDS
+		COMMAND "${CMAKE_C_COMPILER}"
+			"$<TARGET_PROPERTY:${KPM_NAME}_obj,COMPILE_OPTIONS>"
+			-Wno-unused-command-line-argument
+			-c "${KPM_EMPTY_C}" -o "${KPM_EMPTY_BC}"
+		COMMAND "${LLVM_LINK}" -o "${KPM_LINKED_IR}"
+			$<TARGET_OBJECTS:${KPM_NAME}_obj>
+		COMMAND "${LLVM_LINK}" --internalize -o "${KPM_IR}"
+			"${KPM_EMPTY_BC}" "${KPM_LINKED_IR}"
+	)
 endif()
 
 add_custom_command(
 	OUTPUT "${KPM_OUT}"
-	BYPRODUCTS "${KPM_LINKED_IR}" "${KPM_IR}" "${KPM_OBJ}"
-	COMMAND "${LLVM_LINK}" -o "${KPM_LINKED_IR}"
-		$<TARGET_OBJECTS:${KPM_NAME}_obj>
-	COMMAND "${LLVM_OPT}" -passes=internalize,globaldce
-		"${KPM_LINKED_IR}" -o "${KPM_IR}"
+	BYPRODUCTS ${KPM_IR_BYPRODUCTS}
+	${KPM_IR_COMMANDS}
 	COMMAND "${CMAKE_C_COMPILER}"
 		"$<TARGET_PROPERTY:${KPM_NAME}_obj,COMPILE_OPTIONS>"
 		-fno-lto -Wno-unused-command-line-argument
 		-c "${KPM_IR}" -o "${KPM_OBJ}"
-	COMMAND "${CMAKE_LINKER}" -m aarch64linux -r --discard-all
+	COMMAND "${KPM_LINKER}" -m aarch64linux -r --discard-all
 		-T "${MODULE_LDS}" -o "${KPM_OUT}" "${KPM_OBJ}"
-	COMMAND "${CMAKE_STRIP}" --strip-unneeded
+	COMMAND "${KPM_STRIP}" --strip-unneeded
 		--remove-section=.comment --remove-section=.note.GNU-stack
 		"${KPM_OUT}"
 	DEPENDS $<TARGET_OBJECTS:${KPM_NAME}_obj> "${MODULE_LDS}"

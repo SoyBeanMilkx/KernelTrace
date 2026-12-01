@@ -3,18 +3,7 @@
 #include <linux/errno.h>
 #include <linux/string.h>
 
-#include "compat/compat.h"
-
-#define KT_RING_MASK (KTRACE_RING_CPU_BYTES - 1u)
-#define KT_MAX_REC_BYTES (sizeof(struct ktrace_record_hdr) + KTRACE_REG_COUNT * sizeof(uint64_t))
-
-struct kt_cpu_ring {
-	uint8_t *data;
-	uint64_t write_pos;
-	uint64_t read_pos;
-	uint64_t dropped;
-	uint64_t drained_dropped;
-};
+#include "kapi/kapi.h"
 
 static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
 static uint32_t g_drain_busy;
@@ -52,14 +41,14 @@ static int ring_copy_chunk_to_user(const struct kt_cpu_ring *r, uint64_t pos,
 	uint32_t first = KTRACE_RING_CPU_BYTES - idx;
 
 	if (first >= len) {
-		if (compat_copy_to_user_bytes(user_dst, r->data + idx, (int)len) != (int)len)
+		if (kapi_copy_to_user_bytes(user_dst, r->data + idx, (int)len) != (int)len)
 			return -EFAULT;
 		return 0;
 	}
 
-	if (compat_copy_to_user_bytes(user_dst, r->data + idx, (int)first) != (int)first)
+	if (kapi_copy_to_user_bytes(user_dst, r->data + idx, (int)first) != (int)first)
 		return -EFAULT;
-	if (compat_copy_to_user_bytes(user_dst + first, r->data,
+	if (kapi_copy_to_user_bytes(user_dst + first, r->data,
 		(int)(len - first)) != (int)(len - first))
 		return -EFAULT;
 	return 0;
@@ -73,7 +62,7 @@ int ring_init(void) {
 	g_ring_ready = 0;
 
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
-		g_rings[i].data = compat_vzalloc(KTRACE_RING_CPU_BYTES);
+		g_rings[i].data = kapi_vzalloc(KTRACE_RING_CPU_BYTES);
 		if (!g_rings[i].data) {
 			ring_exit();
 			return -ENOMEM;
@@ -92,7 +81,7 @@ void ring_exit(void) {
 
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
 		if (g_rings[i].data) {
-			compat_vfree(g_rings[i].data);
+			kapi_vfree(g_rings[i].data);
 			g_rings[i].data = 0;
 		}
 		g_rings[i].write_pos = 0;

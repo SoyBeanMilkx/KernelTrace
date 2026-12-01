@@ -38,6 +38,13 @@ struct kt_decoder {
 	size_t thread_cap;
 };
 
+struct kt_rec_ref {
+	uint64_t ts;
+	uint64_t order;
+	size_t offset;
+	size_t len;
+};
+
 int kt_write_file_header(FILE *fp, const struct kt_trace_file_header *hdr);
 int kt_read_file_header(FILE *fp, struct kt_trace_file_header *hdr);
 

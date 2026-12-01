@@ -210,13 +210,6 @@ size_t kt_decoder_decode_buffer(struct kt_decoder *dec,
 	return count;
 }
 
-struct kt_rec_ref {
-	uint64_t ts;
-	uint64_t order;
-	size_t offset;
-	size_t len;
-};
-
 static int cmp_rec_ref(const void *a, const void *b) {
 	const struct kt_rec_ref *ra = (const struct kt_rec_ref *)a;
 	const struct kt_rec_ref *rb = (const struct kt_rec_ref *)b;

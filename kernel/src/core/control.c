@@ -8,13 +8,9 @@
 #include <log.h>
 #include <syscall.h>
 
-#include "compat/compat.h"
+#include "kapi/kapi.h"
 #include "ring.h"
 #include "tracer.h"
-
-#define KT_NR_PRCTL 167
-#define KT_RPC_MAX_REQ 4096u
-#define KT_RPC_MAX_RSP 4096u
 
 static uint64_t g_rpc_active;
 static uint32_t g_rpc_accepting;
@@ -117,7 +113,7 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 	    rsp_size < sizeof(struct ktrace_rsp_hdr) || rsp_size > KT_RPC_MAX_RSP)
 		return -EINVAL;
 
-	req = compat_memdup_user((const void *)req_addr, (size_t)req_size);
+	req = kapi_memdup_user((const void *)req_addr, (size_t)req_size);
 	if (!req || IS_ERR(req))
 		return req ? PTR_ERR(req) : -EFAULT;
 
@@ -137,7 +133,7 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 		goto out_req;
 	}
 
-	rsp = compat_vzalloc(need_rsp);
+	rsp = kapi_vzalloc(need_rsp);
 	if (!rsp) {
 		rc = -ENOMEM;
 		goto out_req;
@@ -151,14 +147,14 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 		init_rsp_hdr(rsp, need_rsp, status);
 	}
 
-	copied = compat_copy_to_user_bytes((void *)rsp_addr, rsp, (int)need_rsp);
+	copied = kapi_copy_to_user_bytes((void *)rsp_addr, rsp, (int)need_rsp);
 	if (copied != (int)need_rsp)
 		rc = -EFAULT;
 
-	compat_vfree(rsp);
+	kapi_vfree(rsp);
 out_req:
 	memset(req, 0, (size_t)req_size);
-	compat_kvfree(req);
+	kapi_kvfree(req);
 	return rc;
 }
 
@@ -219,7 +215,7 @@ void control_exit(void) {
 		g_prctl_hooked = 0;
 		g_prctl_is_fp = 0;
 	}
-	compat_sync_rcu();
+	kapi_sync_rcu();
 	while (__atomic_load_n(&g_rpc_active, __ATOMIC_ACQUIRE))
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 }
@@ -232,8 +228,8 @@ static void write_ctl_msg(char *__user out_msg, int outlen, const char *msg) {
 	len = (int)strlen(msg);
 	if (len >= outlen)
 		len = outlen - 1;
-	(void)compat_copy_to_user_bytes(out_msg, msg, len);
-	(void)compat_copy_to_user_bytes(out_msg + len, "", 1);
+	(void)kapi_copy_to_user_bytes(out_msg, msg, len);
+	(void)kapi_copy_to_user_bytes(out_msg + len, "", 1);
 }
 
 long control_ctl0(const char *ctl_args, char *__user out_msg, int outlen) {

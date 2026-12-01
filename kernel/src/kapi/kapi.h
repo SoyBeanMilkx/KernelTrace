@@ -1,9 +1,13 @@
-#ifndef KTRACE_COMPAT_H
-#define KTRACE_COMPAT_H
+#ifndef KTRACE_KAPI_H
+#define KTRACE_KAPI_H
 
 #include <ktypes.h>
 
 #include "btf.h"
+
+#define KT_MAX_CPU_MAP 12u
+#define KT_PIDTYPE_PID 0
+#define KT_PIDTYPE_TGID 1
 
 struct task_struct;
 struct pt_regs;
@@ -31,7 +35,7 @@ struct kt_spinlock {
 	uint8_t storage[64];
 };
 
-struct kt_compat_syms {
+struct kt_kapi_syms {
 	void *single_step_handler;
 	void *breakpoint_handler;
 	void *switch_to;
@@ -53,39 +57,39 @@ struct kt_compat_syms {
 	kt_d_path_fn_t d_path;
 };
 
-struct kt_compat_ctx {
+struct kt_kapi_ctx {
 	uint32_t kernel_version;
 	struct kt_btf_ctx btf;
 	int32_t pid_offset;
 	int32_t tgid_offset;
 	int32_t file_fpath_offset;
-	struct kt_compat_syms syms;
+	struct kt_kapi_syms syms;
 	int ready;
 };
 
-int compat_init(void);
-void compat_exit(void);
-const struct kt_compat_ctx *compat_get(void);
+int kapi_init(void);
+void kapi_exit(void);
+const struct kt_kapi_ctx *kapi_get(void);
 
-int32_t compat_task_pid(const struct task_struct *task);
-int32_t compat_task_tgid(const struct task_struct *task);
-int compat_read_user_u32_nofault(uint64_t uaddr, uint32_t *out_val);
-void compat_enable_single_step(struct task_struct *task);
-void compat_disable_single_step(struct task_struct *task);
+int32_t kapi_task_pid(const struct task_struct *task);
+int32_t kapi_task_tgid(const struct task_struct *task);
+int kapi_read_user_u32_nofault(uint64_t uaddr, uint32_t *out_val);
+void kapi_enable_single_step(struct task_struct *task);
+void kapi_disable_single_step(struct task_struct *task);
 
-void *compat_vzalloc(unsigned long size);
-void compat_vfree(const void *addr);
-void *compat_memdup_user(const void *src, size_t len);
-void compat_kvfree(const void *addr);
-int compat_copy_to_user_bytes(void *dst, const void *src, int len);
+void *kapi_vzalloc(unsigned long size);
+void kapi_vfree(const void *addr);
+void *kapi_memdup_user(const void *src, size_t len);
+void kapi_kvfree(const void *addr);
+int kapi_copy_to_user_bytes(void *dst, const void *src, int len);
 
-void compat_spin_init(struct kt_spinlock *lock);
-unsigned long compat_spin_lock_irqsave(struct kt_spinlock *lock);
-void compat_spin_unlock_irqrestore(struct kt_spinlock *lock, unsigned long flags);
+void kapi_spin_init(struct kt_spinlock *lock);
+unsigned long kapi_spin_lock_irqsave(struct kt_spinlock *lock);
+void kapi_spin_unlock_irqrestore(struct kt_spinlock *lock, unsigned long flags);
 
-uint16_t compat_cpu_id(void);
-uint64_t compat_timestamp(void);
-void compat_sync_rcu(void);
-int compat_fd_basename(int32_t fd, char *out, size_t out_size);
+uint16_t kapi_cpu_id(void);
+uint64_t kapi_timestamp(void);
+void kapi_sync_rcu(void);
+int kapi_fd_basename(int32_t fd, char *out, size_t out_size);
 
 #endif
