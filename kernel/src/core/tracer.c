@@ -1,0 +1,920 @@
+#include "tracer.h"
+
+#include <asm/current.h>
+#include <asm/ptrace.h>
+#include <hook.h>
+#include <kputils.h>
+#include <linux/errno.h>
+#include <linux/string.h>
+#include <log.h>
+#include <syscall.h>
+
+#include "compat/compat.h"
+#include "hwbp.h"
+#include "ring.h"
+
+#define DBG_SPSR_SS (1ULL << 21)
+#define KT_ATOMIC_SCAN_MAX 16u
+#define KT_FULL_FRAME_INTERVAL 256u
+#define KT_NR_MMAP 222
+#define KT_PROT_EXEC 4u
+
+enum kt_thread_state {
+	KT_THR_FREE = 0,
+	KT_THR_INITING = 1,
+	KT_THR_STEPPING = 2,
+	KT_THR_SKIP_EXT = 3,
+	KT_THR_SKIP_ATOMIC = 4,
+	KT_THR_SKIP_SVC = 5,
+};
+
+struct kt_thread_slot {
+	int32_t tid;
+	uint32_t state;
+	uint64_t return_va;
+	uint64_t atomic_exit_a;
+	uint64_t atomic_exit_b;
+	uint64_t step_count;
+	uint64_t last_pc;
+	uint32_t same_window_steps;
+	uint16_t last_cpu;
+	uint16_t has_prev_regs;
+	uint64_t prev_regs[KTRACE_REG_COUNT];
+};
+
+static struct ktrace_config_req g_saved_cfg;
+static struct ktrace_config_req g_cfg;
+static struct kt_thread_slot g_threads[KTRACE_MAX_THREADS];
+static int32_t g_target_pid;
+static uint32_t g_running;
+static uint32_t g_waiting_mmap;
+static uint64_t g_resolved_base;
+static uint64_t g_resolved_entry_pc;
+static uint64_t g_total_steps;
+static uint64_t g_atomic_skips;
+static uint64_t g_ext_skips;
+
+static uint64_t g_hook_active;
+static uint32_t g_hook_accepting;
+static uint32_t g_hooks_installed;
+static int g_mmap_hooked;
+static int g_mmap_is_fp;
+
+static inline uint64_t kt_irq_save(void) {
+	uint64_t flags;
+
+	asm volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(flags) :: "memory");
+	return flags;
+}
+
+static inline void kt_irq_restore(uint64_t flags) {
+	asm volatile("msr daif, %0" :: "r"(flags) : "memory");
+}
+
+static int hook_gate_enter(void) {
+	__atomic_add_fetch(&g_hook_active, 1, __ATOMIC_ACQ_REL);
+	return __atomic_load_n(&g_hook_accepting, __ATOMIC_ACQUIRE) != 0;
+}
+
+static void hook_gate_leave(void) {
+	__atomic_sub_fetch(&g_hook_active, 1, __ATOMIC_RELEASE);
+}
+
+static inline int is_load_exclusive(uint32_t insn) {
+	return (insn & 0x3FC00000u) == 0x08400000u;
+}
+
+static inline int is_store_exclusive(uint32_t insn) {
+	return (insn & 0x3FC00000u) == 0x08000000u;
+}
+
+static inline int is_svc_insn(uint32_t insn) {
+	return (insn & 0xFFE0001Fu) == 0xD4000001u;
+}
+
+static int64_t sign_extend(uint64_t val, uint32_t bits) {
+	uint64_t shift = 64u - bits;
+	return (int64_t)(val << shift) >> shift;
+}
+
+static int decode_branch_target(uint64_t pc, uint32_t insn, uint64_t *target) {
+	int64_t offset;
+
+	if ((insn & 0xFF000010u) == 0x54000000u) {
+		offset = sign_extend((insn >> 5) & 0x7ffffu, 19u) << 2;
+		*target = (uint64_t)((int64_t)pc + offset);
+		return 1;
+	}
+	if ((insn & 0x7E000000u) == 0x34000000u) {
+		offset = sign_extend((insn >> 5) & 0x7ffffu, 19u) << 2;
+		*target = (uint64_t)((int64_t)pc + offset);
+		return 1;
+	}
+	if ((insn & 0x7E000000u) == 0x36000000u) {
+		offset = sign_extend((insn >> 5) & 0x3fffu, 14u) << 2;
+		*target = (uint64_t)((int64_t)pc + offset);
+		return 1;
+	}
+	if ((insn & 0xFC000000u) == 0x14000000u) {
+		offset = sign_extend(insn & 0x3ffffffu, 26u) << 2;
+		*target = (uint64_t)((int64_t)pc + offset);
+		return 1;
+	}
+	return 0;
+}
+
+static int scan_atomic_exits(uint64_t ldxr_pc, uint64_t *exit_a, uint64_t *exit_b) {
+	uint32_t insns[KT_ATOMIC_SCAN_MAX];
+	uint32_t stxr_idx = 0;
+	uint32_t i;
+
+	*exit_a = 0;
+	*exit_b = 0;
+
+	for (i = 1; i < KT_ATOMIC_SCAN_MAX; i++) {
+		uint32_t val = 0;
+		if (compat_read_user_u32_nofault(ldxr_pc + (uint64_t)i * 4u, &val) != 0)
+			return -EFAULT;
+		insns[i] = val;
+		if (is_store_exclusive(val)) {
+			stxr_idx = i;
+			break;
+		}
+	}
+	if (!stxr_idx)
+		return -ENOENT;
+
+	*exit_a = ldxr_pc + (uint64_t)(stxr_idx + 1u) * 4u;
+
+	for (i = 1; i < stxr_idx; i++) {
+		uint64_t target = 0;
+		if (decode_branch_target(ldxr_pc + (uint64_t)i * 4u, insns[i], &target)) {
+			if (target < ldxr_pc || target > ldxr_pc + (uint64_t)stxr_idx * 4u) {
+				if (target != *exit_a) {
+					*exit_b = target;
+					break;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+static int in_trace_ranges(uint64_t pc) {
+	uint32_t i;
+
+	if (!g_cfg.range_count)
+		return 1;
+	for (i = 0; i < g_cfg.range_count && i < KTRACE_MAX_RANGES; i++) {
+		if (pc >= g_cfg.ranges[i].start && pc < g_cfg.ranges[i].end)
+			return 1;
+	}
+	return 0;
+}
+
+static struct kt_thread_slot *find_thread_slot(int32_t tid) {
+	uint32_t i;
+
+	for (i = 0; i < KTRACE_MAX_THREADS; i++) {
+		uint32_t st = __atomic_load_n(&g_threads[i].state, __ATOMIC_ACQUIRE);
+		if (st >= KT_THR_STEPPING && g_threads[i].tid == tid)
+			return &g_threads[i];
+	}
+	return 0;
+}
+
+static struct kt_thread_slot *acquire_thread_slot(int32_t tid) {
+	struct kt_thread_slot *slot = find_thread_slot(tid);
+	uint32_t i;
+
+	if (slot)
+		return slot;
+
+	for (i = 0; i < KTRACE_MAX_THREADS; i++) {
+		uint32_t expected = KT_THR_FREE;
+		if (__atomic_compare_exchange_n(&g_threads[i].state, &expected,
+			KT_THR_INITING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+			memset(&g_threads[i], 0, sizeof(g_threads[i]));
+			g_threads[i].tid = tid;
+			__atomic_store_n(&g_threads[i].state, KT_THR_STEPPING, __ATOMIC_RELEASE);
+			return &g_threads[i];
+		}
+	}
+	return 0;
+}
+
+static void release_thread_slot(struct kt_thread_slot *slot) {
+	if (!slot)
+		return;
+	slot->tid = 0;
+	slot->return_va = 0;
+	slot->atomic_exit_a = 0;
+	slot->atomic_exit_b = 0;
+	slot->has_prev_regs = 0;
+	__atomic_store_n(&slot->state, KT_THR_FREE, __ATOMIC_RELEASE);
+}
+
+static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
+	uint32_t insn, uint16_t flags, int force_full) {
+	uint64_t cur[KTRACE_REG_COUNT];
+	uint64_t vals[KTRACE_REG_COUNT];
+	uint64_t mask = 0;
+	uint32_t count = 0;
+	uint32_t i;
+	uint16_t cpu = compat_cpu_id();
+	struct ktrace_record_hdr hdr;
+	int full;
+
+	for (i = 0; i < 31u; i++)
+		cur[i] = regs->regs[i];
+	cur[31] = regs->sp;
+	cur[32] = regs->pstate;
+
+	full = force_full || !slot->has_prev_regs ||
+		(slot->last_cpu != cpu) ||
+		((slot->step_count & (KT_FULL_FRAME_INTERVAL - 1u)) == 0);
+
+	if (full) {
+		for (i = 0; i < KTRACE_REG_COUNT; i++) {
+			mask |= (1ULL << i);
+			vals[count++] = cur[i];
+		}
+		flags |= KTRACE_REC_FULL_REGS;
+	} else {
+		for (i = 0; i < KTRACE_REG_COUNT; i++) {
+			if (cur[i] != slot->prev_regs[i]) {
+				mask |= (1ULL << i);
+				vals[count++] = cur[i];
+			}
+		}
+	}
+
+	hdr.timestamp = compat_timestamp();
+	hdr.pc = regs->pc;
+	hdr.reg_mask = mask;
+	hdr.tid = (uint32_t)slot->tid;
+	hdr.insn = insn;
+	hdr.cpu = cpu;
+	hdr.flags = flags;
+	hdr.reserved = 0;
+
+	if (ring_push_record(cpu, &hdr, vals, count) == 0) {
+		memcpy(slot->prev_regs, cur, sizeof(cur));
+		slot->last_cpu = cpu;
+		slot->has_prev_regs = 1;
+	} else {
+		slot->has_prev_regs = 0;
+	}
+}
+
+static void disarm_current_thread(struct task_struct *task, struct pt_regs *regs,
+	struct kt_thread_slot *slot) {
+	compat_disable_single_step(task);
+	hwbp_clear_all_current();
+	if (regs)
+		regs->pstate &= ~DBG_SPSR_SS;
+	release_thread_slot(slot);
+}
+
+static uint32_t count_active_threads(void) {
+	uint32_t i;
+	uint32_t active = 0;
+
+	for (i = 0; i < KTRACE_MAX_THREADS; i++) {
+		if (__atomic_load_n(&g_threads[i].state, __ATOMIC_ACQUIRE) != KT_THR_FREE)
+			active++;
+	}
+	return active;
+}
+
+static void finish_or_rearm_thread(struct task_struct *task, struct pt_regs *regs,
+	struct kt_thread_slot *slot) {
+	disarm_current_thread(task, regs, slot);
+	if (g_cfg.cfg_flags & KTRACE_CFG_ONCE) {
+		if (count_active_threads() == 0)
+			__atomic_store_n(&g_running, 0u, __ATOMIC_RELEASE);
+	} else if (g_cfg.entry_pc) {
+		hwbp_set_current(KT_HWBP_SLOT_MAIN, g_cfg.entry_pc);
+	}
+}
+
+static void single_step_before(hook_fargs3_t *args, void *udata) {
+	struct pt_regs *regs;
+	struct task_struct *task;
+	struct kt_thread_slot *slot;
+	int32_t tgid;
+	int32_t tid;
+	uint32_t insn = 0;
+	uint64_t steps;
+	uint64_t diff;
+
+	(void)udata;
+	if (!hook_gate_enter())
+		goto out;
+
+	regs = (struct pt_regs *)args->arg2;
+	if (!regs || !user_mode(regs))
+		goto out;
+
+	task = current;
+	tgid = compat_task_tgid(task);
+	if (tgid <= 0 || tgid != __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE))
+		goto out;
+
+	tid = compat_task_pid(task);
+	slot = find_thread_slot(tid);
+
+	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+		if (slot) {
+			disarm_current_thread(task, regs, slot);
+			args->skip_origin = 1;
+			args->ret = 0;
+		}
+		goto out;
+	}
+
+	if (!slot) {
+		slot = acquire_thread_slot(tid);
+		if (!slot) {
+			compat_disable_single_step(task);
+			regs->pstate &= ~DBG_SPSR_SS;
+			args->skip_origin = 1;
+			args->ret = 0;
+			goto out;
+		}
+	}
+
+	steps = __atomic_add_fetch(&g_total_steps, 1, __ATOMIC_RELAXED);
+	if (g_cfg.max_steps && steps > g_cfg.max_steps) {
+		__atomic_store_n(&g_running, 0u, __ATOMIC_RELEASE);
+		disarm_current_thread(task, regs, slot);
+		args->skip_origin = 1;
+		args->ret = 0;
+		goto out;
+	}
+
+	compat_read_user_u32_nofault(regs->pc, &insn);
+
+	if (g_cfg.loop_limit) {
+		diff = regs->pc >= slot->last_pc ?
+			regs->pc - slot->last_pc : slot->last_pc - regs->pc;
+		if (diff <= 64u) {
+			slot->same_window_steps++;
+			if (slot->same_window_steps >= g_cfg.loop_limit) {
+				emit_record(slot, regs, insn, KTRACE_REC_LOOP_BREAK, 1);
+				finish_or_rearm_thread(task, regs, slot);
+				args->skip_origin = 1;
+				args->ret = 0;
+				goto out;
+			}
+		} else {
+			slot->same_window_steps = 0;
+		}
+	}
+
+	slot->last_pc = regs->pc;
+	slot->step_count++;
+
+	if (g_cfg.range_count && !in_trace_ranges(regs->pc)) {
+		uint64_t lr = regs->regs[30];
+		if (in_trace_ranges(lr) && hwbp_set_current(KT_HWBP_SLOT_MAIN, lr) == 0) {
+			slot->return_va = lr;
+			__atomic_store_n(&slot->state, KT_THR_SKIP_EXT, __ATOMIC_RELEASE);
+			compat_disable_single_step(task);
+			regs->pstate &= ~DBG_SPSR_SS;
+			__atomic_add_fetch(&g_ext_skips, 1, __ATOMIC_RELAXED);
+		} else {
+			finish_or_rearm_thread(task, regs, slot);
+		}
+		args->skip_origin = 1;
+		args->ret = 0;
+		goto out;
+	}
+
+	emit_record(slot, regs, insn, 0, 0);
+
+	if (is_svc_insn(insn)) {
+		uint64_t next_pc = regs->pc + 4u;
+		if (hwbp_set_current(KT_HWBP_SLOT_MAIN, next_pc) == 0) {
+			slot->return_va = next_pc;
+			__atomic_store_n(&slot->state, KT_THR_SKIP_SVC, __ATOMIC_RELEASE);
+			compat_disable_single_step(task);
+			regs->pstate &= ~DBG_SPSR_SS;
+			args->skip_origin = 1;
+			args->ret = 0;
+			goto out;
+		}
+	}
+
+	if (is_load_exclusive(insn)) {
+		uint64_t exit_a = 0;
+		uint64_t exit_b = 0;
+		if (scan_atomic_exits(regs->pc, &exit_a, &exit_b) == 0 &&
+		    hwbp_set_current(KT_HWBP_SLOT_ATOMIC_A, exit_a) == 0) {
+			slot->atomic_exit_a = exit_a;
+			slot->atomic_exit_b = 0;
+			if (exit_b && hwbp_set_current(KT_HWBP_SLOT_ATOMIC_B, exit_b) == 0)
+				slot->atomic_exit_b = exit_b;
+			__atomic_store_n(&slot->state, KT_THR_SKIP_ATOMIC, __ATOMIC_RELEASE);
+			compat_disable_single_step(task);
+			regs->pstate &= ~DBG_SPSR_SS;
+			__atomic_add_fetch(&g_atomic_skips, 1, __ATOMIC_RELAXED);
+			args->skip_origin = 1;
+			args->ret = 0;
+			goto out;
+		}
+	}
+
+	regs->pstate |= DBG_SPSR_SS;
+	args->skip_origin = 1;
+	args->ret = 0;
+
+out:
+	hook_gate_leave();
+}
+
+static void breakpoint_before(hook_fargs3_t *args, void *udata) {
+	struct pt_regs *regs;
+	struct task_struct *task;
+	struct kt_thread_slot *slot;
+	int32_t tgid;
+	int32_t tid;
+	uint64_t pc;
+	uint32_t insn = 0;
+	uint32_t st;
+
+	(void)udata;
+	if (!hook_gate_enter())
+		goto out;
+
+	regs = (struct pt_regs *)args->arg2;
+	if (!regs || !user_mode(regs))
+		goto out;
+
+	task = current;
+	tgid = compat_task_tgid(task);
+	if (tgid <= 0 || tgid != __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE))
+		goto out;
+
+	tid = compat_task_pid(task);
+	pc = regs->pc;
+	slot = find_thread_slot(tid);
+
+	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+		if (slot || (g_cfg.entry_pc && pc == g_cfg.entry_pc)) {
+			disarm_current_thread(task, regs, slot);
+			args->skip_origin = 1;
+			args->ret = 0;
+		}
+		goto out;
+	}
+
+	if (slot) {
+		st = __atomic_load_n(&slot->state, __ATOMIC_ACQUIRE);
+		if (st == KT_THR_SKIP_ATOMIC &&
+		    (pc == slot->atomic_exit_a ||
+		     (slot->atomic_exit_b && pc == slot->atomic_exit_b))) {
+			hwbp_clear_current(KT_HWBP_SLOT_ATOMIC_A);
+			hwbp_clear_current(KT_HWBP_SLOT_ATOMIC_B);
+			slot->atomic_exit_a = 0;
+			slot->atomic_exit_b = 0;
+			__atomic_store_n(&slot->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
+			compat_read_user_u32_nofault(pc, &insn);
+			emit_record(slot, regs, insn, KTRACE_REC_ATOMIC_SKIP, 1);
+			compat_enable_single_step(task);
+			regs->pstate |= DBG_SPSR_SS;
+			args->skip_origin = 1;
+			args->ret = 0;
+			goto out;
+		}
+
+		if ((st == KT_THR_SKIP_EXT || st == KT_THR_SKIP_SVC) && pc == slot->return_va) {
+			uint16_t rec_flags = (st == KT_THR_SKIP_EXT) ?
+				KTRACE_REC_EXT_RETURN : KTRACE_REC_FULL_REGS;
+			hwbp_clear_current(KT_HWBP_SLOT_MAIN);
+			slot->return_va = 0;
+			compat_read_user_u32_nofault(pc, &insn);
+			emit_record(slot, regs, insn, rec_flags, 1);
+			if (is_svc_insn(insn) && hwbp_set_current(KT_HWBP_SLOT_MAIN, pc + 4u) == 0) {
+				slot->return_va = pc + 4u;
+				__atomic_store_n(&slot->state, KT_THR_SKIP_SVC, __ATOMIC_RELEASE);
+			} else {
+				__atomic_store_n(&slot->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
+				compat_enable_single_step(task);
+				regs->pstate |= DBG_SPSR_SS;
+			}
+			args->skip_origin = 1;
+			args->ret = 0;
+			goto out;
+		}
+	}
+
+	if (g_cfg.entry_pc && pc == g_cfg.entry_pc) {
+		hwbp_clear_current(KT_HWBP_SLOT_MAIN);
+		slot = acquire_thread_slot(tid);
+		if (slot) {
+			slot->last_pc = pc;
+			slot->same_window_steps = 0;
+			compat_read_user_u32_nofault(pc, &insn);
+			emit_record(slot, regs, insn, KTRACE_REC_FULL_REGS, 1);
+			compat_enable_single_step(task);
+			regs->pstate |= DBG_SPSR_SS;
+		}
+		args->skip_origin = 1;
+		args->ret = 0;
+	}
+
+out:
+	hook_gate_leave();
+}
+
+static void sync_current_task_debug(void) {
+	struct task_struct *cur;
+	struct kt_thread_slot *slot;
+	int32_t tgid;
+	int32_t tid;
+	uint32_t st;
+
+	hwbp_clear_if_armed_current();
+
+	cur = current;
+	if (!cur)
+		return;
+
+	tgid = compat_task_tgid(cur);
+	if (tgid <= 0 || tgid != __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE))
+		return;
+
+	tid = compat_task_pid(cur);
+	slot = find_thread_slot(tid);
+
+	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+		if (slot) {
+			compat_disable_single_step(cur);
+			release_thread_slot(slot);
+		}
+		return;
+	}
+
+	if (slot) {
+		st = __atomic_load_n(&slot->state, __ATOMIC_ACQUIRE);
+		if ((st == KT_THR_SKIP_EXT || st == KT_THR_SKIP_SVC) && slot->return_va) {
+			hwbp_set_current(KT_HWBP_SLOT_MAIN, slot->return_va);
+		} else if (st == KT_THR_SKIP_ATOMIC && slot->atomic_exit_a) {
+			hwbp_set_current(KT_HWBP_SLOT_ATOMIC_A, slot->atomic_exit_a);
+			if (slot->atomic_exit_b)
+				hwbp_set_current(KT_HWBP_SLOT_ATOMIC_B, slot->atomic_exit_b);
+		}
+		return;
+	}
+
+	if (g_cfg.entry_pc) {
+		hwbp_set_current(KT_HWBP_SLOT_MAIN, g_cfg.entry_pc);
+	} else {
+		slot = acquire_thread_slot(tid);
+		if (slot)
+			compat_enable_single_step(cur);
+	}
+}
+
+static void switch_to_after(hook_fargs2_t *args, void *udata) {
+	(void)args;
+	(void)udata;
+	if (!hook_gate_enter())
+		goto out;
+	sync_current_task_debug();
+out:
+	hook_gate_leave();
+}
+
+static void schedule_tail_after(hook_fargs1_t *args, void *udata) {
+	(void)args;
+	(void)udata;
+	if (!hook_gate_enter())
+		goto out;
+	sync_current_task_debug();
+out:
+	hook_gate_leave();
+}
+
+static void mmap_after(hook_fargs6_t *args, void *udata) {
+	uint64_t len;
+	uint32_t prot;
+	int32_t fd;
+	uint64_t file_off;
+	uint64_t ret_va;
+	char name_buf[KTRACE_MAX_MATCH_NAME];
+	uint32_t expected;
+	int32_t tgid;
+	uint64_t load_bias;
+	uint64_t entry_pc;
+	uint64_t irq_flags;
+	uint32_t i;
+
+	(void)udata;
+	if (!hook_gate_enter())
+		goto out;
+
+	if (!__atomic_load_n(&g_waiting_mmap, __ATOMIC_ACQUIRE))
+		goto out;
+	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE))
+		goto out;
+	if ((uint32_t)current_uid() != g_cfg.target_uid)
+		goto out;
+
+	len = syscall_argn(args, 1);
+	prot = (uint32_t)syscall_argn(args, 2);
+	fd = (int32_t)syscall_argn(args, 4);
+	file_off = syscall_argn(args, 5);
+	ret_va = (uint64_t)args->ret;
+
+	if (!(prot & KT_PROT_EXEC) || fd < 0 || !len)
+		goto out;
+	if (!ret_va || ret_va >= (uint64_t)-4095LL)
+		goto out;
+	if ((g_cfg.cfg_flags & KTRACE_CFG_MATCH_FILE_OFF) &&
+	    file_off != g_cfg.match_file_off)
+		goto out;
+	if (compat_fd_basename(fd, name_buf, sizeof(name_buf)) != 0)
+		goto out;
+	if (strcmp(name_buf, g_cfg.match_name) != 0)
+		goto out;
+
+	expected = 1u;
+	if (!__atomic_compare_exchange_n(&g_waiting_mmap, &expected, 0u,
+		0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+		goto out;
+
+	tgid = compat_task_tgid(current);
+	if (tgid <= 0) {
+		__atomic_store_n(&g_waiting_mmap, 1u, __ATOMIC_RELEASE);
+		goto out;
+	}
+
+	if (g_cfg.cfg_flags & KTRACE_CFG_MATCH_FILE_OFF)
+		load_bias = ret_va - g_cfg.match_seg_vaddr;
+	else
+		load_bias = ret_va - file_off;
+
+	if (g_cfg.range_count > 0) {
+		for (i = 0; i < g_cfg.range_count && i < KTRACE_MAX_RANGES; i++) {
+			g_cfg.ranges[i].start += load_bias;
+			g_cfg.ranges[i].end += load_bias;
+		}
+	} else {
+		uint64_t aligned_len = (len + 4095ULL) & ~4095ULL;
+		g_cfg.ranges[0].start = ret_va;
+		g_cfg.ranges[0].end = ret_va + aligned_len;
+		g_cfg.range_count = 1u;
+	}
+
+	entry_pc = g_cfg.deferred_entry_off ?
+		(load_bias + g_cfg.deferred_entry_off) : 0ULL;
+	g_cfg.entry_pc = entry_pc;
+	g_cfg.target_pid = tgid;
+	__atomic_store_n(&g_resolved_base, load_bias, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_resolved_entry_pc, entry_pc, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_target_pid, tgid, __ATOMIC_RELEASE);
+
+	irq_flags = kt_irq_save();
+	if (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+		if (entry_pc) {
+			hwbp_set_current(KT_HWBP_SLOT_MAIN, entry_pc);
+		} else {
+			struct kt_thread_slot *slot =
+				acquire_thread_slot(compat_task_pid(current));
+			if (slot)
+				compat_enable_single_step(current);
+		}
+	}
+	kt_irq_restore(irq_flags);
+
+	logi("mmap auto-attach pid=%d file=%s base=0x%llx entry=0x%llx ranges=%u\n",
+		tgid, name_buf,
+		(unsigned long long)load_bias,
+		(unsigned long long)entry_pc,
+		g_cfg.range_count);
+
+out:
+	hook_gate_leave();
+}
+
+int tracer_init(void) {
+	const struct kt_compat_ctx *compat = compat_get();
+	hook_err_t err;
+
+	memset(&g_saved_cfg, 0, sizeof(g_saved_cfg));
+	memset(&g_cfg, 0, sizeof(g_cfg));
+	memset(g_threads, 0, sizeof(g_threads));
+	g_target_pid = 0;
+	g_running = 0;
+	g_waiting_mmap = 0;
+	g_resolved_base = 0;
+	g_resolved_entry_pc = 0;
+	g_total_steps = 0;
+	g_atomic_skips = 0;
+	g_ext_skips = 0;
+	g_hooks_installed = 0;
+	g_mmap_hooked = 0;
+	g_mmap_is_fp = 0;
+	__atomic_store_n(&g_hook_active, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_hook_accepting, 1u, __ATOMIC_RELEASE);
+
+	if (!compat || !compat->ready)
+		return -EINVAL;
+
+	err = hook_wrap(compat->syms.single_step_handler, 3,
+		single_step_before, 0, 0);
+	if (err) {
+		loge("hook single_step_handler failed: %d\n", err);
+		return (int)err;
+	}
+	g_hooks_installed |= 1u << 0;
+
+	err = hook_wrap(compat->syms.breakpoint_handler, 3,
+		breakpoint_before, 0, 0);
+	if (err) {
+		loge("hook breakpoint_handler failed: %d\n", err);
+		tracer_exit();
+		return (int)err;
+	}
+	g_hooks_installed |= 1u << 1;
+
+	err = hook_wrap(compat->syms.switch_to, 2,
+		0, switch_to_after, 0);
+	if (err) {
+		loge("hook __switch_to failed: %d\n", err);
+		tracer_exit();
+		return (int)err;
+	}
+	g_hooks_installed |= 1u << 2;
+
+	if (compat->syms.schedule_tail) {
+		err = hook_wrap(compat->syms.schedule_tail, 1,
+			0, schedule_tail_after, 0);
+		if (!err)
+			g_hooks_installed |= 1u << 3;
+	}
+
+	err = fp_hook_syscalln(KT_NR_MMAP, 6, 0, mmap_after, 0);
+	if (!err) {
+		g_mmap_hooked = 1;
+		g_mmap_is_fp = 1;
+	} else {
+		err = inline_hook_syscalln(KT_NR_MMAP, 6, 0, mmap_after, 0);
+		if (!err) {
+			g_mmap_hooked = 1;
+			g_mmap_is_fp = 0;
+		} else {
+			logw("hook mmap syscall failed: %d\n", err);
+		}
+	}
+
+	return 0;
+}
+
+void tracer_exit(void) {
+	const struct kt_compat_ctx *compat = compat_get();
+
+	tracer_stop();
+	__atomic_store_n(&g_hook_accepting, 0u, __ATOMIC_RELEASE);
+
+	if (g_mmap_hooked) {
+		if (g_mmap_is_fp) {
+			fp_unhook_syscalln(KT_NR_MMAP, 0, mmap_after);
+		} else {
+			uintptr_t addr = syscalln_name_addr(KT_NR_MMAP, 0);
+			if (addr)
+				hook_unwrap_remove((void *)addr, 0, mmap_after, 0);
+		}
+		g_mmap_hooked = 0;
+		g_mmap_is_fp = 0;
+	}
+
+	if (compat) {
+		if ((g_hooks_installed & (1u << 3)) && compat->syms.schedule_tail)
+			hook_unwrap_remove(compat->syms.schedule_tail, 0, schedule_tail_after, 0);
+		if ((g_hooks_installed & (1u << 2)) && compat->syms.switch_to)
+			hook_unwrap_remove(compat->syms.switch_to, 0, switch_to_after, 0);
+		if ((g_hooks_installed & (1u << 1)) && compat->syms.breakpoint_handler)
+			hook_unwrap_remove(compat->syms.breakpoint_handler,
+				breakpoint_before, 0, 0);
+		if ((g_hooks_installed & (1u << 0)) && compat->syms.single_step_handler)
+			hook_unwrap_remove(compat->syms.single_step_handler,
+				single_step_before, 0, 0);
+	}
+	g_hooks_installed = 0;
+
+	compat_sync_rcu();
+
+	while (__atomic_load_n(&g_hook_active, __ATOMIC_ACQUIRE))
+		__atomic_signal_fence(__ATOMIC_ACQUIRE);
+
+	__atomic_store_n(&g_target_pid, 0, __ATOMIC_RELEASE);
+}
+
+int tracer_configure(const struct ktrace_config_req *cfg) {
+	uint32_t i;
+	int deferred;
+
+	if (!cfg || cfg->range_count > KTRACE_MAX_RANGES)
+		return -EINVAL;
+	if (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE))
+		return -EBUSY;
+
+	deferred = (cfg->cfg_flags & KTRACE_CFG_DEFERRED_MMAP) != 0;
+	if (deferred) {
+		if (!g_mmap_hooked)
+			return -ENOSYS;
+		if (!cfg->match_name[0])
+			return -EINVAL;
+	} else {
+		if (cfg->target_pid <= 0)
+			return -EINVAL;
+	}
+
+	for (i = 0; i < cfg->range_count; i++) {
+		if (cfg->ranges[i].end <= cfg->ranges[i].start)
+			return -EINVAL;
+	}
+
+	memcpy(&g_saved_cfg, cfg, sizeof(g_saved_cfg));
+	g_saved_cfg.match_name[KTRACE_MAX_MATCH_NAME - 1u] = '\0';
+	memcpy(&g_cfg, &g_saved_cfg, sizeof(g_cfg));
+	return 0;
+}
+
+int tracer_start(void) {
+	int deferred;
+
+	if (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE))
+		return -EBUSY;
+
+	memcpy(&g_cfg, &g_saved_cfg, sizeof(g_cfg));
+	deferred = (g_cfg.cfg_flags & KTRACE_CFG_DEFERRED_MMAP) != 0;
+	if (!deferred && g_cfg.target_pid <= 0)
+		return -EINVAL;
+	if (deferred && (!g_mmap_hooked || !g_cfg.match_name[0]))
+		return -EINVAL;
+
+	ring_reset();
+	memset(g_threads, 0, sizeof(g_threads));
+	__atomic_store_n(&g_total_steps, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_atomic_skips, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_ext_skips, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_resolved_base, 0, __ATOMIC_RELEASE);
+
+	if (deferred) {
+		__atomic_store_n(&g_resolved_entry_pc, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_target_pid, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_waiting_mmap, 1u, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_running, 1u, __ATOMIC_RELEASE);
+		logi("trace armed deferred uid=%u file=%s file_off=0x%llx seg_va=0x%llx entry_off=0x%llx\n",
+			g_cfg.target_uid, g_cfg.match_name,
+			(unsigned long long)g_cfg.match_file_off,
+			(unsigned long long)g_cfg.match_seg_vaddr,
+			(unsigned long long)g_cfg.deferred_entry_off);
+	} else {
+		__atomic_store_n(&g_waiting_mmap, 0u, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_resolved_entry_pc, g_cfg.entry_pc, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_target_pid, g_cfg.target_pid, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_running, 1u, __ATOMIC_RELEASE);
+		logi("trace started pid=%d ranges=%u entry=0x%llx\n",
+			g_cfg.target_pid, g_cfg.range_count,
+			(unsigned long long)g_cfg.entry_pc);
+	}
+	return 0;
+}
+
+int tracer_stop(void) {
+	__atomic_store_n(&g_waiting_mmap, 0u, __ATOMIC_RELEASE);
+	if (__atomic_exchange_n(&g_running, 0u, __ATOMIC_ACQ_REL))
+		logi("trace stopped total_steps=%llu dropped=%llu\n",
+			(unsigned long long)__atomic_load_n(&g_total_steps, __ATOMIC_RELAXED),
+			(unsigned long long)ring_dropped_total());
+	return 0;
+}
+
+void tracer_prepare_unload(void) {
+	tracer_stop();
+}
+
+void tracer_get_status(struct ktrace_status_rsp *out) {
+	const struct kt_compat_ctx *compat = compat_get();
+
+	if (!out)
+		return;
+
+	out->running = __atomic_load_n(&g_running, __ATOMIC_ACQUIRE);
+	out->active_threads = count_active_threads();
+	out->total_steps = __atomic_load_n(&g_total_steps, __ATOMIC_RELAXED);
+	out->dropped_records = ring_dropped_total();
+	out->atomic_skips = __atomic_load_n(&g_atomic_skips, __ATOMIC_RELAXED);
+	out->ext_skips = __atomic_load_n(&g_ext_skips, __ATOMIC_RELAXED);
+	out->kernel_version = compat ? compat->kernel_version : 0;
+	out->btf_ready = (compat && compat->btf.ready) ? 1u : 0u;
+	out->resolved_pid = __atomic_load_n(&g_target_pid, __ATOMIC_ACQUIRE);
+	out->waiting_mmap = __atomic_load_n(&g_waiting_mmap, __ATOMIC_ACQUIRE);
+	out->resolved_base = __atomic_load_n(&g_resolved_base, __ATOMIC_ACQUIRE);
+	out->resolved_entry_pc = __atomic_load_n(&g_resolved_entry_pc, __ATOMIC_ACQUIRE);
+}

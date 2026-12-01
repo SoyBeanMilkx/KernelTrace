@@ -1,0 +1,125 @@
+#ifndef KTRACE_ABI_H
+#define KTRACE_ABI_H
+
+#ifdef __KERNEL__
+#include <ktypes.h>
+#else
+#include <stdint.h>
+#endif
+
+#define KTRACE_MAGIC 0x4B545243u
+#define KTRACE_ABI_MAJOR 2u
+#define KTRACE_ABI_MINOR 0u
+#define KTRACE_PRCTL_RPC 0x54524301u
+
+#define KTRACE_MAX_RANGES 16u
+#define KTRACE_MAX_THREADS 64u
+#define KTRACE_MAX_MATCH_NAME 64u
+
+#define KTRACE_REG_BIT_SP     (1ULL << 31)
+#define KTRACE_REG_BIT_PSTATE (1ULL << 32)
+#define KTRACE_REG_COUNT      33u
+
+enum ktrace_op {
+	KTRACE_OP_PING = 1,
+	KTRACE_OP_CONFIGURE = 2,
+	KTRACE_OP_START = 3,
+	KTRACE_OP_STOP = 4,
+	KTRACE_OP_DRAIN = 5,
+	KTRACE_OP_STATUS = 6,
+	KTRACE_OP_PREPARE_UNLOAD = 7,
+};
+
+enum ktrace_record_flags {
+	KTRACE_REC_FULL_REGS = 1u << 0,
+	KTRACE_REC_ATOMIC_SKIP = 1u << 1,
+	KTRACE_REC_EXT_RETURN = 1u << 2,
+	KTRACE_REC_LOOP_BREAK = 1u << 3,
+};
+
+struct ktrace_va_range {
+	uint64_t start;
+	uint64_t end;
+};
+
+struct ktrace_req_hdr {
+	uint32_t magic;
+	uint16_t abi_major;
+	uint16_t abi_minor;
+	uint16_t op;
+	uint16_t flags;
+	uint32_t struct_size;
+};
+
+struct ktrace_rsp_hdr {
+	uint32_t magic;
+	uint16_t abi_major;
+	uint16_t abi_minor;
+	int32_t status;
+	uint32_t struct_size;
+};
+
+enum ktrace_cfg_flags {
+	KTRACE_CFG_DEFERRED_MMAP = 1u << 0,
+	KTRACE_CFG_MATCH_FILE_OFF = 1u << 1,
+	KTRACE_CFG_ONCE = 1u << 2,
+};
+
+struct ktrace_config_req {
+	struct ktrace_req_hdr hdr;
+	int32_t target_pid;
+	uint32_t range_count;
+	uint64_t entry_pc;
+	uint64_t max_steps;
+	uint32_t loop_limit;
+	uint32_t cfg_flags;
+	uint32_t target_uid;
+	uint32_t reserved;
+	uint64_t match_file_off;
+	uint64_t match_seg_vaddr;
+	uint64_t deferred_entry_off;
+	char match_name[KTRACE_MAX_MATCH_NAME];
+	struct ktrace_va_range ranges[KTRACE_MAX_RANGES];
+};
+
+struct ktrace_drain_req {
+	struct ktrace_req_hdr hdr;
+	uint64_t user_buf;
+	uint32_t user_buf_size;
+	uint32_t reserved;
+};
+
+struct ktrace_drain_rsp {
+	struct ktrace_rsp_hdr hdr;
+	uint32_t bytes_written;
+	uint32_t records_dropped;
+};
+
+struct ktrace_status_rsp {
+	struct ktrace_rsp_hdr hdr;
+	uint32_t running;
+	uint32_t active_threads;
+	uint64_t total_steps;
+	uint64_t dropped_records;
+	uint64_t atomic_skips;
+	uint64_t ext_skips;
+	uint32_t kernel_version;
+	uint32_t btf_ready;
+	int32_t resolved_pid;
+	uint32_t waiting_mmap;
+	uint64_t resolved_base;
+	uint64_t resolved_entry_pc;
+};
+
+struct ktrace_record_hdr {
+	uint64_t timestamp;
+	uint64_t pc;
+	uint64_t reg_mask;
+	uint32_t tid;
+	uint32_t insn;
+	uint16_t cpu;
+	uint16_t flags;
+	uint32_t reserved;
+};
+
+#endif
