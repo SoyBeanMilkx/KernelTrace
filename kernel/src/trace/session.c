@@ -99,6 +99,9 @@ static int validate_config(const struct ktrace_config_req *cfg) {
 	} else if (cfg->target_pid <= 0) {
 		return -EINVAL;
 	}
+	if ((cfg->cfg_flags & KTRACE_CFG_NO_FOLLOW) &&
+	    (cfg->cfg_flags & KTRACE_CFG_MODULE_MODE))
+		return -EINVAL;
 	for (i = 0; i < cfg->range_count; i++) {
 		if (cfg->ranges[i].end <= cfg->ranges[i].start)
 			return -EINVAL;

@@ -74,6 +74,7 @@ const struct kt_kapi_ctx *kapi_get(void);
 int32_t kapi_task_pid(const struct task_struct *task);
 int32_t kapi_task_tgid(const struct task_struct *task);
 int kapi_read_user_u32_nofault(uint64_t uaddr, uint32_t *out_val);
+int kapi_read_user_u64_nofault(uint64_t uaddr, uint64_t *out_val);
 void kapi_enable_single_step(struct task_struct *task);
 void kapi_disable_single_step(struct task_struct *task);
 

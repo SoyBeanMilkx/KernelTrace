@@ -1,9 +1,24 @@
 #ifndef KTRACE_USER_WRITER_H
 #define KTRACE_USER_WRITER_H
 
+#include <abi.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#define KTRACE_FILE_MAGIC 0x4652544Bu
+#define KTRACE_FILE_VERSION 1u
+
+struct kt_trace_file_header {
+	uint32_t magic;
+	uint32_t version;
+	int32_t target_pid;
+	uint32_t range_count;
+	uint64_t module_base;
+	uint64_t entry_pc;
+	char module_name[128];
+	struct ktrace_va_range ranges[KTRACE_MAX_RANGES];
+};
 
 struct kt_writer_chunk {
 	uint8_t *buf;

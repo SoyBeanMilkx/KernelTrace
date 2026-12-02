@@ -7,9 +7,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(ktrace
-	src/main.c
+	main.c
 	src/client.c
-	src/decoder.c
 	src/resolve.c
 	src/writer.c
 )

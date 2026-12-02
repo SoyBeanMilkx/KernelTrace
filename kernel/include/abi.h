@@ -35,6 +35,8 @@ enum ktrace_record_flags {
 	KTRACE_REC_ATOMIC_SKIP = 1u << 1,
 	KTRACE_REC_EXT_RETURN = 1u << 2,
 	KTRACE_REC_LOOP_BREAK = 1u << 3,
+	KTRACE_REC_CALL_RETURN = 1u << 4,
+	KTRACE_REC_FUNC_RETURN = 1u << 5,
 };
 
 struct ktrace_va_range {
@@ -63,6 +65,8 @@ enum ktrace_cfg_flags {
 	KTRACE_CFG_DEFERRED_MMAP = 1u << 0,
 	KTRACE_CFG_MATCH_FILE_OFF = 1u << 1,
 	KTRACE_CFG_ONCE = 1u << 2,
+	KTRACE_CFG_NO_FOLLOW = 1u << 3,
+	KTRACE_CFG_MODULE_MODE = 1u << 4,
 };
 
 struct ktrace_config_req {

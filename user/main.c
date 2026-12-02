@@ -1,5 +1,4 @@
 #include "client.h"
-#include "decoder.h"
 #include "resolve.h"
 #include "writer.h"
 
@@ -41,6 +40,23 @@ static const char *base_name_of(const char *path) {
 	return base;
 }
 
+static int parse_hex_u64(const char *s, uint64_t *out) {
+	char *endp = NULL;
+	unsigned long long v;
+
+	if (!s || !s[0] || !out)
+		return -1;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+		s += 2;
+	if (!s[0] || s[0] == '+' || s[0] == '-')
+		return -1;
+	v = strtoull(s, &endp, 16);
+	if (!endp || *endp != '\0')
+		return -1;
+	*out = (uint64_t)v;
+	return 0;
+}
+
 static void print_usage(const char *prog) {
 	fprintf(stderr,
 		"Usage:\n"
@@ -48,16 +64,17 @@ static void print_usage(const char *prog) {
 		"  %s status\n"
 		"  %s stop\n"
 		"  %s unload-prep\n"
-		"  %s trace <pid> <so_name> [--entry <hex_off|sym|init|init_array[N]>] [--entry-va <hex_va>]\n"
-		"        [--so-path <path>] [--range <start_hex>-<end_hex>] [--once] [--buf-mb <MB>]\n"
-		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>] [--decode <file.txt>] [--full-regs]\n"
-		"  %s trace --pkg <package> <so_name> [--entry <hex_off|sym|init|init_array[N]>] [--launch] [--once]\n"
-		"        [--so-path <path>] [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>] [--duration <sec>]\n"
-		"        [--out <file.ktr>] [--decode <file.txt>] [--full-regs]\n"
-		"  %s trace --uid <uid> <so_name> [--so-path <path>] [--entry <hex_off|sym|init|init_array[N]>] [--once]\n"
-		"        [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>] [--decode <file.txt>]\n"
-		"  %s decode <input.ktr> [output.txt] [--full-regs]\n",
-		prog, prog, prog, prog, prog, prog, prog, prog);
+		"  %s trace <pid> <so_name> [--entry <hex_off>] [--entry-va <hex_va>]\n"
+		"        [--no-follow] [--module] [--range <start_hex>-<end_hex>] [--once]\n"
+		"        [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
+		"        [--duration <sec>] [--out <file.ktr>]\n"
+		"  %s trace --pkg <package> <so_name> [--entry <hex_off>] [--no-follow] [--module]\n"
+		"        [--launch] [--once] [--so-path <path>] [--buf-mb <MB>]\n"
+		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n"
+		"  %s trace --uid <uid> <so_name> [--so-path <path>] [--entry <hex_off>]\n"
+		"        [--no-follow] [--module] [--once] [--buf-mb <MB>]\n"
+		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n",
+		prog, prog, prog, prog, prog, prog, prog);
 }
 
 static int range_contains(const struct ktrace_config_req *cfg, uint64_t va) {
@@ -112,18 +129,19 @@ static int cmd_trace(int argc, char **argv) {
 	int deferred = 0;
 	int auto_launch = 0;
 	int once_mode = 0;
+	int no_follow = 0;
+	int module_mode = 0;
 	uint32_t buf_mb = 128u;
 	const char *so_name = NULL;
 	const char *so_path = NULL;
-	const char *entry_spec = NULL;
+	uint64_t entry_off = 0;
+	int has_entry_off = 0;
 	uint64_t entry_va = 0;
 	int has_entry_va = 0;
 	uint64_t max_steps = 0;
 	uint32_t loop_limit = 500000u;
 	uint32_t duration_sec = 0;
 	const char *out_path = "trace.ktr";
-	const char *decode_path = NULL;
-	int full_regs = 0;
 	struct ktrace_va_range extra_ranges[KTRACE_MAX_RANGES];
 	uint32_t extra_count = 0;
 	int arg_idx = 2;
@@ -160,9 +178,16 @@ static int cmd_trace(int argc, char **argv) {
 
 	for (int i = arg_idx; i < argc; i++) {
 		if (strcmp(argv[i], "--entry") == 0 && i + 1 < argc) {
-			entry_spec = argv[++i];
+			if (parse_hex_u64(argv[++i], &entry_off) != 0) {
+				fprintf(stderr, "invalid --entry hex offset: %s\n", argv[i]);
+				return 1;
+			}
+			has_entry_off = 1;
 		} else if (strcmp(argv[i], "--entry-va") == 0 && i + 1 < argc) {
-			entry_va = strtoull(argv[++i], NULL, 16);
+			if (parse_hex_u64(argv[++i], &entry_va) != 0) {
+				fprintf(stderr, "invalid --entry-va hex address: %s\n", argv[i]);
+				return 1;
+			}
 			has_entry_va = 1;
 		} else if (strcmp(argv[i], "--so-path") == 0 && i + 1 < argc) {
 			so_path = argv[++i];
@@ -170,6 +195,10 @@ static int cmd_trace(int argc, char **argv) {
 			auto_launch = 1;
 		} else if (strcmp(argv[i], "--once") == 0) {
 			once_mode = 1;
+		} else if (strcmp(argv[i], "--no-follow") == 0) {
+			no_follow = 1;
+		} else if (strcmp(argv[i], "--module") == 0) {
+			module_mode = 1;
 		} else if (strcmp(argv[i], "--buf-mb") == 0 && i + 1 < argc) {
 			buf_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
 			if (buf_mb < 8u)
@@ -196,14 +225,19 @@ static int cmd_trace(int argc, char **argv) {
 			duration_sec = (uint32_t)strtoul(argv[++i], NULL, 10);
 		} else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
 			out_path = argv[++i];
-		} else if (strcmp(argv[i], "--decode") == 0 && i + 1 < argc) {
-			decode_path = argv[++i];
-		} else if (strcmp(argv[i], "--full-regs") == 0) {
-			full_regs = 1;
 		} else {
 			fprintf(stderr, "unknown option: %s\n", argv[i]);
 			return 1;
 		}
+	}
+
+	if (no_follow && module_mode) {
+		fprintf(stderr, "--no-follow conflicts with --module\n");
+		return 1;
+	}
+	if (no_follow && !has_entry_off && !has_entry_va) {
+		fprintf(stderr, "--no-follow requires --entry or --entry-va\n");
+		return 1;
 	}
 
 	struct ktrace_config_req cfg;
@@ -264,15 +298,8 @@ static int cmd_trace(int argc, char **argv) {
 			snprintf(cfg.match_name, sizeof(cfg.match_name), "%s", base_name_of(so_name));
 		}
 
-		if (entry_spec) {
-			uint64_t entry_off = 0;
-			rc = kt_resolve_elf_entry(has_elf ? &elf_info : NULL, entry_spec, &entry_off);
-			if (rc != 0) {
-				fprintf(stderr, "resolve entry '%s' failed: %d\n", entry_spec, rc);
-				return 1;
-			}
+		if (has_entry_off)
 			cfg.deferred_entry_off = entry_off;
-		}
 	} else {
 		struct kt_module_maps maps;
 		rc = kt_resolve_module_maps(pid, so_name, &maps);
@@ -281,21 +308,11 @@ static int cmd_trace(int argc, char **argv) {
 			return 1;
 		}
 
-		if (so_path && kt_resolve_file_so(so_path, so_name, host_page_size(), &elf_info) == 0)
-			has_elf = 1;
-
 		cfg.target_pid = pid;
-		if (has_entry_va) {
+		if (has_entry_va)
 			cfg.entry_pc = entry_va;
-		} else if (entry_spec) {
-			uint64_t entry_off = 0;
-			rc = kt_resolve_elf_entry(has_elf ? &elf_info : NULL, entry_spec, &entry_off);
-			if (rc != 0) {
-				fprintf(stderr, "resolve entry '%s' failed: %d\n", entry_spec, rc);
-				return 1;
-			}
+		else if (has_entry_off)
 			cfg.entry_pc = maps.base_addr + entry_off;
-		}
 
 		for (uint32_t i = 0; i < maps.range_count; i++)
 			add_range(&cfg, maps.exec_ranges[i].start, maps.exec_ranges[i].end);
@@ -327,6 +344,10 @@ static int cmd_trace(int argc, char **argv) {
 
 	if (once_mode)
 		cfg.cfg_flags |= KTRACE_CFG_ONCE;
+	if (no_follow)
+		cfg.cfg_flags |= KTRACE_CFG_NO_FOLLOW;
+	if (module_mode)
+		cfg.cfg_flags |= KTRACE_CFG_MODULE_MODE;
 
 	const uint32_t drain_cap = 2u * 1024u * 1024u;
 	uint32_t chunk_count = (buf_mb + 1u) / 2u;
@@ -527,67 +548,6 @@ static int cmd_trace(int argc, char **argv) {
 		(unsigned long long)final_st.ext_skips,
 		writer.peak_queued * 2u);
 
-	if (decode_path) {
-		FILE *out_fp = fopen(decode_path, "w");
-		if (!out_fp) {
-			fprintf(stderr, "open decode output %s failed\n", decode_path);
-			return 1;
-		}
-		struct kt_decoder dec;
-		size_t decoded = 0;
-		kt_decoder_init(&dec);
-		kt_decoder_set_full_regs(&dec, full_regs);
-		rc = kt_decoder_decode_file(&dec, out_path, out_fp, &decoded);
-		kt_decoder_free(&dec);
-		fclose(out_fp);
-		if (rc != 0) {
-			fprintf(stderr, "decode failed: %d\n", rc);
-			return 1;
-		}
-		printf("decoded %zu records -> %s\n", decoded, decode_path);
-	}
-
-	return 0;
-}
-
-static int cmd_decode(int argc, char **argv) {
-	if (argc < 3) {
-		print_usage(argv[0]);
-		return 1;
-	}
-
-	const char *in_path = argv[2];
-	const char *out_path = NULL;
-	int full_regs = 0;
-
-	for (int i = 3; i < argc; i++) {
-		if (strcmp(argv[i], "--full-regs") == 0)
-			full_regs = 1;
-		else if (!out_path)
-			out_path = argv[i];
-	}
-
-	FILE *out_fp = out_path ? fopen(out_path, "w") : stdout;
-	if (!out_fp) {
-		fprintf(stderr, "open %s failed\n", out_path);
-		return 1;
-	}
-
-	struct kt_decoder dec;
-	size_t decoded = 0;
-	kt_decoder_init(&dec);
-	kt_decoder_set_full_regs(&dec, full_regs);
-	int rc = kt_decoder_decode_file(&dec, in_path, out_fp, &decoded);
-	kt_decoder_free(&dec);
-	if (out_path)
-		fclose(out_fp);
-
-	if (rc != 0) {
-		fprintf(stderr, "decode %s failed: %d\n", in_path, rc);
-		return 1;
-	}
-	if (out_path)
-		printf("decoded %zu records -> %s\n", decoded, out_path);
 	return 0;
 }
 
@@ -652,9 +612,6 @@ int main(int argc, char **argv) {
 
 	if (strcmp(argv[1], "trace") == 0)
 		return cmd_trace(argc, argv);
-
-	if (strcmp(argv[1], "decode") == 0)
-		return cmd_decode(argc, argv);
 
 	print_usage(argv[0]);
 	return 1;

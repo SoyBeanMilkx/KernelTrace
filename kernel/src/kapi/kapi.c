@@ -151,6 +151,13 @@ int kapi_read_user_u32_nofault(uint64_t uaddr, uint32_t *out_val) {
 		sizeof(*out_val));
 }
 
+int kapi_read_user_u64_nofault(uint64_t uaddr, uint64_t *out_val) {
+	if (!out_val || !g_kapi.syms.copy_from_user_nofault)
+		return -ENOSYS;
+	return (int)g_kapi.syms.copy_from_user_nofault(out_val, (const void *)uaddr,
+		sizeof(*out_val));
+}
+
 void kapi_enable_single_step(struct task_struct *task) {
 	if (task && g_kapi.syms.user_enable_single_step)
 		g_kapi.syms.user_enable_single_step(task);
