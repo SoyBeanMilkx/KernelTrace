@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from statistics import median
 
 from compare_batches import load_runs, matched, summarize
 
@@ -20,7 +21,7 @@ def session_pairs(runs):
     for index in range(1, len(runs) + 1, 2):
         first, second = runs[index], runs[index + 1]
         for row in (first, second):
-            if row.get("experiment") == "reginput" and not 0 <= row.get("ring_id", -1) < 16:
+            if row.get("experiment") in ("reginput", "drain") and not 0 <= row.get("ring_id", -1) < 16:
                 raise ValueError(f"invalid trace ring for run {row['run']}")
             session = start + row["run"] - 1
             if row["session"] != session or row["mode"] != "ABBABAAB"[(session - 1) % 8]:
@@ -51,6 +52,22 @@ def by_order(pairs):
     }
 
 
+def drain_activity(pairs):
+    result = {"count": len(pairs)}
+    if pairs:
+        for index, mode in enumerate(("A", "B")):
+            runs = [pair[index] for pair in pairs]
+            calls = [r["drain_empty"] + r["drain_small"] + r["drain_large"] for r in runs]
+            result[mode] = {
+                "median_drain_calls": median(calls),
+                "median_small_drains": median(r["drain_small"] for r in runs),
+                "median_small_sleeps": median(r["drain_sleeps"] for r in runs),
+                "median_drain_thread_cpu_ms": median(r["drain_thread_cpu_ns"] for r in runs) / 1e6,
+                "max_writer_queue_mb": max(r["peak_queue_mb"] for r in runs),
+            }
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
@@ -69,11 +86,15 @@ def main():
         if not pairs:
             parser.error("no pairs for the requested start policy")
     same_ring = [p for p in pairs if p[0].get("ring_id") == p[1].get("ring_id")]
-    print(json.dumps({
+    profiles = [p for p in same_ring if matched(*p, compare_profiles=True)]
+    output = {
         "all": by_order(pairs),
         "matched": by_order([p for p in same_ring if matched(*p)]),
-        "matched_profiles": by_order([p for p in same_ring if matched(*p, compare_profiles=True)]),
-    }, indent=2))
+        "matched_profiles": by_order(profiles),
+    }
+    if pairs[0][0].get("experiment") == "drain":
+        output["drain_activity"] = {"all": drain_activity(pairs), "matched_profiles": drain_activity(profiles)}
+    print(json.dumps(output, indent=2))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,11 @@ add_executable(ktrace
 	src/writer.c
 )
 
+option(KTRACE_BENCH_DRAIN_AB "Compare the small-drain polling delay in the benchmark CLI" OFF)
+if(KTRACE_BENCH_DRAIN_AB)
+	target_compile_definitions(ktrace PRIVATE KTRACE_BENCH_DRAIN_AB)
+endif()
+
 target_include_directories(ktrace PRIVATE
 	"${CMAKE_CURRENT_SOURCE_DIR}/include"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src"

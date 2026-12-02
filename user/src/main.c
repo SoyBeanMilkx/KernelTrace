@@ -26,6 +26,15 @@ static uint64_t monotonic_sec(void) {
 	return (uint64_t)ts.tv_sec;
 }
 
+#ifdef KTRACE_BENCH_DRAIN_AB
+static long long drain_thread_cpu_ns(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+		return -1;
+	return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+#endif
+
 static uint64_t host_page_size(void) {
 	long ps = sysconf(_SC_PAGESIZE);
 	return ps > 0 ? (uint64_t)ps : 4096ULL;
@@ -132,6 +141,15 @@ static int cmd_trace(int argc, char **argv) {
 		print_usage(argv[0]);
 		return 1;
 	}
+
+#ifdef KTRACE_BENCH_DRAIN_AB
+	const char *mode = getenv("KTRACE_BENCH_DRAIN_MODE");
+	if (!mode || (strcmp(mode, "A") != 0 && strcmp(mode, "B") != 0)) {
+		fprintf(stderr, "benchmark trace requires KTRACE_BENCH_DRAIN_MODE=A or B\n");
+		return 1;
+	}
+	const int delay_small = mode[0] == 'B';
+#endif
 
 	if (strcmp(argv[2], "--pkg") == 0) {
 		if (argc < 5) {
@@ -413,12 +431,27 @@ static int cmd_trace(int argc, char **argv) {
 	uint32_t flush_idle = 0;
 	int header_bound = !deferred;
 
+#ifdef KTRACE_BENCH_DRAIN_AB
+	const uint32_t small_limit = 256u * 1024u;
+	unsigned long long empty = 0, small = 0, large = 0, errors = 0, sleeps = 0;
+	long long cpu_start = drain_thread_cpu_ns();
+#endif
 	while (!g_stop_signal && cur_buf) {
 		uint32_t written = 0;
 		uint32_t dropped = 0;
 		rc = kt_client_drain(cur_buf + cur_filled, drain_cap - cur_filled,
 			&written, &dropped);
 		total_dropped += dropped;
+#ifdef KTRACE_BENCH_DRAIN_AB
+		if (rc != 0)
+			errors++;
+		else if (written == 0)
+			empty++;
+		else if (written < small_limit)
+			small++;
+		else
+			large++;
+#endif
 		if (rc == 0 && written > 0) {
 			cur_filled += written;
 			total_bytes += written;
@@ -468,8 +501,18 @@ static int cmd_trace(int argc, char **argv) {
 			}
 			usleep(200);
 		}
+#ifdef KTRACE_BENCH_DRAIN_AB
+		else if (delay_small && rc == 0 && written < small_limit) {
+			sleeps++;
+			usleep(500);
+		}
+#endif
 	}
 
+#ifdef KTRACE_BENCH_DRAIN_AB
+	long long cpu_end = drain_thread_cpu_ns();
+	uint64_t active_bytes = total_bytes;
+#endif
 	kt_client_stop();
 
 	for (int flush = 0; flush < 64 && cur_buf; flush++) {
@@ -517,6 +560,11 @@ static int cmd_trace(int argc, char **argv) {
 	if (io_rc != 0)
 		fprintf(stderr, "writer io error: %d\n", io_rc);
 
+#ifdef KTRACE_BENCH_DRAIN_AB
+	printf("drain-ab pid=%d mode=%c empty=%llu small=%llu large=%llu errors=%llu sleeps=%llu active_bytes=%llu cpu_ns=%lld\n",
+		pid, mode[0], empty, small, large, errors, sleeps, (unsigned long long)active_bytes,
+		cpu_start >= 0 && cpu_end >= cpu_start ? cpu_end - cpu_start : -1LL);
+#endif
 	printf("stopped: bytes=%llu steps=%llu dropped=%llu atomic_skips=%llu ext_skips=%llu peak_buf=%uMB\n",
 		(unsigned long long)total_bytes,
 		(unsigned long long)final_st.total_steps,

@@ -15,6 +15,7 @@ CODEGEN_OFFSETS = {
     "B2": (28, 20), "A2": (0, 20),
     "A3": (28, 40), "B3": (0, 40),
 }
+INTERLEAVED_ORDER = "ABBABAAB"
 
 
 def schedule(session):
@@ -57,9 +58,12 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
 
     pid, = fields(rf"ready pid=(\d+) entry_va=0x[0-9a-f]+ iterations={n} expected_insns={records}")
     fields(rf"tracing pid={pid} module=libktrace_bench_loop.so .* once=1 .*")
-    mode = block[0] if block else "ABBABAAB"[(session - 1) % 8]
+    mode = block[0] if block else INTERLEAVED_ORDER[(session - 1) % len(INTERLEAVED_ORDER)]
     kernel_session = session + (CODEGEN_OFFSETS[block][0] if block else 0)
-    fields(rf"{experiment}-ab session={kernel_session} pid={pid} mode={mode}")
+    if experiment == "drain":
+        fields(rf"codegen-ab session={kernel_session} pid={pid} mode=A")
+    else:
+        fields(rf"{experiment}-ab session={kernel_session} pid={pid} mode={mode}")
     elapsed, = fields(rf"result sum={checksum} elapsed_ns=([1-9]\d*) ns_per_insn=[\d.]+")
     size, peak = fields(rf"stopped: bytes=(\d+) steps={records} dropped=0 atomic_skips=0 ext_skips=0 peak_buf=(\d+)MB")
     fields(rf"running=0 waiting_mmap=0 pid={pid} .* active_threads=0 total_steps={records} dropped=0 atomic_skips=0 ext_skips=0 .*")
@@ -82,7 +86,20 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
     row["start_policy"] = policy[1] if policy else "cooldown"
     if session > 8:
         row.update(run=session - 8, pair=(session - 9) // 2 + 1)
-    if block or experiment == "reginput":
+    if experiment == "drain":
+        counters = fields(rf"drain-ab pid={pid} mode={mode} empty=(\d+) small=(\d+) large=(\d+) "
+                          r"errors=0 sleeps=(\d+) active_bytes=(\d+) cpu_ns=([1-9]\d*)")
+        empty, small, large, sleeps, active_bytes, cpu_ns = map(int, counters)
+        if sleeps != (small if mode == "B" else 0):
+            raise ValueError("small drain sleep count differs from the selected mode")
+        limit = 256 * 1024
+        min_bytes = small + limit * large
+        max_bytes = (limit - 1) * small + 2 * 1024 * 1024 * large
+        if not min_bytes <= active_bytes <= min(max_bytes, int(size)):
+            raise ValueError("drain size histogram disagrees with transferred bytes")
+        row.update(kernel_mode="codegen-Oz", drain_empty=empty, drain_small=small, drain_large=large,
+                   drain_sleeps=sleeps, drain_active_bytes=active_bytes, drain_thread_cpu_ns=cpu_ns)
+    if block or experiment in ("reginput", "drain"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -106,7 +123,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain"), default="regs")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
@@ -146,11 +163,15 @@ while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do
     sleep 1
     polls=$((polls + 1))
 done""" if policy == "cooldown" else ""
+            drain_env = ""
+            if args.experiment == "drain":
+                mode = INTERLEAVED_ORDER[(session - 1) % len(INTERLEAVED_ORDER)]
+                drain_env = f"KTRACE_BENCH_DRAIN_MODE={mode} "
             script = f"""set -eu
 cd {shlex.quote(args.device_dir)}
 {cooldown}
 echo start_policy={policy}
-KTRACE_BENCH_{args.experiment.upper()}_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
+{drain_env}KTRACE_BENCH_{args.experiment.upper()}_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
 cd {folder}
 for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
 """

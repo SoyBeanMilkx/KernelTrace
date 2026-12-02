@@ -13,6 +13,8 @@ case "${3:-sum}" in
     *) echo "Unknown workload: $3" >&2; exit 2 ;;
 esac
 cli=/data/local/tmp/ktrace
+trace_cli=$cli
+if [ "${KTRACE_BENCH_DRAIN_AB:-0}" = 1 ]; then trace_cli="$root_dir/ktrace-drain-ab"; fi
 policy=/sys/devices/system/cpu/cpufreq
 mkdir "$run_dir"
 cd "$run_dir"
@@ -48,7 +50,7 @@ wait_log() {
 wait_log '^ready ' sample.log "$bench_pid"
 read -r _ pid_field entry_field _ < sample.log
 [ "${pid_field#pid=}" = "$bench_pid" ]
-taskset 20 "$cli" trace "$bench_pid" libktrace_bench_loop.so --entry-va "${entry_field#entry_va=}" --once --loop-limit 0 --duration 20 --out trace.ktr \
+taskset 20 "$trace_cli" trace "$bench_pid" libktrace_bench_loop.so --entry-va "${entry_field#entry_va=}" --once --loop-limit 0 --duration 20 --out trace.ktr \
     > cli.log 2>&1 &
 cli_pid=$!
 wait_log '^tracing pid=' cli.log "$cli_pid"
@@ -79,6 +81,7 @@ if [ "${KTRACE_BENCH_REGINPUT_AB:-0}" = 1 ]; then label=reginput-ab; fi
 if [ "${KTRACE_BENCH_LAYOUT_AB:-0}" = 1 ]; then label=layout-ab; fi
 if [ "${KTRACE_BENCH_READCACHE_AB:-0}" = 1 ]; then label=readcache-ab; fi
 if [ "${KTRACE_BENCH_CODEGEN_AB:-0}" = 1 ]; then label=codegen-ab; fi
+if [ "${KTRACE_BENCH_DRAIN_AB:-0}" = 1 ]; then label=codegen-ab; fi
 if [ -n "$label" ]; then
     tag=$(dmesg | sed -n "s/.*ktrace: \($label session=[0-9][0-9]* pid=[0-9][0-9]* mode=[AB]\)\$/\1/p" | tail -1)
     case "$tag" in
