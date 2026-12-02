@@ -469,6 +469,33 @@ static inline uint64_t input_word(const uint64_t *snapshot, uint32_t i) {
 }
 #endif
 
+#ifdef KTRACE_BENCH_OUTERIRQ_AB
+static uint32_t g_outer_session;
+static uint32_t g_wide_irq;
+/* Count full frames only. Indices are the policy and incoming DAIF.I at publication. */
+static uint32_t g_irq_samples[2][2];
+
+static void select_outer_irq(int32_t pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_outer_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	for (unsigned int wide = 0; wide < 2; wide++)
+		for (unsigned int masked = 0; masked < 2; masked++)
+			__atomic_store_n(&g_irq_samples[wide][masked], 0u, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_wide_irq, mode == 'A', __ATOMIC_RELEASE);
+	logi("outerirq-ab session=%u pid=%d mode=%c\n", index + 1u, pid, mode);
+}
+
+static void report_outer_irq(int32_t pid) {
+	logi("outerirq-check session=%u pid=%d wide_clear=%u wide_masked=%u narrow_clear=%u narrow_masked=%u\n",
+		__atomic_load_n(&g_outer_session, __ATOMIC_RELAXED), pid,
+		__atomic_load_n(&g_irq_samples[1][0], __ATOMIC_RELAXED),
+		__atomic_load_n(&g_irq_samples[1][1], __ATOMIC_RELAXED),
+		__atomic_load_n(&g_irq_samples[0][0], __ATOMIC_RELAXED),
+		__atomic_load_n(&g_irq_samples[0][1], __ATOMIC_RELAXED));
+}
+#endif
+
 static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	uint32_t insn, uint16_t flags, int force_full) {
 #ifdef KTRACE_BENCH_REGINPUT_AB
@@ -496,6 +523,15 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	cur[32] = regs->pstate;
 #endif
 
+#ifdef KTRACE_BENCH_OUTERIRQ_AB
+	uint32_t wide = __atomic_load_n(&g_wide_irq, __ATOMIC_ACQUIRE);
+	uint64_t outer_flags = 0;
+	if (wide)
+		outer_flags = kapi_irq_save();
+	/* Pack thread-local data first. The protected CPU lookup below also handles migration. */
+	full = force_full || !slot->has_prev_regs ||
+		((slot->step_count & (KT_FULL_FRAME_INTERVAL - 1u)) == 0);
+#else
 	irq_flags = kapi_irq_save();
 #ifdef KTRACE_BENCH_CPUID_AB
 	cpu = kapi_bench_record_cpu();
@@ -506,6 +542,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	full = force_full || !slot->has_prev_regs ||
 		(slot->last_cpu != cpu) ||
 		((slot->step_count & (KT_FULL_FRAME_INTERVAL - 1u)) == 0);
+#endif
 
 	if (full) {
 		for (i = 0; i < KTRACE_REG_COUNT; i++) {
@@ -523,6 +560,18 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 		}
 	}
 
+#ifdef KTRACE_BENCH_OUTERIRQ_AB
+	/* Every writer selects its ring, timestamps and publishes under the same guard. */
+	irq_flags = kapi_irq_save();
+	cpu = kapi_cpu_id();
+	if (!full && slot->last_cpu != cpu) {
+		full = 1;
+		count = KTRACE_REG_COUNT;
+		mask = (1ULL << KTRACE_REG_COUNT) - 1u;
+		flags |= KTRACE_REC_FULL_REGS;
+		memcpy(vals, cur, sizeof(vals));
+	}
+#endif
 	hdr.timestamp = kapi_timestamp();
 	hdr.pc = regs->pc;
 	hdr.reg_mask = mask;
@@ -534,6 +583,14 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 
 	push_rc = ring_push_record_irqoff(cpu, &hdr, vals, count);
 	kapi_irq_restore(irq_flags);
+#ifdef KTRACE_BENCH_OUTERIRQ_AB
+	if (wide)
+		kapi_irq_restore(outer_flags);
+	if (full && push_rc == 0) {
+		unsigned int masked = (irq_flags & PSR_I_BIT) != 0;
+		__atomic_fetch_add(&g_irq_samples[wide][masked], 1u, __ATOMIC_RELAXED);
+	}
+#endif
 
 	if (push_rc == 0) {
 #ifdef KTRACE_BENCH_REGINPUT_AB
@@ -1201,6 +1258,8 @@ int tracer_start(void) {
 	select_hook_counter(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_SLOTCACHE_AB) || defined(KTRACE_BENCH_SLOTMETA_AB)
 	select_step_slot_lookup(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_OUTERIRQ_AB)
+	select_outer_irq(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_INSNCACHE_AB)
 	int rc = select_fixture_reader(g_cfg.target_pid);
 	if (rc)
@@ -1262,6 +1321,8 @@ int tracer_stop(void) {
 	hwbp_clear_all_cpus();
 #ifdef KTRACE_BENCH_CPUID_AB
 	kapi_bench_report_cpu(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_OUTERIRQ_AB)
+	report_outer_irq(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_INSNCACHE_AB)
 	report_fixture_reads(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_SLOTCACHE_AB)

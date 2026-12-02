@@ -44,6 +44,20 @@ def residency(before, after):
     return {k: v for k, v in delta.items() if v}
 
 
+def validate_outer_irq(row):
+    frames = row["full_frames"]
+    wide_clear, wide_masked, narrow_clear, narrow_masked = (
+        row.get(name, -1) for name in ("wide_clear", "wide_masked", "narrow_clear", "narrow_masked"))
+    if min(wide_clear, wide_masked, narrow_clear, narrow_masked) < 0 or wide_clear:
+        raise ValueError("invalid incoming IRQ state at record publication")
+    if row["mode"] == "A":
+        valid = wide_masked == frames and narrow_clear == narrow_masked == 0
+    else:
+        valid = wide_masked == 0 and narrow_clear + narrow_masked == frames
+    if not valid:
+        raise ValueError("IRQ policy sample counts disagree with full frames or selected mode")
+
+
 def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot=False):
     main, *chunks = re.split(r"^@@([^\n]+)\n", log, flags=re.M)
     meta = dict(zip(chunks[::2], chunks[1::2]))
@@ -124,6 +138,11 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         stride = 320 if mode == "A" else 8
         fields(rf"slotmeta-check session={kernel_session} pid={pid} slot={slot} stride={stride} fallbacks=0")
         row.update(thread_slot=slot, metadata_stride=stride, metadata_fallbacks=0)
+    if experiment == "outerirq":
+        counts = fields(rf"outerirq-check session={kernel_session} pid={pid} wide_clear=(\d+) wide_masked=(\d+) "
+                        r"narrow_clear=(\d+) narrow_masked=(\d+)")
+        row.update(zip(("wide_clear", "wide_masked", "narrow_clear", "narrow_masked"), map(int, counts)))
+        validate_outer_irq(row)
     if experiment == "insncache":
         words = 6 if workload == "sum" else 9
         misses = words - 1 if mode == "B" else 0
@@ -133,7 +152,7 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         fields(rf"tracing pid={pid} module=libktrace_bench_loop\.so base=0x[0-9a-f]+ ranges=2 entry=0x{start} once=1 .*")
         fields(rf"insncache-check session={kernel_session} pid={pid} words={words} misses={misses} outside=1")
         row.update(fixture_words=words, insn_cache_misses=misses, outside_reads=1)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache"):
+    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -157,7 +176,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq"), default="regs")
     parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")

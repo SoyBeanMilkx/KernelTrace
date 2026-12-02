@@ -92,6 +92,7 @@ if [ "${KTRACE_BENCH_CPUID_AB:-0}" = 1 ]; then label=cpuid-ab; fi
 if [ "${KTRACE_BENCH_STEPCOUNT_AB:-0}" = 1 ]; then label=stepcount-ab; fi
 if [ "${KTRACE_BENCH_HOOKCOUNT_AB:-0}" = 1 ]; then label=hookcount-ab; fi
 if [ "${KTRACE_BENCH_SLOTCACHE_AB:-0}" = 1 ]; then label=slotcache-ab; fi
+if [ "${KTRACE_BENCH_OUTERIRQ_AB:-0}" = 1 ]; then label=outerirq-ab; fi
 if [ "${KTRACE_BENCH_INSNCACHE_AB:-0}" = 1 ]; then label=insncache-ab; fi
 if [ "${KTRACE_BENCH_SLOTMETA_AB:-0}" = 1 ]; then label=slotmeta-ab; fi
 if [ "${KTRACE_BENCH_LAYOUT_AB:-0}" = 1 ]; then label=layout-ab; fi
@@ -113,6 +114,8 @@ elif [ "$label" = hookcount-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(hookcount-check session=[0-9][0-9]* pid=[0-9][0-9]* entry=[AB-] terminal=[AB-]\)$/\1/p' | tail -1
 elif [ "$label" = slotcache-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(slotcache-check session=[0-9][0-9]* pid=[0-9][0-9]* slot=[0-9][0-9]* misses=[0-9][0-9]*\)$/\1/p' | tail -1
+elif [ "$label" = outerirq-ab ]; then
+    dmesg | sed -n 's/.*ktrace: \(outerirq-check session=[0-9][0-9]* pid=[0-9][0-9]* wide_clear=[0-9][0-9]* wide_masked=[0-9][0-9]* narrow_clear=[0-9][0-9]* narrow_masked=[0-9][0-9]*\)$/\1/p' | tail -1
 elif [ "$label" = insncache-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(insncache-check session=[0-9][0-9]* pid=[0-9][0-9]* words=[0-9][0-9]* misses=[0-9][0-9]* outside=[0-9][0-9]*\)$/\1/p' | tail -1
 elif [ "$label" = slotmeta-ab ]; then
