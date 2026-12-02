@@ -476,3 +476,19 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 4 次短样本通过设备 CLI 解码及主机回读重放，A、B 的相对 PC、指令字、寄存器掩码和标志逐条一致。4 次预热后，正式会话 9–88 连续，均写入 ring 0，无会话内切换。80 轮共校验 480,000,320 条记录，内核与 CLI 均为零丢包。sum、ldp 的单轮载荷分别为 278,062,792 和 329,625,400 字节。[80 轮原始数据](bench/results/2026-12-02-af86bae-reginput-ab.jsonl)
 
 将去掉输入临时副本列为发布配置复验候选。第 7 节的稀疏回写和本节的直接读取是两个独立变量，本节的两组在发布成功后都写回全部历史值。使用 `-O2` 时，编译器生成的复制与比较代码可能不同，组合后的净收益需要另测。
+
+## 12. 用户态小批排空后的等待
+
+本轮比较同一份用户态 CLI 的两种轮询策略。A 成功读到数据后立即发起下一次排空；B 在单次成功读到 1–262,143 字节后请求休眠 500 微秒。读到 262,144 字节及以上时两组都继续排空。两组保留原有的空轮询等待 200 微秒、2 MiB 写盘块、攒批提交和停止后的尾部排空。实验测量样本函数耗时及排空线程自身的 CPU 时间。
+
+全程使用同一次新加载的 `df9eb4d` 固定 `-Oz` 内核包，文件 SHA-256 为 `319a2c067807e6ea8705dc007407c66242b92de8b32c931a53b63b7437e8324c`。专用 CLI 来自 `66fbc6b`，以 `-DKTRACE_BENCH_DRAIN_AB=ON` 构建，SHA-256 为 `5b6c63b30b2a95651ad4eb5c47dd3f3c0514a85fbda598ecb3fa5fdcb95852ca`。两次独立构建一致。设备测试目录中的 `ktrace-drain-ab` 负责计时采集，`/data/local/tmp/ktrace` 负责独立状态核对和验收解码。跑数脚本分别读取内核的实际会话编号和固定 A 标签，以及专用 CLI 输出的同 PID 的实际 A/B 模式；同时核对休眠次数、有效字节和每轮 ring 编号。
+
+每轮额外保留空读、小批、大批及小批休眠次数、主循环排空的字节数、排空线程的 CPU 纳秒数和写盘队列峰值。排空线程的 CPU 时间从主轮询开始计至调用停止前，包含采样函数启动前的轮询以及检测结束的开销，不包含写盘线程和停止后的排空。主机模拟了 0、1、262,143、262,144、262,145 字节边界、读失败和停止后仍有数据的情形，两种策略均按预期处理。专用 CLI 在手机上重放解码了两个短样本。
+
+沿用 4 次短样本、4 次预热和 80 次正式计时。CLI 模式按 `ABBABAAB` 交错切换，两种样本各 20 个相邻配对。主指标为温差、两簇频率分布及 ring 匹配后的配对每指令耗时变化，另列 AB/BA 顺序、全部配对、低频子组以及 CPU 时间与排空次数。逐轮验证完整性及零丢包。
+
+```sh
+python3 bench/run_regs_ab.py --experiment drain --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
