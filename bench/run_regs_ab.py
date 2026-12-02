@@ -69,7 +69,7 @@ def validate_outer_irq(row):
         raise ValueError("IRQ policy sample counts disagree with full frames or selected mode")
 
 
-def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot=False, sched_peer=False):
+def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot=False, sched_peer=False, invalid_trace=False):
     main, *chunks = re.split(r"^@@([^\n]+)\n", log, flags=re.M)
     meta = dict(zip(chunks[::2], chunks[1::2]))
     records = 3 * n + 3 if workload == "sum" else 4 * n + 5
@@ -92,22 +92,32 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
     else:
         fields(rf"{experiment}-ab session={kernel_session} pid={pid} mode={mode}")
     elapsed, = fields(rf"result sum={checksum} elapsed_ns=([1-9]\d*) ns_per_insn=[\d.]+")
-    size, peak = fields(rf"stopped: bytes=(\d+) steps={records} dropped=0 atomic_skips=0 ext_skips=0 peak_buf=(\d+)MB")
-    fields(rf"running=0 waiting_mmap=0 pid={pid} .* active_threads=0 total_steps={records} dropped=0 atomic_skips=0 ext_skips=0 .*")
-    fields(rf"{int(size) + 416} trace.ktr")
-    fields(rf"verified_records={records}")
-    frames, = fields(r"full_frames=(\d+)")
-    counts, = fields(r"delta_histogram=([0-9,]+)")
-    histogram = [int(v) for v in counts.split(",")]
-    words = int(frames) * 33 + sum(i * v for i, v in enumerate(histogram))
-    if (len(histogram) != 34 or int(frames) != (records + 255) // 256 or
-            sum(histogram) + int(frames) != records or int(size) != records * 40 + words * 8):
-        raise ValueError("record counts, frame boundaries or payload size disagree")
     if re.findall(r"Cpus_allowed_list:\s*([0-9,-]+)$", main, re.M) != ["2", "5", "5"]:
         raise ValueError("unexpected affinity")
-    row = dict(experiment=experiment, session=kernel_session, workload=workload, iterations=n, target_pid=int(pid), mode=mode,
-               verified_records=records, dropped=0, elapsed_ns=int(elapsed), payload_bytes=int(size),
-               peak_queue_mb=int(peak), full_frames=int(frames), delta_histogram=histogram)
+    size, dropped, peak = map(int, fields(rf"stopped: bytes=(\d+) steps={records} dropped=(\d+) atomic_skips=0 ext_skips=0 peak_buf=(\d+)MB"))
+    fields(rf"running=0 waiting_mmap=0 pid={pid} .* active_threads=0 total_steps={records} dropped={dropped} atomic_skips=0 ext_skips=0 .*")
+    fields(rf"{size + 416} trace.ktr")
+    row = dict(experiment=experiment, session=kernel_session, workload=workload, iterations=n, target_pid=int(pid),
+               mode=mode, dropped=dropped, elapsed_ns=int(elapsed), payload_bytes=size, peak_queue_mb=peak)
+    if invalid_trace:
+        if experiment != "sched" or session <= 8 or not 0 < dropped < records or "verified_records=" in main:
+            raise ValueError("expected an incomplete formal scheduler trace with a recorded drop")
+        failed, = fields(r"Invalid record (\d+) \(expected PC \+0x[0-9a-f]+\)")
+        if int(failed) >= records:
+            raise ValueError("invalid replay failure position")
+        row.update(outcome="invalid_trace", expected_records=records, failed_record=int(failed))
+    else:
+        if dropped:
+            raise ValueError("trace lost records")
+        fields(rf"verified_records={records}")
+        frames, = fields(r"full_frames=(\d+)")
+        counts, = fields(r"delta_histogram=([0-9,]+)")
+        histogram = [int(v) for v in counts.split(",")]
+        words = int(frames) * 33 + sum(i * v for i, v in enumerate(histogram))
+        if (len(histogram) != 34 or int(frames) != (records + 255) // 256 or
+                sum(histogram) + int(frames) != records or size != records * 40 + words * 8):
+            raise ValueError("record counts, frame boundaries or payload size disagree")
+        row.update(verified_records=records, full_frames=int(frames), delta_histogram=histogram)
     policy = re.search(r"^start_policy=(cooldown|paired)$", main, re.M)
     # Logs from the original runner predate this marker and always used cooldown.
     row["start_policy"] = policy[1] if policy else "cooldown"
@@ -177,7 +187,7 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         fields(rf"tracing pid={pid} module=libktrace_bench_loop\.so base=0x[0-9a-f]+ ranges=2 entry=0x{start} once=1 .*")
         fields(rf"insncache-check session={kernel_session} pid={pid} words={words} misses={misses} outside=1")
         row.update(fixture_words=words, insn_cache_misses=misses, outside_reads=1)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched"):
+    if not invalid_trace and (block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched")):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -202,6 +212,7 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched"), default="regs")
+    parser.add_argument("--record-drops", action="store_true", help="retain independently detected formal scheduler trace gaps and continue in order")
     parser.add_argument("--sched-peer", action="store_true", help="run scheduler sessions 89–128 with a periodic peer on CPU 2")
     parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
@@ -210,9 +221,11 @@ def main():
                         default=0, metavar="EVEN", help="apply the original 40 C gate through this session")
     args = parser.parse_args()
     if (args.experiment == "codegen") != bool(args.block):
-        parser.error("--block is required for codegen only")
+        parser.error("--block is required for standalone codegen builds only")
     if args.late_slot and args.experiment not in ("slotcache", "slotmeta"):
         parser.error("--late-slot requires slotcache or slotmeta")
+    if args.record_drops and args.experiment != "sched":
+        parser.error("--record-drops requires sched")
     if args.sched_peer and args.experiment != "sched":
         parser.error("--sched-peer requires sched")
     end = 28 if args.block else 88
@@ -222,8 +235,8 @@ def main():
     if through > end:
         parser.error(f"this block ends at session {end}")
     if args.block and args.cooldown_through_session:
-        parser.error("codegen uses paired start conditions")
-    prefix = f"codegen-{args.block}" if args.block else args.experiment
+        parser.error("standalone blocks use paired start conditions")
+    prefix = f"{args.experiment}-{args.block}" if args.block else args.experiment
     if args.late_slot:
         prefix = f"{args.experiment}-late"
     elif args.sched_peer:
@@ -246,7 +259,11 @@ def main():
         output = args.results / f"{name}.log"
         folder = shlex.quote(f"{args.device_dir}/{name}")
         policy = "cooldown" if session <= args.cooldown_through_session else "paired"
-        if not output.exists():
+        error = args.results / f"{name}.error.log"
+        if args.record_drops and error.exists() and output.exists():
+            raise SystemExit(f"{name} has conflicting successful and failed logs")
+        snapshots = 'for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done'
+        if not output.exists() and not (args.record_drops and error.exists()):
             cooldown = """polls=0
 while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do
     if [ "$polls" -ge 30 ]; then echo cooldown; exit 75; fi
@@ -263,26 +280,39 @@ cd {shlex.quote(args.device_dir)}
 echo start_policy={policy}
 {trial_env}KTRACE_BENCH_{args.experiment.upper()}_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
 cd {folder}
-for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
+{snapshots}
 """
             rc, log = shell(script)
             while rc == 75 and log.strip() == "cooldown":
                 rc, log = shell(script)
             if rc:
-                (args.results / f"{name}.error.log").write_text(log)
-                raise SystemExit(f"{name} failed: {log[-1600:]}")
-            output.write_text(log)
-        row = parse(output.read_text(), session, workload, n, args.experiment, block=args.block, late_slot=args.late_slot, sched_peer=args.sched_peer)
+                error.write_text(log)
+                if not args.record_drops:
+                    raise SystemExit(f"{name} failed: {log[-1600:]}")
+            else:
+                output.write_text(log)
+        failed = args.record_drops and error.exists()
+        saved = error if failed else output
+        log = saved.read_text()
+        if failed and "@@freq." not in log:
+            rc, snapshots_log = shell(f"set -eu\ncd {folder}\n{snapshots}\n")
+            if rc:
+                raise SystemExit(f"unable to collect {name} snapshots: {snapshots_log}")
+            log = log.rstrip() + "\n" + snapshots_log
+            error.write_text(log)
+        row = parse(log, session, workload, n, args.experiment, block=args.block,
+                    late_slot=args.late_slot, sched_peer=args.sched_peer, invalid_trace=failed)
         if row["start_policy"] != policy:
             raise SystemExit(f"{name}: start policy differs from the saved run")
         if session > 8:
             rows.append(row)
         # Keep the four small traces available for independent decoder checks.
-        if session > 4:
+        if session > 4 and not failed:
             rc, log = shell(f"rm -f {folder}/trace.ktr\n")
             if rc:
                 raise SystemExit(log)
-        print(f"{name} {workload} {row['mode']} {row['elapsed_ns']/row['verified_records']:.2f} ns/step", flush=True)
+        detail = f"dropped={row['dropped']}" if failed else f"{row['elapsed_ns']/row['verified_records']:.2f} ns/step"
+        print(f"{name} {workload} {row['mode']} {detail}", flush=True)
         if not (args.results / f"{prefix}-{session + 1:02d}.log").exists():
             time.sleep(3)
 

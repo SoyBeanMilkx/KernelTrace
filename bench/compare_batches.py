@@ -7,12 +7,18 @@ from pathlib import Path
 from statistics import median, quantiles
 
 
-def load_runs(path):
+def load_runs(path, *, allow_invalid_traces=False):
     runs = {}
     for line in path.read_text().splitlines():
         row = json.loads(line)
         index = row["run"]
-        if index in runs or row["dropped"] or row["verified_records"] <= 0:
+        if row.get("outcome") == "invalid_trace":
+            valid = allow_invalid_traces and row["dropped"] > 0 and "verified_records" not in row
+        elif "outcome" not in row:
+            valid = row["dropped"] == 0 and row["verified_records"] > 0
+        else:
+            valid = False
+        if index in runs or not valid:
             raise ValueError(f"{path}: invalid or duplicate run {index}")
         runs[index] = row
     if not runs:
