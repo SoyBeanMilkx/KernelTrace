@@ -429,3 +429,5 @@ python3 bench/run_regs_ab.py --experiment codegen --block A3 --serial "$serial" 
 python3 bench/run_regs_ab.py --experiment codegen --block B3 --serial "$serial" "$device_dir" "$results_dir"
 python3 bench/compare_codegen.py "$results_dir/codegen-A1.jsonl" "$results_dir/codegen-B1.jsonl" "$results_dir/codegen-B2.jsonl" "$results_dir/codegen-A2.jsonl" --repeat "$results_dir/codegen-A3.jsonl" "$results_dir/codegen-B3.jsonl"
 ```
+
+A3 已在同一次 A 安装上完成会话 29–56，4 次短样本通过手机解码与主机重放。20 次正式计时的两簇主要频点均为 2.5152 GHz，逐条校验 120,000,080 条记录，全部来自 ring 2，零丢包。sum 和 ldp 的基线中位数分别为 356.40 和 358.95 ns/指令。B3 将与这组数据配对。[A3 原始数据](bench/results/2026-12-02-df9eb4d-codegen-A3.jsonl)
