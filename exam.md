@@ -651,3 +651,20 @@ done
 全部 128 个会话均核对了实际槽位、PID 和内核模式，都写入 ring 1。64 个 B 会话各有且只有一次缓存未命中。两组共 8 个短样本通过设备 CLI 解码与主机重放，同一样本在两种模式和两个位置的相对 PC、指令、寄存器掩码及标志逐条相同。首槽 80 轮正式计时校验 480,000,320 条记录，槽 31 的 32 轮校验 192,000,128 条，共 672,000,448 条，零丢包。[首槽 80 轮原始数据](bench/results/2026-12-02-c82590d-slotcache-ab.jsonl) [槽 31 的 32 轮原始数据](bench/results/2026-12-02-c82590d-slotcache-late-ab.jsonl)
 
 目标在首槽时，原扫描检查一次就命中，缓存路径还要取得 CPU 编号并读出提示。目标在槽 31 时，缓存命中可省去前面 31 次空槽检查。将缓存保留为经常需要较深扫描时的候选，默认路径继续线性查找。这两组都只有一个被跟踪线程。真实工作负载的槽位分布、CPU 迁移和多线程争用会影响命中率，本轮也未定位收益反转的具体槽位。
+
+## 17. 单步查找时紧凑存放线程标识和占用状态
+
+本轮比较同一段线性扫描代码在两种内存布局下的耗时。A 读取嵌在原线程槽中的 TID 与状态，相邻条目相距 320 字节。B 扫描含 64 个条目的紧凑表，每项 8 字节，整表 512 字节。紧凑表记录 TID 和槽是否已分配，具体的单步及跳过状态仍由原槽持有。两组都在分配和释放槽时维护紧凑表，命中后都用原槽的状态与 TID 核对所有者。若整次扫描没有得到有效槽，两组都回退到原查找。这样可以在一份机器码中比较查找布局，额外维护索引和复核的发布净成本仍需单独验证。
+
+该包使用原有 MPIDR 路径、全局步数和回调活动计数、双层 IRQ、`-Oz` 和原 CLI。单步中直接线性扫描，没有使用第 16 节的上次命中缓存。每场检查实际槽号、扫描步长和回退次数。两个绑核样本均要求零回退。主机检查覆盖 128 次会话选择、64 槽分配和环绕、所有活动状态、释放复用、索引缺项和陈旧项，还用 8 个线程完成了 160,000 次并发分配与释放。地址、未定义行为和线程检查器均通过。ARM64 反汇编确认步长在循环外装载，A/B 共用同一循环。
+
+实验提交 `02c0692`，构建选项 `-DKTRACE_BENCH_SLOTMETA_AB=ON`，包版本 `0.1.0-slotmeta-ab`。两次独立构建与手机下载目录的 SHA-256 均为 `617ab34a5499db2a8e60d6e6a962b27fddedcf3d28a943d492ba63e3f295ca25`。槽 0 组执行 4 次短样本、4 次预热与 80 次正式计时，每种样本 20 对。随后将唯一的实际线程分配到槽 31，执行 4 次短样本、4 次预热与 32 次正式计时，每种样本 8 对。两个位置均从槽 0 扫描，各自按相同的温差、频率分布和 ring 条件配对。分别报告槽 0 和槽 31 的结果。
+
+```sh
+python3 bench/run_regs_ab.py --experiment slotmeta --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --experiment slotmeta --late-slot --serial "$serial" "$device_dir" "$results_dir"
+for file in formal.jsonl formal-late.jsonl; do
+    python3 bench/compare_interleaved.py "$results_dir/$file" --workload sum
+    python3 bench/compare_interleaved.py "$results_dir/$file" --workload ldp
+done
+```
