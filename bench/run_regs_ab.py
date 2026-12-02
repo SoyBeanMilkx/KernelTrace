@@ -104,12 +104,19 @@ def main():
         if not output.exists():
             script = f"""set -eu
 cd {shlex.quote(args.device_dir)}
-while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do sleep 1; done
+polls=0
+while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do
+    if [ "$polls" -ge 30 ]; then echo cooldown; exit 75; fi
+    sleep 1
+    polls=$((polls + 1))
+done
 KTRACE_BENCH_REGS_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
 cd {folder}
 for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
 """
             rc, log = shell(script)
+            while rc == 75 and log.strip() == "cooldown":
+                rc, log = shell(script)
             if rc:
                 (args.results / f"{name}.error.log").write_text(log)
                 raise SystemExit(f"{name} failed: {log[-1600:]}")
