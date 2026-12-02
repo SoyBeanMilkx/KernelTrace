@@ -387,3 +387,9 @@ python3 bench/run_regs_ab.py --experiment codegen --block B2 --serial "$serial" 
 python3 bench/run_regs_ab.py --experiment codegen --block A2 --serial "$serial" "$device_dir" "$results_dir"
 python3 bench/compare_codegen.py "$results_dir/codegen-A1.jsonl" "$results_dir/codegen-B1.jsonl" "$results_dir/codegen-B2.jsonl" "$results_dir/codegen-A2.jsonl"
 ```
+
+### 第一次 A 基线（2026-12-02）
+
+内核确认会话 1–28 全部运行 `-Oz`。4 次短样本通过设备 CLI 解码与主机回读重放，随后完成 4 次长样本预热。正式轮中 sum、ldp 各 10 次，共逐条校验 120,000,080 条记录，零丢包，全部写入 ring 2。sum 的每指令耗时中位数为 300.31 ns，ldp 为 302.20 ns。
+
+20 轮首尾的系统热状态均为 0，但两簇频率仍发生变化。前 15 轮 CPU 2 和 CPU 5 各自驻留最久的频点分别为 3.0144 和 2.8416 GHz，后 5 轮均为 2.3232 GHz。保留全部 20 轮，待与 B1 同序号轮次按既定温差和频率条件配对。[A1 正式轮原始数据](bench/results/2026-12-02-df9eb4d-codegen-A1.jsonl)
