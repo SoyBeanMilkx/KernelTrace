@@ -516,3 +516,17 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 排空线程每轮 CPU 时间的配对降幅分别为 88.69% 和 88.32%。两种模式排出的字节总数逐轮一致，B 用更少的调用取回同样多的数据。80 轮的停止后补读字节数均为 0。上述 CPU 时间仅覆盖排空线程；本次没有测量整机功耗或硬件缓存事件。
 
 内核会话 1–88 的标签始终为固定 A。4 次短样本通过设备 CLI 解码与主机重放，两种模式的相对 PC、指令字、寄存器掩码和标志逐条一致。4 次预热后的 80 次正式计时均写入 ring 2，逐条校验 480,000,320 条记录，零丢包、零排空错误。B 的小批休眠次数始终等于小批成功读取次数。将这组参数列为发布配置复验候选。正式 CLI 复验应去掉逐次计数，以检验实际发布路径的净收益；本轮只比较了 500 微秒这一档。[80 轮原始数据](bench/results/2026-12-02-66fbc6b-drain-ab.jsonl)
+
+## 13. 记录写入时查找 CPU 对应的 ring
+
+本轮比较 `emit_record` 已屏蔽本地 IRQ 后的同一次 ring 编号查询。A 读取 MPIDR 并查找已有的每 CPU 映射。B 读取当前任务的逻辑 CPU 编号，再用启动时建立的小表取得同一个 ring 编号。模块初始化时在各在线 CPU 上同步执行校验，逐一核对任务字段与被调用的 CPU 编号，并保存该 CPU 经 A 路径得到的 ring 编号。遇到未验证的编号时 B 回退到 A，记录回退次数；用于计时的每轮要求该次数为 0。两个模式共用同一处分派，硬件断点管理等其他调用继续使用原有路径。
+
+实验提交为 `38d0008`，CMake 选项为 `-DKTRACE_BENCH_CPUID_AB=ON`，版本 `0.1.0-cpuid-ab`。KPM 独立复编及手机回读的 SHA-256 均为 `6166d896b378cb0a342adcef9f9b8e7b0d058d1e595c7f36cdb0b04c2b31ea1f`。已用从手机核对哈希后取回的 BTF 数据验证，项目自身的解析器读出的 `task_struct.thread_info.cpu` 偏移为 40 字节，字段为 4 字节无符号整数。手机报告 CPU 0–7 在线。主机模拟检查覆盖字段与编号匹配、离线和未验证编号的回退、原 ring 编号一致性及会话切换。手机加载后的短样本还要验收实际路径与记录。
+
+两组均使用 `-Oz`、40 字节 ring 结构、双层 IRQ 保护、暂存寄存器的原有编码路径及手机原有 CLI。沿用相同绑核、两个样本、4 次短样本、4 次预热及 80 次正式计时的 `ABBABAAB` 同包交错排程。每种样本各 20 对。主指标仍为温差、两簇频率分布和 ring 匹配后的配对每指令耗时变化，同时报告全部配对、AB/BA 顺序与低频子组。
+
+```sh
+python3 bench/run_regs_ab.py --experiment cpuid --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
