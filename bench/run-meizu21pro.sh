@@ -81,6 +81,7 @@ if [ "${KTRACE_BENCH_REGINPUT_AB:-0}" = 1 ]; then label=reginput-ab; fi
 if [ "${KTRACE_BENCH_CPUID_AB:-0}" = 1 ]; then label=cpuid-ab; fi
 if [ "${KTRACE_BENCH_STEPCOUNT_AB:-0}" = 1 ]; then label=stepcount-ab; fi
 if [ "${KTRACE_BENCH_HOOKCOUNT_AB:-0}" = 1 ]; then label=hookcount-ab; fi
+if [ "${KTRACE_BENCH_SLOTCACHE_AB:-0}" = 1 ]; then label=slotcache-ab; fi
 if [ "${KTRACE_BENCH_LAYOUT_AB:-0}" = 1 ]; then label=layout-ab; fi
 if [ "${KTRACE_BENCH_READCACHE_AB:-0}" = 1 ]; then label=readcache-ab; fi
 if [ "${KTRACE_BENCH_CODEGEN_AB:-0}" = 1 ]; then label=codegen-ab; fi
@@ -98,6 +99,8 @@ elif [ "$label" = stepcount-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(stepcount-check session=[0-9][0-9]* pid=[0-9][0-9]* global=[0-9][0-9]* sharded=[0-9][0-9]*\)$/\1/p' | tail -1
 elif [ "$label" = hookcount-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(hookcount-check session=[0-9][0-9]* pid=[0-9][0-9]* entry=[AB-] terminal=[AB-]\)$/\1/p' | tail -1
+elif [ "$label" = slotcache-ab ]; then
+    dmesg | sed -n 's/.*ktrace: \(slotcache-check session=[0-9][0-9]* pid=[0-9][0-9]* slot=[0-9][0-9]* misses=[0-9][0-9]*\)$/\1/p' | tail -1
 fi
 "$cli" status
 wc -c trace.ktr

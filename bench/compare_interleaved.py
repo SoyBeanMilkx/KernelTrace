@@ -21,13 +21,20 @@ def session_pairs(runs):
     for index in range(1, len(runs) + 1, 2):
         first, second = runs[index], runs[index + 1]
         for row in (first, second):
-            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount", "hookcount") and not 0 <= row.get("ring_id", -1) < 16:
+            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache") and not 0 <= row.get("ring_id", -1) < 16:
                 raise ValueError(f"invalid trace ring for run {row['run']}")
             session = start + row["run"] - 1
             if row["session"] != session or row["mode"] != "ABBABAAB"[(session - 1) % 8]:
                 raise ValueError(f"unexpected kernel session or mode for run {row['run']}")
             if row["pair"] != (index + 1) // 2:
                 raise ValueError(f"unexpected pair number for run {row['run']}")
+            if row.get("experiment") == "slotcache":
+                if (session <= 88) != (start <= 88):
+                    raise ValueError("analyze slot positions separately")
+                expected_slot = 0 if session <= 88 else 31
+                expected_misses = int(row["mode"] == "B")
+                if (row.get("thread_slot"), row.get("slot_cache_misses")) != (expected_slot, expected_misses):
+                    raise ValueError(f"unexpected slot or cache misses for run {row['run']}")
         if (first["verified_records"] != second["verified_records"] or
                 first.get("workload") != second.get("workload")):
             raise ValueError(f"workloads differ in pair {first['pair']}")

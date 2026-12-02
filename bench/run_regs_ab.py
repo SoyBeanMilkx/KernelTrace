@@ -44,7 +44,7 @@ def residency(before, after):
     return {k: v for k, v in delta.items() if v}
 
 
-def parse(log, session, workload, n, experiment="regs", *, block=None):
+def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot=False):
     main, *chunks = re.split(r"^@@([^\n]+)\n", log, flags=re.M)
     meta = dict(zip(chunks[::2], chunks[1::2]))
     records = 3 * n + 3 if workload == "sum" else 4 * n + 5
@@ -60,6 +60,8 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
     fields(rf"tracing pid={pid} module=libktrace_bench_loop.so .* once=1 .*")
     mode = block[0] if block else INTERLEAVED_ORDER[(session - 1) % len(INTERLEAVED_ORDER)]
     kernel_session = session + (CODEGEN_OFFSETS[block][0] if block else 0)
+    if late_slot:
+        kernel_session += 88
     if experiment == "drain":
         fields(rf"codegen-ab session={kernel_session} pid={pid} mode=A")
     else:
@@ -112,7 +114,12 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
     if experiment == "hookcount":
         fields(rf"hookcount-check session={kernel_session} pid={pid} entry={mode} terminal={mode}")
         row.update(entry_counter=mode, terminal_counter=mode)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount"):
+    if experiment == "slotcache":
+        slot = 31 if late_slot else 0
+        misses = int(mode == "B")
+        fields(rf"slotcache-check session={kernel_session} pid={pid} slot={slot} misses={misses}")
+        row.update(thread_slot=slot, slot_cache_misses=misses)
+    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -136,7 +143,8 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache"), default="regs")
+    parser.add_argument("--late-slot", action="store_true", help="run slotcache sessions 89–128 after the first 88 sessions")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
@@ -144,13 +152,19 @@ def main():
     args = parser.parse_args()
     if (args.experiment == "codegen") != bool(args.block):
         parser.error("--block is required for codegen only")
+    if args.late_slot and args.experiment != "slotcache":
+        parser.error("--late-slot requires slotcache")
     end = 28 if args.block else 88
+    if args.late_slot:
+        end = 40
     through = args.through or end
     if through > end:
         parser.error(f"this block ends at session {end}")
     if args.block and args.cooldown_through_session:
         parser.error("codegen uses paired start conditions")
     prefix = f"codegen-{args.block}" if args.block else args.experiment
+    if args.late_slot:
+        prefix = "slotcache-late"
     args.results.mkdir(parents=True, exist_ok=True)
     adb = ["adb", "-s", args.serial, "shell", "su -c sh"]
 
@@ -195,7 +209,7 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
                 (args.results / f"{name}.error.log").write_text(log)
                 raise SystemExit(f"{name} failed: {log[-1600:]}")
             output.write_text(log)
-        row = parse(output.read_text(), session, workload, n, args.experiment, block=args.block)
+        row = parse(output.read_text(), session, workload, n, args.experiment, block=args.block, late_slot=args.late_slot)
         if row["start_policy"] != policy:
             raise SystemExit(f"{name}: start policy differs from the saved run")
         if session > 8:
@@ -211,6 +225,8 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
 
     if through == end:
         filename = f"{prefix}.jsonl" if args.block else "formal.jsonl"
+        if args.late_slot:
+            filename = "formal-late.jsonl"
         (args.results / filename).write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 

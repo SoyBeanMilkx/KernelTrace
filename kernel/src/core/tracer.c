@@ -238,30 +238,96 @@ static int in_trace_ranges(uint64_t pc) {
 	return 0;
 }
 
+static inline int slot_matches(const struct kt_thread_slot *slot, int32_t tid) {
+	if (__atomic_load_n(&slot->state, __ATOMIC_ACQUIRE) < KT_THR_STEPPING)
+		return 0;
+#ifdef KTRACE_BENCH_SLOTCACHE_AB
+	return __atomic_load_n(&slot->tid, __ATOMIC_RELAXED) == tid;
+#else
+	return slot->tid == tid;
+#endif
+}
+
+static inline void set_slot_tid(struct kt_thread_slot *slot, int32_t tid) {
+#ifdef KTRACE_BENCH_SLOTCACHE_AB
+	__atomic_store_n(&slot->tid, tid, __ATOMIC_RELAXED);
+#else
+	slot->tid = tid;
+#endif
+}
+
 static struct kt_thread_slot *find_thread_slot(int32_t tid) {
 	uint32_t i;
 
 	for (i = 0; i < KTRACE_MAX_THREADS; i++) {
-		uint32_t st = __atomic_load_n(&g_threads[i].state, __ATOMIC_ACQUIRE);
-		if (st >= KT_THR_STEPPING && g_threads[i].tid == tid)
+		if (slot_matches(&g_threads[i], tid))
 			return &g_threads[i];
 	}
 	return 0;
 }
 
+#ifdef KTRACE_BENCH_SLOTCACHE_AB
+/* A hint points into the fixed slot array. The live state and TID remain authoritative. */
+static struct kt_thread_slot *g_last_step_slot[KT_MAX_CPU_MAP];
+static uint32_t g_slot_session;
+static uint32_t g_first_slot;
+static uint32_t g_terminal_slot;
+static uint32_t g_slot_misses;
+
+static struct kt_thread_slot *cached_step_slot(int32_t tid) {
+	uint16_t cpu = kapi_cpu_id();
+	struct kt_thread_slot *slot = __atomic_load_n(&g_last_step_slot[cpu], __ATOMIC_RELAXED);
+	if (slot && slot_matches(slot, tid))
+		return slot;
+
+	__atomic_fetch_add(&g_slot_misses, 1u, __ATOMIC_RELAXED);
+	slot = find_thread_slot(tid);
+	__atomic_store_n(&g_last_step_slot[cpu], slot, __ATOMIC_RELAXED);
+	return slot;
+}
+
+static __typeof__(&find_thread_slot) g_step_slot_lookup = find_thread_slot;
+
+static void select_step_slot_lookup(int32_t pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_slot_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	/* After the natural-position block, place the first real thread in slot 31. */
+	__atomic_store_n(&g_first_slot, index < 88u ? 0u : 31u, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_terminal_slot, KTRACE_MAX_THREADS, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_slot_misses, 0u, __ATOMIC_RELAXED);
+	for (unsigned int cpu = 0; cpu < KT_MAX_CPU_MAP; cpu++)
+		__atomic_store_n(&g_last_step_slot[cpu], 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_step_slot_lookup, mode == 'A' ? find_thread_slot : cached_step_slot,
+		__ATOMIC_RELEASE);
+	logi("slotcache-ab session=%u pid=%d mode=%c\n", index + 1u, pid, mode);
+}
+#endif
+
 static struct kt_thread_slot *acquire_thread_slot(int32_t tid) {
 	struct kt_thread_slot *slot = find_thread_slot(tid);
-	uint32_t i;
 
 	if (slot)
 		return slot;
 
-	for (i = 0; i < KTRACE_MAX_THREADS; i++) {
+#ifdef KTRACE_BENCH_SLOTCACHE_AB
+	uint32_t first_slot = __atomic_load_n(&g_first_slot, __ATOMIC_RELAXED);
+#else
+	const uint32_t first_slot = 0;
+#endif
+	for (uint32_t offset = 0; offset < KTRACE_MAX_THREADS; offset++) {
+		uint32_t i = (first_slot + offset) % KTRACE_MAX_THREADS;
 		uint32_t expected = KT_THR_FREE;
 		if (__atomic_compare_exchange_n(&g_threads[i].state, &expected,
 			KT_THR_INITING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+#ifdef KTRACE_BENCH_SLOTCACHE_AB
+			/* Keep the reservation visible until the new slot owner is published. */
+			memset(&g_threads[i].return_va, 0,
+				sizeof(g_threads[i]) - __builtin_offsetof(struct kt_thread_slot, return_va));
+#else
 			memset(&g_threads[i], 0, sizeof(g_threads[i]));
-			g_threads[i].tid = tid;
+#endif
+			set_slot_tid(&g_threads[i], tid);
 			__atomic_store_n(&g_threads[i].state, KT_THR_STEPPING, __ATOMIC_RELEASE);
 			return &g_threads[i];
 		}
@@ -272,7 +338,7 @@ static struct kt_thread_slot *acquire_thread_slot(int32_t tid) {
 static void release_thread_slot(struct kt_thread_slot *slot) {
 	if (!slot)
 		return;
-	slot->tid = 0;
+	set_slot_tid(slot, 0);
 	slot->return_va = 0;
 	slot->atomic_exit_a = 0;
 	slot->atomic_exit_b = 0;
@@ -487,7 +553,11 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		goto out;
 
 	tid = kapi_task_pid(task);
+#ifdef KTRACE_BENCH_SLOTCACHE_AB
+	slot = __atomic_load_n(&g_step_slot_lookup, __ATOMIC_ACQUIRE)(tid);
+#else
 	slot = find_thread_slot(tid);
+#endif
 
 	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
 		if (slot) {
@@ -556,6 +626,8 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		} else {
 #ifdef KTRACE_BENCH_HOOKCOUNT_AB
 			__atomic_store_n(&g_terminal_counter, hook_counter_mode(counter_ref), __ATOMIC_RELEASE);
+#elif defined(KTRACE_BENCH_SLOTCACHE_AB)
+			__atomic_store_n(&g_terminal_slot, (uint32_t)(slot - g_threads), __ATOMIC_RELEASE);
 #endif
 			finish_or_rearm_thread(task, regs, slot);
 		}
@@ -1047,6 +1119,8 @@ int tracer_start(void) {
 	kapi_bench_select_cpu(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_HOOKCOUNT_AB)
 	select_hook_counter(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_SLOTCACHE_AB)
+	select_step_slot_lookup(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_CODEGEN)
 	static uint32_t session;
 #ifdef __OPTIMIZE_SIZE__
@@ -1104,6 +1178,11 @@ int tracer_stop(void) {
 	hwbp_clear_all_cpus();
 #ifdef KTRACE_BENCH_CPUID_AB
 	kapi_bench_report_cpu(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_SLOTCACHE_AB)
+	logi("slotcache-check session=%u pid=%d slot=%u misses=%u\n",
+		__atomic_load_n(&g_slot_session, __ATOMIC_RELAXED), g_cfg.target_pid,
+		__atomic_load_n(&g_terminal_slot, __ATOMIC_ACQUIRE),
+		__atomic_load_n(&g_slot_misses, __ATOMIC_RELAXED));
 #elif defined(KTRACE_BENCH_HOOKCOUNT_AB)
 	/* In-flight callbacks retain the pointer acquired on entry. */
 	__atomic_store_n(&g_hook_counter, global_hook_counter, __ATOMIC_RELEASE);
