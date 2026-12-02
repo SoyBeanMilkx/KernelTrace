@@ -825,6 +825,9 @@ int tracer_start(void) {
 	if (deferred && (!g_mmap_hooked || !g_cfg.match_name[0]))
 		return -EINVAL;
 
+#ifdef KTRACE_BENCH_IRQ_AB
+	ring_bench_select_irq_writer(g_cfg.target_pid);
+#endif
 	ring_reset();
 	memset(g_threads, 0, sizeof(g_threads));
 	__atomic_store_n(&g_total_steps, 0, __ATOMIC_RELEASE);

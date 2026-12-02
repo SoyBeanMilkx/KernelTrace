@@ -20,6 +20,9 @@ struct kt_cpu_ring {
 int ring_init(void);
 void ring_exit(void);
 void ring_reset(void);
+#ifdef KTRACE_BENCH_IRQ_AB
+void ring_bench_select_irq_writer(int32_t target_pid);
+#endif
 
 /* The caller keeps local IRQs masked from CPU selection through publication. */
 int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,

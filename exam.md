@@ -218,3 +218,9 @@ A₂ 的 40 轮中，目标簇在 1.0752 GHz 驻留达到 95% 的轮数为零。
 ```sh
 python3 bench/compare_batches.py --profiles bench/results/2026-12-02-bca6a1d-a2.jsonl bench/results/2026-12-02-4b03bdd-b.jsonl
 ```
+
+### 单包交错实验方案
+
+内核 CMake 选项 `-DKTRACE_BENCH_IRQ_AB=ON` 构建版本 `0.1.0-irq-ab`。每次成功启动 trace 时选好一个 ring 写入函数，并记录 `irq-ab session=N pid=P mode=A|B`。A 保留两层 IRQ 保存与恢复，B 使用一层。两个写入函数共用同一份记录发布代码、同一处间接调用和同一处外层 IRQ 保护。反汇编确认 A 的写入函数比 B 多一套 DAIF 保存、屏蔽与恢复。此实验比较包内两臂的相对耗时。默认关闭该选项时，Release KPM 与独立候选 B 字节一致。
+
+从全新加载开始，按八次一组重复 `ABBABAAB`。前两次用 1,000 轮循环分别验收 A 和 B，再用两个长样本预热。随后连续采集 40 次，每相邻两次组成一对，AB 和 BA 各 10 对。设置 `KTRACE_BENCH_IRQ_AB=1` 运行 `bench/run-meizu21pro.sh` 会将实际模式、会话编号和 PID 从内核日志读回。按会话编号检查连续性，验证输出记录后比较同一对内 B 相对 A 的耗时。沿用上节的主判据与频率分布辅助判据，同时按 AB、BA 顺序分别报告结果。

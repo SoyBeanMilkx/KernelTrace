@@ -67,6 +67,13 @@ dumpsys thermalservice | sed -n 's/^Thermal Status: //p' > severity.after
 wait "$cli_pid"
 cli_pid=
 cat sample.log cli.log
+if [ "${KTRACE_BENCH_IRQ_AB:-0}" = 1 ]; then
+    tag=$(dmesg | sed -n 's/.*ktrace: \(irq-ab session=[0-9][0-9]* pid=[0-9][0-9]* mode=[AB]\)$/\1/p' | tail -1)
+    case "$tag" in
+        "irq-ab session="*" $pid_field mode="[AB]) echo "$tag" ;;
+        *) echo "Missing IRQ benchmark mode for $pid_field" >&2; exit 1 ;;
+    esac
+fi
 "$cli" status
 wc -c trace.ktr
 "$root_dir/ktrace_bench_verify" trace.ktr "$n"

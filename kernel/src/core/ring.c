@@ -2,6 +2,9 @@
 
 #include <linux/errno.h>
 #include <linux/string.h>
+#ifdef KTRACE_BENCH_IRQ_AB
+#include <log.h>
+#endif
 
 #include "kapi/kapi.h"
 
@@ -105,13 +108,15 @@ void ring_reset(void) {
 	}
 }
 
-int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
-	const uint64_t *reg_vals, uint32_t reg_count) {
+static inline __attribute__((always_inline)) int publish_record(uint16_t cpu,
+	const struct ktrace_record_hdr *hdr, const uint64_t *reg_vals, uint32_t reg_count,
+	int nested_irq) {
 	struct kt_cpu_ring *r;
 	uint32_t payload_bytes;
 	uint32_t rec_len;
 	uint64_t w;
 	uint64_t rd;
+	uint64_t irq_flags = 0;
 
 	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE))
 		return -ENODEV;
@@ -125,10 +130,14 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	payload_bytes = reg_count * (uint32_t)sizeof(uint64_t);
 	rec_len = (uint32_t)sizeof(*hdr) + payload_bytes;
 
+	if (nested_irq)
+		irq_flags = kapi_irq_save();
 	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
 	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
 	if (KTRACE_RING_CPU_BYTES - (w - rd) < rec_len) {
 		__atomic_add_fetch(&r->dropped, 1, __ATOMIC_RELAXED);
+		if (nested_irq)
+			kapi_irq_restore(irq_flags);
 		return -ENOSPC;
 	}
 
@@ -137,7 +146,42 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 		ring_write_bytes(r, w + sizeof(*hdr), reg_vals, payload_bytes);
 
 	__atomic_store_n(&r->write_pos, w + rec_len, __ATOMIC_RELEASE);
+	if (nested_irq)
+		kapi_irq_restore(irq_flags);
 	return 0;
+}
+
+#ifdef KTRACE_BENCH_IRQ_AB
+static int publish_nested(uint16_t cpu, const struct ktrace_record_hdr *hdr,
+	const uint64_t *vals, uint32_t count) {
+	return publish_record(cpu, hdr, vals, count, 1);
+}
+
+static int publish_single(uint16_t cpu, const struct ktrace_record_hdr *hdr,
+	const uint64_t *vals, uint32_t count) {
+	return publish_record(cpu, hdr, vals, count, 0);
+}
+
+static __typeof__(&publish_single) g_bench_writer = publish_single;
+static uint32_t g_bench_session;
+
+void ring_bench_select_irq_writer(int32_t target_pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_bench_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	__atomic_store_n(&g_bench_writer, mode == 'A' ? publish_nested : publish_single,
+		__ATOMIC_RELEASE);
+	logi("irq-ab session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
+}
+#endif
+
+int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
+	const uint64_t *vals, uint32_t count) {
+#ifdef KTRACE_BENCH_IRQ_AB
+	return __atomic_load_n(&g_bench_writer, __ATOMIC_RELAXED)(cpu, hdr, vals, count);
+#else
+	return publish_record(cpu, hdr, vals, count, 0);
+#endif
 }
 
 int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,

@@ -64,7 +64,11 @@ static long ktrace_exit(void *__user reserved) {
 }
 
 KPM_NAME("ktrace");
+#ifdef KTRACE_BENCH_IRQ_AB
+KPM_VERSION("0.1.0-irq-ab");
+#else
 KPM_VERSION("0.1.0");
+#endif
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("yuuki");
 KPM_DESCRIPTION("ARM64 kernel single-step instruction tracer");
