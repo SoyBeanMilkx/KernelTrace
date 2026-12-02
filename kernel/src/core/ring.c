@@ -278,7 +278,7 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 #elif defined(KTRACE_BENCH_OUTERIRQ_AB)
 	/* Both arms take the publication guard before selecting this CPU. */
 	return publish_record(cpu, hdr, vals, count, 0);
-#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_BENCH_CPUID_AB) || defined(KTRACE_BENCH_STEPCOUNT_AB) || defined(KTRACE_BENCH_HOOKCOUNT_AB) || defined(KTRACE_BENCH_SLOTCACHE_AB) || defined(KTRACE_BENCH_SLOTMETA_AB) || defined(KTRACE_BENCH_INSNCACHE_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
+#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_BENCH_CPUID_AB) || defined(KTRACE_BENCH_STEPCOUNT_AB) || defined(KTRACE_BENCH_HOOKCOUNT_AB) || defined(KTRACE_BENCH_SLOTCACHE_AB) || defined(KTRACE_BENCH_SLOTMETA_AB) || defined(KTRACE_BENCH_INSNCACHE_AB) || defined(KTRACE_BENCH_SCHED_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
 	/* Keep the main-branch IRQ policy when testing a different variable. */
 	return publish_record(cpu, hdr, vals, count, 1);
 #else

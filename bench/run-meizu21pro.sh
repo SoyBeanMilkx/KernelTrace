@@ -25,7 +25,9 @@ case "$status" in
 esac
 bench_pid=
 cli_pid=
+peer_pid=
 cleanup() {
+    if [ -n "$peer_pid" ]; then kill -TERM "$peer_pid" 2>/dev/null || true; fi
     if [ -n "$cli_pid" ]; then kill -TERM "$cli_pid" 2>/dev/null || true; fi
     if [ -n "$bench_pid" ]; then kill -TERM "$bench_pid" 2>/dev/null || true; fi
 }
@@ -75,11 +77,28 @@ snapshot() {
     done
 }
 dumpsys thermalservice | sed -n 's/^Thermal Status: //p' > severity.before
+if [ "${KTRACE_BENCH_SCHED_AB:-0}" = 1 ]; then
+    if [ "${KTRACE_BENCH_SCHED_PEER:-0}" = 1 ]; then
+        taskset 04 "$root_dir/ktrace_bench" --sched-peer > peer.log 2>&1 &
+        peer_pid=$!
+        wait_log '^peer_ready$' peer.log "$peer_pid"
+        awk '/^Cpus_allowed_list:/ { print "peer_cpu=" $2 }' /proc/"$peer_pid"/status
+        echo sched_load=peer
+    else
+        echo sched_load=normal
+    fi
+fi
 snapshot before
 kill -USR1 "$bench_pid"
 wait "$bench_pid"
 bench_pid=
 snapshot after
+if [ -n "$peer_pid" ]; then
+    kill -TERM "$peer_pid"
+    wait "$peer_pid"
+    peer_pid=
+    cat peer.log
+fi
 dumpsys thermalservice | sed -n 's/^Thermal Status: //p' > severity.after
 wait "$cli_pid"
 cli_pid=
@@ -92,6 +111,7 @@ if [ "${KTRACE_BENCH_CPUID_AB:-0}" = 1 ]; then label=cpuid-ab; fi
 if [ "${KTRACE_BENCH_STEPCOUNT_AB:-0}" = 1 ]; then label=stepcount-ab; fi
 if [ "${KTRACE_BENCH_HOOKCOUNT_AB:-0}" = 1 ]; then label=hookcount-ab; fi
 if [ "${KTRACE_BENCH_SLOTCACHE_AB:-0}" = 1 ]; then label=slotcache-ab; fi
+if [ "${KTRACE_BENCH_SCHED_AB:-0}" = 1 ]; then label=sched-ab; fi
 if [ "${KTRACE_BENCH_OUTERIRQ_AB:-0}" = 1 ]; then label=outerirq-ab; fi
 if [ "${KTRACE_BENCH_INSNCACHE_AB:-0}" = 1 ]; then label=insncache-ab; fi
 if [ "${KTRACE_BENCH_SLOTMETA_AB:-0}" = 1 ]; then label=slotmeta-ab; fi
@@ -114,6 +134,8 @@ elif [ "$label" = hookcount-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(hookcount-check session=[0-9][0-9]* pid=[0-9][0-9]* entry=[AB-] terminal=[AB-]\)$/\1/p' | tail -1
 elif [ "$label" = slotcache-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(slotcache-check session=[0-9][0-9]* pid=[0-9][0-9]* slot=[0-9][0-9]* misses=[0-9][0-9]*\)$/\1/p' | tail -1
+elif [ "$label" = sched-ab ]; then
+    dmesg | sed -n 's/.*ktrace: \(sched-check session=[0-9][0-9]* pid=[0-9][0-9]* mode=[AB] open_empty=[0-9][0-9]* open_armed=[0-9][0-9]* masked_empty=[0-9][0-9]* masked_armed=[0-9][0-9]*\)$/\1/p' | tail -1
 elif [ "$label" = outerirq-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(outerirq-check session=[0-9][0-9]* pid=[0-9][0-9]* wide_clear=[0-9][0-9]* wide_masked=[0-9][0-9]* narrow_clear=[0-9][0-9]* narrow_masked=[0-9][0-9]*\)$/\1/p' | tail -1
 elif [ "$label" = insncache-ab ]; then

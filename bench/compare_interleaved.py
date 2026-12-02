@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import median
 
 from compare_batches import load_runs, matched, summarize
-from run_regs_ab import validate_outer_irq
+from run_regs_ab import validate_outer_irq, validate_sched
 
 
 def session_pairs(runs):
@@ -22,13 +22,17 @@ def session_pairs(runs):
     for index in range(1, len(runs) + 1, 2):
         first, second = runs[index], runs[index + 1]
         for row in (first, second):
-            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq") and not 0 <= row.get("ring_id", -1) < 16:
+            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched") and not 0 <= row.get("ring_id", -1) < 16:
                 raise ValueError(f"invalid trace ring for run {row['run']}")
             session = start + row["run"] - 1
             if row["session"] != session or row["mode"] != "ABBABAAB"[(session - 1) % 8]:
                 raise ValueError(f"unexpected kernel session or mode for run {row['run']}")
             if row["pair"] != (index + 1) // 2:
                 raise ValueError(f"unexpected pair number for run {row['run']}")
+            if row.get("experiment") == "sched":
+                validate_sched(row)
+                if row["sched_load"] != runs[1]["sched_load"]:
+                    raise ValueError("analyze scheduler workloads separately")
             if row.get("experiment") == "outerirq":
                 validate_outer_irq(row)
             if row.get("experiment") == "insncache":
@@ -89,6 +93,26 @@ def drain_activity(pairs):
     return result
 
 
+def scheduler_activity(pairs):
+    result = {"count": len(pairs)}
+    for index, mode in enumerate(("A", "B")):
+        runs = [pair[index] for pair in pairs]
+        if not runs:
+            continue
+        totals = {k: sum(r[k] for r in runs) for k in ("open_empty", "open_armed", "masked_empty", "masked_armed")}
+        result[mode] = {
+            "callbacks": totals,
+            "incoming_masked_pct": 100 * (totals["masked_empty"] + totals["masked_armed"]) / sum(totals.values()),
+            "median_target_voluntary": median(r["target_voluntary"] for r in runs),
+            "median_target_involuntary": median(r["target_involuntary"] for r in runs),
+            "median_target_switches_per_second": median(
+                (r["target_voluntary"] + r["target_involuntary"]) * 1e9 / r["elapsed_ns"] for r in runs),
+        }
+        if runs[0]["sched_load"] == "peer":
+            result[mode]["median_peer_wakes"] = median(r["peer_wakes"] for r in runs)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
@@ -115,6 +139,8 @@ def main():
     }
     if pairs[0][0].get("experiment") == "drain":
         output["drain_activity"] = {"all": drain_activity(pairs), "matched_profiles": drain_activity(profiles)}
+    if pairs[0][0].get("experiment") == "sched":
+        output["scheduler_activity"] = {"all": scheduler_activity(pairs), "matched_profiles": scheduler_activity(profiles)}
     print(json.dumps(output, indent=2))
 
 

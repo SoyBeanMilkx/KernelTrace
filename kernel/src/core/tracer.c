@@ -1260,6 +1260,8 @@ int tracer_start(void) {
 	select_step_slot_lookup(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_OUTERIRQ_AB)
 	select_outer_irq(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_SCHED_AB)
+	hwbp_bench_sched_start(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_INSNCACHE_AB)
 	int rc = select_fixture_reader(g_cfg.target_pid);
 	if (rc)
@@ -1318,8 +1320,13 @@ int tracer_stop(void) {
 		logi("trace stopped total_steps=%llu dropped=%llu\n",
 			(unsigned long long)current_step_total(),
 			(unsigned long long)ring_dropped_total());
+#ifdef KTRACE_BENCH_SCHED_AB
+	unsigned int sched_policy = hwbp_bench_sched_close();
+#endif
 	hwbp_clear_all_cpus();
-#ifdef KTRACE_BENCH_CPUID_AB
+#ifdef KTRACE_BENCH_SCHED_AB
+	hwbp_bench_sched_report(g_cfg.target_pid, sched_policy);
+#elif defined(KTRACE_BENCH_CPUID_AB)
 	kapi_bench_report_cpu(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_OUTERIRQ_AB)
 	report_outer_irq(g_cfg.target_pid);

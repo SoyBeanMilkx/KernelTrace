@@ -1,5 +1,8 @@
 #include "hwbp.h"
 
+#ifdef KTRACE_BENCH_SCHED_AB
+#include <asm/ptrace.h>
+#endif
 #include <linux/errno.h>
 #include <linux/string.h>
 #include <log.h>
@@ -164,8 +167,72 @@ void hwbp_clear_all_cpus(void) {
 	kapi_on_each_cpu(clear_all_cpu_cb, 0);
 }
 
+#ifdef KTRACE_BENCH_SCHED_AB
+enum sched_policy { KT_SCHED_IDLE, KT_SCHED_ALWAYS_MASK, KT_SCHED_MASK_IF_NEEDED };
+struct sched_counts {
+	uint64_t events[2][2]; /* incoming DAIF.I, local armed slots nonempty */
+} __attribute__((aligned(64)));
+
+static struct sched_counts g_sched_counts[KTRACE_MAX_CPUS];
+static uint32_t g_sched_policy;
+static uint32_t g_sched_session;
+
+void hwbp_bench_sched_start(int32_t pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_sched_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	for (unsigned int cpu = 0; cpu < KTRACE_MAX_CPUS; cpu++)
+		for (unsigned int masked = 0; masked < 2; masked++)
+			for (unsigned int armed = 0; armed < 2; armed++)
+				__atomic_store_n(&g_sched_counts[cpu].events[masked][armed], 0u, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_sched_policy, mode == 'A' ? KT_SCHED_ALWAYS_MASK : KT_SCHED_MASK_IF_NEEDED,
+		__ATOMIC_RELEASE);
+	logi("sched-ab session=%u pid=%d mode=%c\n", index + 1u, pid, mode);
+}
+
+unsigned int hwbp_bench_sched_close(void) {
+	return __atomic_exchange_n(&g_sched_policy, KT_SCHED_IDLE, __ATOMIC_ACQ_REL);
+}
+
+void hwbp_bench_sched_report(int32_t pid, unsigned int policy) {
+	if (policy == KT_SCHED_IDLE)
+		return;
+	/* stop has closed accounting and completed its synchronous all-CPU cleanup. */
+	unsigned long long totals[2][2] = {{0}};
+	for (unsigned int cpu = 0; cpu < KTRACE_MAX_CPUS; cpu++)
+		for (unsigned int masked = 0; masked < 2; masked++)
+			for (unsigned int armed = 0; armed < 2; armed++)
+				totals[masked][armed] += __atomic_load_n(&g_sched_counts[cpu].events[masked][armed],
+					__ATOMIC_RELAXED);
+	logi("sched-check session=%u pid=%d mode=%c open_empty=%llu open_armed=%llu masked_empty=%llu masked_armed=%llu\n",
+		__atomic_load_n(&g_sched_session, __ATOMIC_RELAXED), pid, policy == KT_SCHED_ALWAYS_MASK ? 'A' : 'B',
+		totals[0][0], totals[0][1], totals[1][0], totals[1][1]);
+}
+
+static inline uint64_t sched_irq_flags(void) {
+	uint64_t flags;
+	asm volatile("mrs %0, daif" : "=r"(flags) :: "memory");
+	return flags;
+}
+
+static inline void sched_mask_irq(void) {
+	asm volatile("msr daifset, #2" ::: "memory");
+}
+#endif
+
 void hwbp_clear_if_armed_current(void) {
+#ifdef KTRACE_BENCH_SCHED_AB
+	uint64_t flags = sched_irq_flags();
+	unsigned int masked = (flags & PSR_I_BIT) != 0;
+	if (!masked)
+		sched_mask_irq();
+	/* Select the policy on a stable CPU. Both arms reach the lookup with I set. */
+	unsigned int policy = __atomic_load_n(&g_sched_policy, __ATOMIC_ACQUIRE);
+	if (masked && policy != KT_SCHED_MASK_IF_NEEDED)
+		sched_mask_irq();
+#else
 	uint64_t flags = kapi_irq_save();
+#endif
 	uint16_t cpu = kapi_cpu_id();
 	uint32_t mask;
 	uint32_t i;
@@ -173,6 +240,10 @@ void hwbp_clear_if_armed_current(void) {
 	if (cpu >= KTRACE_MAX_CPUS)
 		goto out;
 	mask = g_cpu_armed_mask[cpu];
+#ifdef KTRACE_BENCH_SCHED_AB
+	if (policy != KT_SCHED_IDLE)
+		__atomic_fetch_add(&g_sched_counts[cpu].events[masked][mask != 0], 1u, __ATOMIC_RELAXED);
+#endif
 	if (!mask)
 		goto out;
 
@@ -185,5 +256,9 @@ void hwbp_clear_if_armed_current(void) {
 	asm volatile("isb" ::: "memory");
 	g_cpu_armed_mask[cpu] = 0u;
 out:
+#ifdef KTRACE_BENCH_SCHED_AB
+	if (masked && policy == KT_SCHED_MASK_IF_NEEDED)
+		return;
+#endif
 	kapi_irq_restore(flags);
 }

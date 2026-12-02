@@ -84,6 +84,8 @@ KPM_VERSION("0.1.0-slotmeta-ab");
 KPM_VERSION("0.1.0-insncache-ab");
 #elif defined(KTRACE_BENCH_OUTERIRQ_AB)
 KPM_VERSION("0.1.0-outerirq-ab");
+#elif defined(KTRACE_BENCH_SCHED_AB)
+KPM_VERSION("0.1.0-sched-ab");
 #elif defined(KTRACE_BENCH_LAYOUT_AB)
 KPM_VERSION("0.1.0-layout-ab");
 #elif defined(KTRACE_BENCH_READCACHE_AB)

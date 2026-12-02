@@ -22,5 +22,10 @@ void hwbp_clear_current(enum kt_hwbp_slot slot);
 void hwbp_clear_all_current(void);
 void hwbp_clear_all_cpus(void);
 void hwbp_clear_if_armed_current(void);
+#ifdef KTRACE_BENCH_SCHED_AB
+void hwbp_bench_sched_start(int32_t pid);
+unsigned int hwbp_bench_sched_close(void);
+void hwbp_bench_sched_report(int32_t pid, unsigned int policy);
+#endif
 
 #endif

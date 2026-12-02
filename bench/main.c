@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -25,7 +26,37 @@ static int parse_iterations(const char *arg, uint64_t *iterations) {
 	return 0;
 }
 
+static volatile sig_atomic_t peer_done;
+
+static void stop_peer(int sig) {
+	(void)sig;
+	peer_done = 1;
+}
+
+static int run_sched_peer(void) {
+	const struct timespec interval = { .tv_nsec = 1000000 };
+	struct sigaction action = { .sa_handler = stop_peer };
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGTERM, &action, NULL))
+		return 1;
+	unsigned wakes = 0;
+	while (!peer_done && wakes < 30000) {
+		if (nanosleep(&interval, NULL) == 0) {
+			if (++wakes == 1) {
+				puts("peer_ready");
+				fflush(stdout);
+			}
+		} else if (errno != EINTR) {
+			return 1;
+		}
+	}
+	printf("peer_wakes=%u\n", wakes);
+	return peer_done ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+	if (argc == 2 && strcmp(argv[1], "--sched-peer") == 0)
+		return run_sched_peer();
 	uint64_t iterations = 2000000;
 	int wait_for_start = argc > 1 && strcmp(argv[1], "--wait") == 0;
 	int first_arg = wait_for_start ? 2 : 1;
@@ -75,6 +106,13 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	const char *sched_trial = getenv("KTRACE_BENCH_SCHED_AB");
+	int measure_switches = sched_trial && strcmp(sched_trial, "1") == 0;
+	struct rusage before, after;
+	if (measure_switches && getrusage(RUSAGE_SELF, &before) == -1) {
+		perror("getrusage");
+		return 1;
+	}
 	struct timespec start, end;
 	if (clock_gettime(CLOCK_MONOTONIC, &start) == -1) {
 		perror("clock_gettime");
@@ -84,6 +122,14 @@ int main(int argc, char **argv) {
 	if (clock_gettime(CLOCK_MONOTONIC, &end) == -1) {
 		perror("clock_gettime");
 		return 1;
+	}
+	if (measure_switches) {
+		if (getrusage(RUSAGE_SELF, &after) == -1) {
+			perror("getrusage");
+			return 1;
+		}
+		printf("target_switches voluntary=%ld involuntary=%ld\n",
+			after.ru_nvcsw - before.ru_nvcsw, after.ru_nivcsw - before.ru_nivcsw);
 	}
 	uint64_t expected_sum = paired_loads ? 77 : iterations * (iterations + 1) / 2;
 	if (sum != expected_sum) {

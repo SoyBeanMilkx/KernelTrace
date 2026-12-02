@@ -44,6 +44,17 @@ def residency(before, after):
     return {k: v for k, v in delta.items() if v}
 
 
+def validate_sched(row):
+    load = row.get("sched_load")
+    if load != ("peer" if row["session"] > 88 else "normal"):
+        raise ValueError("scheduler workload differs from the expected block")
+    if load == "peer" and (row.get("peer_cpu") != 2 or row.get("peer_wakes", 0) < 1):
+        raise ValueError("missing pinned peer activity")
+    events = [row.get(k, -1) for k in ("open_empty", "open_armed", "masked_empty", "masked_armed")]
+    if min(*events, row.get("target_voluntary", -1), row.get("target_involuntary", -1)) < 0 or not sum(events):
+        raise ValueError("missing scheduler callback or target switch counts")
+
+
 def validate_outer_irq(row):
     frames = row["full_frames"]
     wide_clear, wide_masked, narrow_clear, narrow_masked = (
@@ -58,7 +69,7 @@ def validate_outer_irq(row):
         raise ValueError("IRQ policy sample counts disagree with full frames or selected mode")
 
 
-def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot=False):
+def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot=False, sched_peer=False):
     main, *chunks = re.split(r"^@@([^\n]+)\n", log, flags=re.M)
     meta = dict(zip(chunks[::2], chunks[1::2]))
     records = 3 * n + 3 if workload == "sum" else 4 * n + 5
@@ -74,7 +85,7 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
     fields(rf"tracing pid={pid} module=libktrace_bench_loop.so .* once=1 .*")
     mode = block[0] if block else INTERLEAVED_ORDER[(session - 1) % len(INTERLEAVED_ORDER)]
     kernel_session = session + (CODEGEN_OFFSETS[block][0] if block else 0)
-    if late_slot:
+    if late_slot or sched_peer:
         kernel_session += 88
     if experiment == "drain":
         fields(rf"codegen-ab session={kernel_session} pid={pid} mode=A")
@@ -138,6 +149,20 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         stride = 320 if mode == "A" else 8
         fields(rf"slotmeta-check session={kernel_session} pid={pid} slot={slot} stride={stride} fallbacks=0")
         row.update(thread_slot=slot, metadata_stride=stride, metadata_fallbacks=0)
+    if experiment == "sched":
+        load = "peer" if sched_peer else "normal"
+        fields(rf"sched_load={load}")
+        row["sched_load"] = load
+        if sched_peer:
+            fields(r"peer_cpu=2")
+            wakes, = fields(r"peer_wakes=([1-9]\d*)")
+            row.update(peer_cpu=2, peer_wakes=int(wakes))
+        counts = fields(rf"sched-check session={kernel_session} pid={pid} mode={mode} open_empty=(\d+) open_armed=(\d+) "
+                        r"masked_empty=(\d+) masked_armed=(\d+)")
+        row.update(zip(("open_empty", "open_armed", "masked_empty", "masked_armed"), map(int, counts)))
+        voluntary, involuntary = fields(r"target_switches voluntary=(\d+) involuntary=(\d+)")
+        row.update(target_voluntary=int(voluntary), target_involuntary=int(involuntary))
+        validate_sched(row)
     if experiment == "outerirq":
         counts = fields(rf"outerirq-check session={kernel_session} pid={pid} wide_clear=(\d+) wide_masked=(\d+) "
                         r"narrow_clear=(\d+) narrow_masked=(\d+)")
@@ -152,7 +177,7 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         fields(rf"tracing pid={pid} module=libktrace_bench_loop\.so base=0x[0-9a-f]+ ranges=2 entry=0x{start} once=1 .*")
         fields(rf"insncache-check session={kernel_session} pid={pid} words={words} misses={misses} outside=1")
         row.update(fixture_words=words, insn_cache_misses=misses, outside_reads=1)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq"):
+    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -176,7 +201,8 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched"), default="regs")
+    parser.add_argument("--sched-peer", action="store_true", help="run scheduler sessions 89–128 with a periodic peer on CPU 2")
     parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
@@ -187,8 +213,10 @@ def main():
         parser.error("--block is required for codegen only")
     if args.late_slot and args.experiment not in ("slotcache", "slotmeta"):
         parser.error("--late-slot requires slotcache or slotmeta")
+    if args.sched_peer and args.experiment != "sched":
+        parser.error("--sched-peer requires sched")
     end = 28 if args.block else 88
-    if args.late_slot:
+    if args.late_slot or args.sched_peer:
         end = 40
     through = args.through or end
     if through > end:
@@ -198,6 +226,8 @@ def main():
     prefix = f"codegen-{args.block}" if args.block else args.experiment
     if args.late_slot:
         prefix = f"{args.experiment}-late"
+    elif args.sched_peer:
+        prefix = "sched-peer"
     args.results.mkdir(parents=True, exist_ok=True)
     adb = ["adb", "-s", args.serial, "shell", "su -c sh"]
 
@@ -223,15 +253,15 @@ while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do
     sleep 1
     polls=$((polls + 1))
 done""" if policy == "cooldown" else ""
-            drain_env = ""
+            trial_env = "KTRACE_BENCH_SCHED_PEER=1 " if args.sched_peer else ""
             if args.experiment == "drain":
                 mode = INTERLEAVED_ORDER[(session - 1) % len(INTERLEAVED_ORDER)]
-                drain_env = f"KTRACE_BENCH_DRAIN_MODE={mode} "
+                trial_env = f"KTRACE_BENCH_DRAIN_MODE={mode} "
             script = f"""set -eu
 cd {shlex.quote(args.device_dir)}
 {cooldown}
 echo start_policy={policy}
-{drain_env}KTRACE_BENCH_{args.experiment.upper()}_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
+{trial_env}KTRACE_BENCH_{args.experiment.upper()}_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
 cd {folder}
 for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
 """
@@ -242,7 +272,7 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
                 (args.results / f"{name}.error.log").write_text(log)
                 raise SystemExit(f"{name} failed: {log[-1600:]}")
             output.write_text(log)
-        row = parse(output.read_text(), session, workload, n, args.experiment, block=args.block, late_slot=args.late_slot)
+        row = parse(output.read_text(), session, workload, n, args.experiment, block=args.block, late_slot=args.late_slot, sched_peer=args.sched_peer)
         if row["start_policy"] != policy:
             raise SystemExit(f"{name}: start policy differs from the saved run")
         if session > 8:
@@ -260,6 +290,8 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
         filename = f"{prefix}.jsonl" if args.block else "formal.jsonl"
         if args.late_slot:
             filename = "formal-late.jsonl"
+        elif args.sched_peer:
+            filename = "formal-peer.jsonl"
         (args.results / filename).write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
