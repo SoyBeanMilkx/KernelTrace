@@ -40,7 +40,7 @@ target_compile_definitions(${KPM_NAME}_obj PRIVATE
 )
 target_compile_options(${KPM_NAME}_obj PRIVATE
 	--target=aarch64-linux-android24
-	-Wall -Wextra -Werror -Oz -std=gnu17
+	-Wall -Wextra -Werror -O2 -std=gnu17
 	-fno-builtin -mgeneral-regs-only -flto
 	-fno-PIC -fno-data-sections -fno-function-sections
 	-fno-asynchronous-unwind-tables -fno-unwind-tables

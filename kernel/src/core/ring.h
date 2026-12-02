@@ -12,8 +12,9 @@
 struct kt_cpu_ring {
 	uint8_t *data;
 	uint64_t write_pos;
-	uint64_t read_pos;
 	uint64_t dropped;
+	/* The drain thread owns the cursor on this cache line. */
+	uint64_t read_pos __attribute__((aligned(64)));
 	uint64_t drained_dropped;
 };
 

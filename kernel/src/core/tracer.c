@@ -174,9 +174,15 @@ static void release_thread_slot(struct kt_thread_slot *slot) {
 	__atomic_store_n(&slot->state, KT_THR_FREE, __ATOMIC_RELEASE);
 }
 
+static inline uint64_t input_word(const struct user_pt_regs *frame, uint32_t i) {
+	if (i < 31u)
+		return frame->regs[i];
+	return i == 31u ? frame->sp : frame->pstate;
+}
+
 static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	uint32_t insn, uint16_t flags, int force_full) {
-	uint64_t cur[KTRACE_REG_COUNT];
+	const struct user_pt_regs *cur = &regs->user_regs;
 	uint64_t vals[KTRACE_REG_COUNT];
 	uint64_t mask = 0;
 	uint32_t count = 0;
@@ -186,11 +192,6 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	struct ktrace_record_hdr hdr;
 	int full;
 	int push_rc;
-
-	for (i = 0; i < 31u; i++)
-		cur[i] = regs->regs[i];
-	cur[31] = regs->sp;
-	cur[32] = regs->pstate;
 
 	irq_flags = kapi_irq_save();
 	cpu = kapi_cpu_id();
@@ -202,14 +203,15 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	if (full) {
 		for (i = 0; i < KTRACE_REG_COUNT; i++) {
 			mask |= (1ULL << i);
-			vals[count++] = cur[i];
+			vals[count++] = input_word(cur, i);
 		}
 		flags |= KTRACE_REC_FULL_REGS;
 	} else {
 		for (i = 0; i < KTRACE_REG_COUNT; i++) {
-			if (cur[i] != slot->prev_regs[i]) {
+			uint64_t value = input_word(cur, i);
+			if (value != slot->prev_regs[i]) {
 				mask |= (1ULL << i);
-				vals[count++] = cur[i];
+				vals[count++] = value;
 			}
 		}
 	}
@@ -227,7 +229,9 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	kapi_irq_restore(irq_flags);
 
 	if (push_rc == 0) {
-		memcpy(slot->prev_regs, cur, sizeof(cur));
+		memcpy(slot->prev_regs, cur->regs, sizeof(cur->regs));
+		slot->prev_regs[31] = cur->sp;
+		slot->prev_regs[32] = cur->pstate;
 		slot->last_cpu = cpu;
 		slot->has_prev_regs = 1;
 	} else {

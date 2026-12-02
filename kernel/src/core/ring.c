@@ -5,7 +5,11 @@
 
 #include "kapi/kapi.h"
 
-static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
+/* vmalloc provides the base alignment required by the per-CPU cursor layout. */
+static struct kt_cpu_ring *g_rings;
+_Static_assert(__builtin_offsetof(struct kt_cpu_ring, write_pos) == 8 &&
+	__builtin_offsetof(struct kt_cpu_ring, read_pos) == 64 &&
+	sizeof(struct kt_cpu_ring) == 128, "ring cursor cache-line layout");
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
 static uint32_t g_drain_cursor;
@@ -58,7 +62,9 @@ static int ring_copy_chunk_to_user(const struct kt_cpu_ring *r, uint64_t pos,
 int ring_init(void) {
 	uint32_t i;
 
-	memset(g_rings, 0, sizeof(g_rings));
+	g_rings = kapi_vzalloc(KTRACE_MAX_CPUS * sizeof(*g_rings));
+	if (!g_rings)
+		return -ENOMEM;
 	g_drain_busy = 0;
 	g_ring_ready = 0;
 	g_drain_cursor = 0;
@@ -81,6 +87,8 @@ void ring_exit(void) {
 	while (__atomic_load_n(&g_drain_busy, __ATOMIC_ACQUIRE))
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 
+	if (!g_rings)
+		return;
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
 		if (g_rings[i].data) {
 			kapi_vfree(g_rings[i].data);
@@ -91,6 +99,8 @@ void ring_exit(void) {
 		g_rings[i].dropped = 0;
 		g_rings[i].drained_dropped = 0;
 	}
+	kapi_vfree(g_rings);
+	g_rings = 0;
 }
 
 void ring_reset(void) {

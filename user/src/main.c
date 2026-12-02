@@ -467,6 +467,8 @@ static int cmd_trace(int argc, char **argv) {
 				}
 			}
 			usleep(200);
+		} else if (rc == 0 && written < 256u * 1024u) {
+			usleep(500);
 		}
 	}
 
