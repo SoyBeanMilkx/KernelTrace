@@ -296,3 +296,19 @@ sum 差量帧平均改变 0.667 个槽位，13 个匹配对中稀疏回写全部
 python3 bench/compare_interleaved.py bench/results/2026-12-02-8be920e-regs-ab.jsonl --workload sum
 python3 bench/compare_interleaved.py bench/results/2026-12-02-8be920e-regs-ab.jsonl --workload ldp
 ```
+
+## 8. Ring 读写位置的缓存行布局
+
+本轮测消费者写入的 `read_pos` 与生产者发布的 `write_pos` 是否值得分居两个缓存行。手机 CPU 2 和 CPU 5 上的 `getconf LEVEL1_DCACHE_LINESIZE` 均返回 64。实验 KPM 为 `3acaeca`，版本 `0.1.0-layout-ab`，SHA-256 为 `ed279aba871a1a98755772d2c891af1e180beb56152e7b4a065ab8ecfb192586`。
+
+两种模式共用页对齐的元数据、128 字节的每 CPU 结构步长、相同的 ring 数据区和同一份发布及排空代码。`write_pos` 在偏移 8；会话启动时选定读游标，A 使用偏移 16，B 使用偏移 64。生产者在每次写入前都以 acquire 读取选定游标。两组都保留 main 的双层 IRQ 保护、整块寄存器历史回写和现有用户态轮询策略。main 的原始结构步长是 40 字节；本实验固定在 128 字节以单独测量同一条 ring 上两个游标的位置。若结果支持提速，实际布局仍需对 main 的原始布局复验。
+
+沿用两个确定性样本和 `ABBABAAB` 顺序。4 次短样本验收、4 次预热，随后每个样本各 20 对 AB/BA，每种顺序各 10 对。从第一轮就使用热机配对，无绝对温度门槛。主要比较沿用起始 SoC 温差 ≤2 °C、外壳温差 ≤1 °C、两轮首尾热状态 0、两簇平均频率差 ≤2% 且驻留分布总变差距离 ≤0.10；同时列出全部配对、低频子组和 AB/BA 顺序。主指标为逐条校验通过的纳秒/指令。
+
+```sh
+python3 bench/run_regs_ab.py --experiment layout --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
+
+本轮之后按序单测生产者缓存读游标、编译级别、寄存器读取与比较、用户态小包排空节流，然后拆开测 CPU 编号、计数、线程查找、指令缓存、外层 IRQ 保护和调度回调。每次沿用已确认的基线，另记该候选的正确性与配对耗时。
