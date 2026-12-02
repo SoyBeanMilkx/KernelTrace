@@ -174,6 +174,33 @@ static void release_thread_slot(struct kt_thread_slot *slot) {
 	__atomic_store_n(&slot->state, KT_THR_FREE, __ATOMIC_RELEASE);
 }
 
+#ifdef KTRACE_BENCH_REGS_AB
+static void writeback_all(uint64_t *prev, const uint64_t *cur, uint64_t mask) {
+	(void)mask;
+	memcpy(prev, cur, KTRACE_REG_COUNT * sizeof(*cur));
+}
+
+static void writeback_changed(uint64_t *prev, const uint64_t *cur, uint64_t mask) {
+	while (mask) {
+		unsigned int index = (unsigned int)__builtin_ctzll(mask);
+		prev[index] = cur[index];
+		mask &= mask - 1;
+	}
+}
+
+static __typeof__(&writeback_all) g_delta_writeback = writeback_all;
+static uint32_t g_regs_bench_session;
+
+static void select_reg_writeback(int32_t target_pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_regs_bench_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	__atomic_store_n(&g_delta_writeback, mode == 'A' ? writeback_all : writeback_changed,
+		__ATOMIC_RELEASE);
+	logi("regs-ab session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
+}
+#endif
+
 static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	uint32_t insn, uint16_t flags, int force_full) {
 	uint64_t cur[KTRACE_REG_COUNT];
@@ -227,7 +254,14 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	kapi_irq_restore(irq_flags);
 
 	if (push_rc == 0) {
+#ifdef KTRACE_BENCH_REGS_AB
+		if (full)
+			memcpy(slot->prev_regs, cur, sizeof(cur));
+		else
+			__atomic_load_n(&g_delta_writeback, __ATOMIC_RELAXED)(slot->prev_regs, cur, mask);
+#else
 		memcpy(slot->prev_regs, cur, sizeof(cur));
+#endif
 		slot->last_cpu = cpu;
 		slot->has_prev_regs = 1;
 	} else {
@@ -827,6 +861,8 @@ int tracer_start(void) {
 
 #ifdef KTRACE_BENCH_IRQ_AB
 	ring_bench_select_irq_writer(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_REGS_AB)
+	select_reg_writeback(g_cfg.target_pid);
 #endif
 	ring_reset();
 	memset(g_threads, 0, sizeof(g_threads));

@@ -5,6 +5,10 @@ project(${KPM_NAME} C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(KTRACE_BENCH_IRQ_AB "Alternate nested and single IRQ masking between trace sessions" OFF)
+option(KTRACE_BENCH_REGS_AB "Compare full and sparse register writeback between trace sessions" OFF)
+if(KTRACE_BENCH_IRQ_AB AND KTRACE_BENCH_REGS_AB)
+	message(FATAL_ERROR "Select only one benchmark variable per build")
+endif()
 
 set(KP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../KernelPatch" CACHE PATH
 	"Path to the KernelPatch source tree")
@@ -25,6 +29,8 @@ set(KPM_SOURCES
 add_library(${KPM_NAME}_obj OBJECT ${KPM_SOURCES})
 if(KTRACE_BENCH_IRQ_AB)
 	target_compile_definitions(${KPM_NAME}_obj PRIVATE KTRACE_BENCH_IRQ_AB)
+elseif(KTRACE_BENCH_REGS_AB)
+	target_compile_definitions(${KPM_NAME}_obj PRIVATE KTRACE_BENCH_REGS_AB)
 endif()
 target_include_directories(${KPM_NAME}_obj PRIVATE
 	"${CMAKE_CURRENT_SOURCE_DIR}"

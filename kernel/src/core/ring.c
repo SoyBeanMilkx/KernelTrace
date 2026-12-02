@@ -179,6 +179,9 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *vals, uint32_t count) {
 #ifdef KTRACE_BENCH_IRQ_AB
 	return __atomic_load_n(&g_bench_writer, __ATOMIC_RELAXED)(cpu, hdr, vals, count);
+#elif defined(KTRACE_BENCH_REGS_AB)
+	/* Use the main-branch IRQ policy for both register writeback modes. */
+	return publish_record(cpu, hdr, vals, count, 1);
 #else
 	return publish_record(cpu, hdr, vals, count, 0);
 #endif
