@@ -21,13 +21,18 @@ def session_pairs(runs):
     for index in range(1, len(runs) + 1, 2):
         first, second = runs[index], runs[index + 1]
         for row in (first, second):
-            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta") and not 0 <= row.get("ring_id", -1) < 16:
+            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache") and not 0 <= row.get("ring_id", -1) < 16:
                 raise ValueError(f"invalid trace ring for run {row['run']}")
             session = start + row["run"] - 1
             if row["session"] != session or row["mode"] != "ABBABAAB"[(session - 1) % 8]:
                 raise ValueError(f"unexpected kernel session or mode for run {row['run']}")
             if row["pair"] != (index + 1) // 2:
                 raise ValueError(f"unexpected pair number for run {row['run']}")
+            if row.get("experiment") == "insncache":
+                words = {"sum": 6, "ldp": 9}[row["workload"]]
+                expected_misses = words - 1 if row["mode"] == "B" else 0
+                if (row.get("fixture_words"), row.get("insn_cache_misses"), row.get("outside_reads")) != (words, expected_misses, 1):
+                    raise ValueError(f"instruction cache evidence disagrees for run {row['run']}")
             if row.get("experiment") in ("slotcache", "slotmeta"):
                 if (session <= 88) != (start <= 88):
                     raise ValueError("analyze slot positions separately")

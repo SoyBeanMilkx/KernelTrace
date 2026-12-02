@@ -124,7 +124,16 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         stride = 320 if mode == "A" else 8
         fields(rf"slotmeta-check session={kernel_session} pid={pid} slot={slot} stride={stride} fallbacks=0")
         row.update(thread_slot=slot, metadata_stride=stride, metadata_fallbacks=0)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta"):
+    if experiment == "insncache":
+        words = 6 if workload == "sum" else 9
+        misses = words - 1 if mode == "B" else 0
+        start, end = fields(r"fixture_range=([0-9a-f]+)-([0-9a-f]+)")
+        if int(end, 16) - int(start, 16) != 4 * words:
+            raise ValueError("benchmark instruction range has the wrong size")
+        fields(rf"tracing pid={pid} module=libktrace_bench_loop\.so base=0x[0-9a-f]+ ranges=2 entry=0x{start} once=1 .*")
+        fields(rf"insncache-check session={kernel_session} pid={pid} words={words} misses={misses} outside=1")
+        row.update(fixture_words=words, insn_cache_misses=misses, outside_reads=1)
+    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -148,7 +157,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache"), default="regs")
     parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")

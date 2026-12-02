@@ -25,6 +25,10 @@ static uint64_t g_total_steps;
 static uint64_t g_atomic_skips;
 static uint64_t g_ext_skips;
 
+#ifdef KTRACE_BENCH_INSNCACHE_AB
+#include "bench_insncache.h"
+#endif
+
 static uint64_t g_hook_active;
 static uint32_t g_hook_accepting;
 static uint32_t g_hooks_installed;
@@ -649,7 +653,11 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		goto out;
 	}
 
+#ifdef KTRACE_BENCH_INSNCACHE_AB
+	read_fixture_step(regs->pc, &insn);
+#else
 	kapi_read_user_u32_nofault(regs->pc, &insn);
+#endif
 
 	if (g_cfg.loop_limit) {
 		diff = regs->pc >= slot->last_pc ?
@@ -817,6 +825,9 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 		if (slot) {
 #ifdef KTRACE_BENCH_HOOKCOUNT_AB
 			__atomic_store_n(&g_entry_counter, hook_counter_mode(counter_ref), __ATOMIC_RELEASE);
+#endif
+#ifdef KTRACE_BENCH_INSNCACHE_AB
+			recognize_fixture(pc);
 #endif
 			slot->last_pc = pc;
 			slot->same_window_steps = 0;
@@ -1031,9 +1042,18 @@ int tracer_init(void) {
 	if (!kapi || !kapi->ready)
 		return -EINVAL;
 
+#ifdef KTRACE_BENCH_INSNCACHE_AB
+	g_insn_cache = kapi_vzalloc(KT_MAX_CPU_MAP * sizeof(*g_insn_cache));
+	if (!g_insn_cache)
+		return -ENOMEM;
+#endif
 	err = hook_wrap(kapi->syms.single_step_handler, 3,
 		single_step_before, 0, 0);
 	if (err) {
+#ifdef KTRACE_BENCH_INSNCACHE_AB
+		kapi_vfree(g_insn_cache);
+		g_insn_cache = 0;
+#endif
 		loge("hook single_step_handler failed: %d\n", err);
 		return (int)err;
 	}
@@ -1118,6 +1138,10 @@ void tracer_exit(void) {
 	while (hooks_active())
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 
+#ifdef KTRACE_BENCH_INSNCACHE_AB
+	kapi_vfree(g_insn_cache);
+	g_insn_cache = 0;
+#endif
 	__atomic_store_n(&g_target_pid, 0, __ATOMIC_RELEASE);
 }
 
@@ -1177,6 +1201,10 @@ int tracer_start(void) {
 	select_hook_counter(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_SLOTCACHE_AB) || defined(KTRACE_BENCH_SLOTMETA_AB)
 	select_step_slot_lookup(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_INSNCACHE_AB)
+	int rc = select_fixture_reader(g_cfg.target_pid);
+	if (rc)
+		return rc;
 #elif defined(KTRACE_BENCH_CODEGEN)
 	static uint32_t session;
 #ifdef __OPTIMIZE_SIZE__
@@ -1234,6 +1262,8 @@ int tracer_stop(void) {
 	hwbp_clear_all_cpus();
 #ifdef KTRACE_BENCH_CPUID_AB
 	kapi_bench_report_cpu(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_INSNCACHE_AB)
+	report_fixture_reads(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_SLOTCACHE_AB)
 	logi("slotcache-check session=%u pid=%d slot=%u misses=%u\n",
 		__atomic_load_n(&g_slot_session, __ATOMIC_RELAXED), g_cfg.target_pid,

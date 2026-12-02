@@ -8,6 +8,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fixture_code.h"
+
 extern uint64_t ktrace_bench_sum(uint64_t iterations);
 extern uint64_t ktrace_bench_ldp(uint64_t iterations);
 
@@ -58,6 +60,11 @@ int main(int argc, char **argv) {
 	printf("ready pid=%ld entry_va=0x%" PRIxPTR " iterations=%" PRIu64
 	       " expected_insns=%" PRIu64 "\n",
 	       (long)getpid(), (uintptr_t)sample, iterations, instructions);
+	const char *cache_trial = getenv("KTRACE_BENCH_INSNCACHE_AB");
+	if (cache_trial && strcmp(cache_trial, "1") == 0) {
+		size_t bytes = paired_loads ? sizeof(ldp_code) : sizeof(sum_code);
+		printf("fixture_range=%" PRIxPTR "-%" PRIxPTR "\n", (uintptr_t)sample, (uintptr_t)sample + bytes);
+	}
 	fflush(stdout);
 	if (wait_for_start) {
 		int signo;
