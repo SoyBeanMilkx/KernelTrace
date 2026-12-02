@@ -14,6 +14,11 @@ case "${3:-sum}" in
 esac
 cli=/data/local/tmp/ktrace
 trace_cli=$cli
+case "${KTRACE_RELEASE_ARM:-}" in
+    A|B) trace_cli="$root_dir/ktrace-$KTRACE_RELEASE_ARM" ;;
+    "") ;;
+    *) echo "Invalid release arm" >&2; exit 2 ;;
+esac
 if [ "${KTRACE_BENCH_DRAIN_AB:-0}" = 1 ]; then trace_cli="$root_dir/ktrace-drain-ab"; fi
 policy=/sys/devices/system/cpu/cpufreq
 mkdir "$run_dir"
@@ -66,6 +71,16 @@ trace_sample() {
 trace_sample > cli.log 2>&1 &
 cli_pid=$!
 wait_log '^tracing pid=' cli.log "$cli_pid"
+if [ -n "${KTRACE_RELEASE_ARM:-}" ]; then
+    digest=$(sha256sum /proc/"$cli_pid"/exe)
+    digest=${digest%% *}
+    [ "$digest" = "$KTRACE_RELEASE_CLI_SHA256" ] || { echo "Unexpected release CLI digest $digest" >&2; exit 1; }
+    echo "release_cli sha256=$digest"
+    ready_entry=${entry_field#entry_va=}
+    kernel_tag=$(dmesg | sed -n "s/.*ktrace: \(trace ref-${KTRACE_RELEASE_ARM}01 pid=$bench_pid ranges=[0-9][0-9]* entry=$ready_entry\)\$/\1/p" | tail -1)
+    [ -n "$kernel_tag" ] || { echo "Missing release KPM marker for $pid_field" >&2; exit 1; }
+    echo "$kernel_tag"
+fi
 grep Cpus_allowed_list /proc/"$bench_pid"/status
 grep Cpus_allowed_list /proc/"$cli_pid"/task/*/status
 snapshot() {

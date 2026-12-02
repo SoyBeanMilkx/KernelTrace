@@ -12,8 +12,13 @@
 struct kt_cpu_ring {
 	uint8_t *data;
 	uint64_t write_pos;
+#ifdef KTRACE_RELEASE_CANDIDATE
+	uint64_t dropped;
+	uint64_t read_pos __attribute__((aligned(64)));
+#else
 	uint64_t read_pos;
 	uint64_t dropped;
+#endif
 	uint64_t drained_dropped;
 #ifdef KTRACE_BENCH_LAYOUT_AB
 	uint64_t separate_read_pos __attribute__((aligned(64)));

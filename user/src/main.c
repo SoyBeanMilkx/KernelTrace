@@ -506,6 +506,10 @@ static int cmd_trace(int argc, char **argv) {
 			sleeps++;
 			usleep(500);
 		}
+#elif defined(KTRACE_RELEASE_CANDIDATE)
+		else if (rc == 0 && written < 256u * 1024u) {
+			usleep(500);
+		}
 #endif
 	}
 

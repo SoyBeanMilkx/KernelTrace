@@ -458,6 +458,9 @@ static void select_reg_input(int32_t target_pid) {
 	logi("reginput-ab session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
 }
 
+#endif
+
+#if defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_RELEASE_CANDIDATE)
 static inline uint64_t input_word(const struct user_pt_regs *frame, uint32_t i) {
 	if (i < 31u)
 		return frame->regs[i];
@@ -501,6 +504,8 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 #ifdef KTRACE_BENCH_REGINPUT_AB
 	struct user_pt_regs scratch;
 	const struct user_pt_regs *cur;
+#elif defined(KTRACE_RELEASE_CANDIDATE)
+	const struct user_pt_regs *cur = &regs->user_regs;
 #else
 	uint64_t cur[KTRACE_REG_COUNT];
 #endif
@@ -516,7 +521,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 
 #ifdef KTRACE_BENCH_REGINPUT_AB
 	cur = __atomic_load_n(&g_reg_input, __ATOMIC_RELAXED)(&regs->user_regs, &scratch);
-#else
+#elif !defined(KTRACE_RELEASE_CANDIDATE)
 	for (i = 0; i < 31u; i++)
 		cur[i] = regs->regs[i];
 	cur[31] = regs->sp;
@@ -593,7 +598,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 #endif
 
 	if (push_rc == 0) {
-#ifdef KTRACE_BENCH_REGINPUT_AB
+#if defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_RELEASE_CANDIDATE)
 		memcpy(slot->prev_regs, cur->regs, sizeof(cur->regs));
 		slot->prev_regs[31] = cur->sp;
 		slot->prev_regs[32] = cur->pstate;
@@ -1233,6 +1238,12 @@ int tracer_configure(const struct ktrace_config_req *cfg) {
 	return 0;
 }
 
+#ifdef KTRACE_RELEASE_CANDIDATE
+#define KT_TRACE_START_LABEL "trace ref-B01"
+#else
+#define KT_TRACE_START_LABEL "trace started"
+#endif
+
 int tracer_start(void) {
 	int deferred;
 
@@ -1307,7 +1318,7 @@ int tracer_start(void) {
 		__atomic_store_n(&g_resolved_entry_pc, g_cfg.entry_pc, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_target_pid, g_cfg.target_pid, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_running, 1u, __ATOMIC_RELEASE);
-		logi("trace started pid=%d ranges=%u entry=0x%llx\n",
+		logi(KT_TRACE_START_LABEL " pid=%d ranges=%u entry=0x%llx\n",
 			g_cfg.target_pid, g_cfg.range_count,
 			(unsigned long long)g_cfg.entry_pc);
 	}

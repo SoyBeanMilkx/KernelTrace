@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import time
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -16,6 +17,11 @@ CODEGEN_OFFSETS = {
     "A3": (28, 40), "B3": (0, 40),
 }
 INTERLEAVED_ORDER = "ABBABAAB"
+
+
+@lru_cache(maxsize=1)
+def release_artifacts():
+    return json.loads(Path(__file__).with_name("release-artifacts.json").read_text())
 
 
 def schedule(session):
@@ -87,7 +93,16 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
     kernel_session = session + (CODEGEN_OFFSETS[block][0] if block else 0)
     if late_slot or sched_peer:
         kernel_session += 88
-    if experiment == "drain":
+    if experiment == "release":
+        # The reference keeps main's machine code. Its original start line carries an arm tag.
+        # Release session numbers are block-local runner ordinals.
+        kernel_session = session
+        entry, = fields(rf"ready pid={pid} entry_va=(0x[0-9a-f]+) iterations={n} expected_insns={records}")
+        fields(rf"trace ref-{mode}01 pid={pid} ranges=1 entry={entry}")
+        cli_digest, = fields(r"release_cli sha256=([0-9a-f]{64})")
+        if cli_digest != release_artifacts()[mode]["cli_sha256"]:
+            raise ValueError("wrong running CLI for release block")
+    elif experiment == "drain":
         fields(rf"codegen-ab session={kernel_session} pid={pid} mode=A")
     else:
         fields(rf"{experiment}-ab session={kernel_session} pid={pid} mode={mode}")
@@ -136,6 +151,8 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
             raise ValueError("drain size histogram disagrees with transferred bytes")
         row.update(kernel_mode="codegen-Oz", drain_empty=empty, drain_small=small, drain_large=large,
                    drain_sleeps=sleeps, drain_active_bytes=active_bytes, drain_thread_cpu_ns=cpu_ns)
+    if experiment == "release":
+        row.update(cli_sha256=cli_digest, kernel_marker=f"ref-{mode}01")
     if experiment == "cpuid":
         fields(rf"cpuid-check session={kernel_session} pid={pid} fallbacks=0")
         row["cpu_lookup_fallbacks"] = 0
@@ -211,7 +228,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched", "release"), default="regs")
     parser.add_argument("--record-drops", action="store_true", help="retain independently detected formal scheduler trace gaps and continue in order")
     parser.add_argument("--sched-peer", action="store_true", help="run scheduler sessions 89–128 with a periodic peer on CPU 2")
     parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
@@ -220,8 +237,8 @@ def main():
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
                         default=0, metavar="EVEN", help="apply the original 40 C gate through this session")
     args = parser.parse_args()
-    if (args.experiment == "codegen") != bool(args.block):
-        parser.error("--block is required for standalone codegen builds only")
+    if (args.experiment in ("codegen", "release")) != bool(args.block):
+        parser.error("--block is required for standalone codegen or release builds only")
     if args.late_slot and args.experiment not in ("slotcache", "slotmeta"):
         parser.error("--late-slot requires slotcache or slotmeta")
     if args.record_drops and args.experiment != "sched":
@@ -271,7 +288,11 @@ while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do
     polls=$((polls + 1))
 done""" if policy == "cooldown" else ""
             trial_env = "KTRACE_BENCH_SCHED_PEER=1 " if args.sched_peer else ""
-            if args.experiment == "drain":
+            if args.experiment == "release":
+                arm = args.block[0]
+                digest = release_artifacts()[arm]["cli_sha256"]
+                trial_env = f"KTRACE_RELEASE_ARM={arm} KTRACE_RELEASE_CLI_SHA256={digest} "
+            elif args.experiment == "drain":
                 mode = INTERLEAVED_ORDER[(session - 1) % len(INTERLEAVED_ORDER)]
                 trial_env = f"KTRACE_BENCH_DRAIN_MODE={mode} "
             script = f"""set -eu

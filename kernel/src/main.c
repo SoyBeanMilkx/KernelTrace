@@ -64,7 +64,9 @@ static long ktrace_exit(void *__user reserved) {
 }
 
 KPM_NAME("ktrace");
-#ifdef KTRACE_BENCH_IRQ_AB
+#ifdef KTRACE_RELEASE_CANDIDATE
+KPM_VERSION("0.1.0-release-b");
+#elif defined(KTRACE_BENCH_IRQ_AB)
 KPM_VERSION("0.1.0-irq-ab");
 #elif defined(KTRACE_BENCH_REGS_AB)
 KPM_VERSION("0.1.0-regs-ab");

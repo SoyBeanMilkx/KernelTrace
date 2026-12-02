@@ -8,7 +8,7 @@
 
 #include "kapi/kapi.h"
 
-#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN) || defined(KTRACE_RELEASE_CANDIDATE)
 /* vmalloc supplies a page-aligned base independently of the KPM loader. */
 static struct kt_cpu_ring *g_rings;
 #else
@@ -23,6 +23,10 @@ _Static_assert(KT_RING_OFFSET(write_pos) == 8 && KT_RING_OFFSET(read_pos) == 16 
 static uint32_t g_read_pos_offset = KT_RING_OFFSET(read_pos);
 #elif defined(KTRACE_BENCH_CODEGEN)
 _Static_assert(sizeof(struct kt_cpu_ring) == 40, "codegen arms require the compact ring");
+#elif defined(KTRACE_RELEASE_CANDIDATE)
+_Static_assert(__builtin_offsetof(struct kt_cpu_ring, write_pos) == 8 &&
+	__builtin_offsetof(struct kt_cpu_ring, read_pos) == 64 && sizeof(struct kt_cpu_ring) == 128,
+	"release ring cursors must occupy separate cache lines");
 #endif
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
@@ -115,7 +119,7 @@ int ring_init(void) {
 	allocation_bytes += sizeof(uint64_t);
 #endif
 
-#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN) || defined(KTRACE_RELEASE_CANDIDATE)
 	g_rings = kapi_vzalloc(KTRACE_MAX_CPUS * sizeof(*g_rings));
 	if (!g_rings)
 		return -ENOMEM;
@@ -144,7 +148,7 @@ void ring_exit(void) {
 	while (__atomic_load_n(&g_drain_busy, __ATOMIC_ACQUIRE))
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 
-#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN) || defined(KTRACE_RELEASE_CANDIDATE)
 	if (!g_rings)
 		return;
 #endif
@@ -158,7 +162,7 @@ void ring_exit(void) {
 		g_rings[i].dropped = 0;
 		g_rings[i].drained_dropped = 0;
 	}
-#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN) || defined(KTRACE_RELEASE_CANDIDATE)
 	kapi_vfree(g_rings);
 	g_rings = 0;
 #endif
@@ -278,7 +282,7 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 #elif defined(KTRACE_BENCH_OUTERIRQ_AB)
 	/* Both arms take the publication guard before selecting this CPU. */
 	return publish_record(cpu, hdr, vals, count, 0);
-#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_BENCH_CPUID_AB) || defined(KTRACE_BENCH_STEPCOUNT_AB) || defined(KTRACE_BENCH_HOOKCOUNT_AB) || defined(KTRACE_BENCH_SLOTCACHE_AB) || defined(KTRACE_BENCH_SLOTMETA_AB) || defined(KTRACE_BENCH_INSNCACHE_AB) || defined(KTRACE_BENCH_SCHED_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
+#elif defined(KTRACE_RELEASE_CANDIDATE) || defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_BENCH_CPUID_AB) || defined(KTRACE_BENCH_STEPCOUNT_AB) || defined(KTRACE_BENCH_HOOKCOUNT_AB) || defined(KTRACE_BENCH_SLOTCACHE_AB) || defined(KTRACE_BENCH_SLOTMETA_AB) || defined(KTRACE_BENCH_INSNCACHE_AB) || defined(KTRACE_BENCH_SCHED_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
 	/* Keep the main-branch IRQ policy when testing a different variable. */
 	return publish_record(cpu, hdr, vals, count, 1);
 #else

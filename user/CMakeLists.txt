@@ -15,7 +15,13 @@ add_executable(ktrace
 )
 
 option(KTRACE_BENCH_DRAIN_AB "Compare the small-drain polling delay in the benchmark CLI" OFF)
-if(KTRACE_BENCH_DRAIN_AB)
+option(KTRACE_RELEASE_CANDIDATE "Build the release CLI with a short delay after small drains" OFF)
+if(KTRACE_RELEASE_CANDIDATE AND KTRACE_BENCH_DRAIN_AB)
+	message(FATAL_ERROR "Choose either the release candidate or the instrumented drain trial")
+endif()
+if(KTRACE_RELEASE_CANDIDATE)
+	target_compile_definitions(ktrace PRIVATE KTRACE_RELEASE_CANDIDATE)
+elseif(KTRACE_BENCH_DRAIN_AB)
 	target_compile_definitions(ktrace PRIVATE KTRACE_BENCH_DRAIN_AB)
 endif()
 
