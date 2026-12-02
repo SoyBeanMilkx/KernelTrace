@@ -611,3 +611,22 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 4 次短样本通过设备 CLI 解码和主机重放，A/B 记录的相对 PC、指令、寄存器掩码与标志逐条一致。全部 88 场会话的入口与末次单步计数器标记均匹配预定模式，各轮均写入 ring 6。80 轮正式计时共校验 480,000,320 条记录，零丢包。sum 和 ldp 的每轮载荷分别为 278,062,792 与 329,625,400 字节。[80 轮原始数据](bench/results/2026-12-02-46855fe-hookcount-ab.jsonl)
 
 B 每次进入回调时要额外查询 CPU，同时也改变了不同 CPU 写入同一缓存行的机会。本轮测量的是两者合计对目标样本的影响，无法据此量化各自的贡献，也无法推断多个被跟踪线程并发执行时的收益。
+
+## 16. 单步时查找当前线程槽位
+
+本轮单测每个 CPU 记住上次命中的线程槽位能否缩短单步耗时。A 从槽位 0 线性查找。B 用原有 MPIDR 路径取得 CPU 编号，取上次命中的槽位，核对该槽仍处于活动状态且 TID 一致。提示为空或校验失败时，B 执行与 A 相同的扫描，更新提示并记录一次未命中。两组共用同一处分派。入口断点、调度、槽位分配和其他调用仍使用线性查找，槽位结构步长均为 320 字节。紧凑存放 TID 与状态的方案另测。
+
+两组建立槽位时都只清空数据区，使已占用的槽在发布新 TID 之前始终处于初始化中。每个会话开始时清空所有 CPU 的提示。跑数脚本根据内核日志核对每轮退出时的实际槽号和未命中次数。对这两个绑核单线程样本，A 的未命中计数应为 0，B 在第一次单步时应恰好未命中 1 次。
+
+同一 KPM 顺序运行两组位置，各组内部交错比较 A 和 B。先按原有分配顺序使用槽 0，4 次短样本、4 次预热和 80 次正式计时，每种样本各 20 对。为测量需要较长扫描时的效果，会话 89 起从槽 31 开始分配，扫描仍从槽 0 开始，可环绕使用全部 64 个槽。第二组执行 4 次短样本、4 次预热和 32 次正式计时，每种样本各 8 对，先 AB 和先 BA 各 4 对。槽 31 是人为设置的扫描深度，前面的槽为空，设备上仍只有一个被跟踪线程。分别报告两组的配对效果，并沿用此前的起始温差、频率分布和 ring 匹配标准。
+
+实验提交为 `c82590d`，选项 `-DKTRACE_BENCH_SLOTCACHE_AB=ON`，版本 `0.1.0-slotcache-ab`。两次独立构建与手机回读的 SHA-256 均为 `8d90ab897a8086c5a8db441e4b9990e4dcaa41d67c241d5409662a6dc828a8ec`。ARM64 机器码确认 B 命中时执行状态与 TID 检查，只有未命中才计数并执行原有扫描。主机检查覆盖全部 128 场的模式与槽位、满表环绕、槽位释放及复用、CPU 切换，还有 8 线程共 160,000 次并发分配、查找和释放。两组沿用 `-Oz`、双层 IRQ、全局步数和全局回调活动计数。
+
+```sh
+python3 bench/run_regs_ab.py --experiment slotcache --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --experiment slotcache --late-slot --serial "$serial" "$device_dir" "$results_dir"
+for file in formal.jsonl formal-late.jsonl; do
+    python3 bench/compare_interleaved.py "$results_dir/$file" --workload sum
+    python3 bench/compare_interleaved.py "$results_dir/$file" --workload ldp
+done
+```
