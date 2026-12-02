@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 extern uint64_t ktrace_bench_sum(uint64_t iterations);
+extern uint64_t ktrace_bench_ldp(uint64_t iterations);
 
 static int parse_iterations(const char *arg, uint64_t *iterations) {
 	char *end;
@@ -26,9 +27,14 @@ int main(int argc, char **argv) {
 	uint64_t iterations = 2000000;
 	int wait_for_start = argc > 1 && strcmp(argv[1], "--wait") == 0;
 	int first_arg = wait_for_start ? 2 : 1;
+	int paired_loads = argc > first_arg && strcmp(argv[first_arg], "--ldp") == 0;
+	if (paired_loads) {
+		first_arg++;
+		iterations = 1500000;
+	}
 	if (argc > first_arg + 1 ||
 	    (argc == first_arg + 1 && parse_iterations(argv[first_arg], &iterations))) {
-		fprintf(stderr, "Usage: %s [--wait] [iterations: 1..%" PRIu32 "]\n",
+		fprintf(stderr, "Usage: %s [--wait] [--ldp] [iterations: 1..%" PRIu32 "]\n",
 			argv[0], UINT32_MAX);
 		return 2;
 	}
@@ -43,15 +49,15 @@ int main(int argc, char **argv) {
 		}
 	}
 
-	if (ktrace_bench_sum(1000) != 500500) {
+	uint64_t (*sample)(uint64_t) = paired_loads ? ktrace_bench_ldp : ktrace_bench_sum;
+	if (sample(1000) != (paired_loads ? 77u : 500500u)) {
 		fprintf(stderr, "warmup checksum mismatch\n");
 		return 1;
 	}
-	// Two setup instructions, three per iteration, and the final RET.
-	uint64_t instructions = 3 * iterations + 3;
+	uint64_t instructions = paired_loads ? 4 * iterations + 5 : 3 * iterations + 3;
 	printf("ready pid=%ld entry_va=0x%" PRIxPTR " iterations=%" PRIu64
 	       " expected_insns=%" PRIu64 "\n",
-	       (long)getpid(), (uintptr_t)&ktrace_bench_sum, iterations, instructions);
+	       (long)getpid(), (uintptr_t)sample, iterations, instructions);
 	fflush(stdout);
 	if (wait_for_start) {
 		int signo;
@@ -67,12 +73,12 @@ int main(int argc, char **argv) {
 		perror("clock_gettime");
 		return 1;
 	}
-	uint64_t sum = ktrace_bench_sum(iterations);
+	uint64_t sum = sample(iterations);
 	if (clock_gettime(CLOCK_MONOTONIC, &end) == -1) {
 		perror("clock_gettime");
 		return 1;
 	}
-	uint64_t expected_sum = iterations * (iterations + 1) / 2;
+	uint64_t expected_sum = paired_loads ? 77 : iterations * (iterations + 1) / 2;
 	if (sum != expected_sum) {
 		fprintf(stderr, "checksum mismatch: got=%" PRIu64 " expected=%" PRIu64 "\n",
 			sum, expected_sum);

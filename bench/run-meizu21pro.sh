@@ -1,12 +1,17 @@
 #!/system/bin/sh
 set -eu
-if [ "$#" -ne 2 ]; then
-    echo "Usage: sh $0 new-run-directory iterations" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    echo "Usage: sh $0 new-run-directory iterations [sum|ldp]" >&2
     exit 2
 fi
 root_dir=$(cd "$(dirname "$0")" && pwd)
 run_dir=$1
 n=$2
+case "${3:-sum}" in
+    sum) set -- ;;
+    ldp) set -- --ldp ;;
+    *) echo "Unknown workload: $3" >&2; exit 2 ;;
+esac
 cli=/data/local/tmp/ktrace
 policy=/sys/devices/system/cpu/cpufreq
 mkdir "$run_dir"
@@ -25,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 export LD_LIBRARY_PATH="$root_dir"
-taskset 04 "$root_dir/ktrace_bench" --wait "$n" > sample.log 2>&1 &
+taskset 04 "$root_dir/ktrace_bench" --wait "$@" "$n" > sample.log 2>&1 &
 bench_pid=$!
 wait_log() {
     pattern=$1
@@ -67,13 +72,16 @@ dumpsys thermalservice | sed -n 's/^Thermal Status: //p' > severity.after
 wait "$cli_pid"
 cli_pid=
 cat sample.log cli.log
-if [ "${KTRACE_BENCH_IRQ_AB:-0}" = 1 ]; then
-    tag=$(dmesg | sed -n 's/.*ktrace: \(irq-ab session=[0-9][0-9]* pid=[0-9][0-9]* mode=[AB]\)$/\1/p' | tail -1)
+label=
+if [ "${KTRACE_BENCH_IRQ_AB:-0}" = 1 ]; then label=irq-ab; fi
+if [ "${KTRACE_BENCH_REGS_AB:-0}" = 1 ]; then label=regs-ab; fi
+if [ -n "$label" ]; then
+    tag=$(dmesg | sed -n "s/.*ktrace: \($label session=[0-9][0-9]* pid=[0-9][0-9]* mode=[AB]\)\$/\1/p" | tail -1)
     case "$tag" in
-        "irq-ab session="*" $pid_field mode="[AB]) echo "$tag" ;;
-        *) echo "Missing IRQ benchmark mode for $pid_field" >&2; exit 1 ;;
+        "$label session="*" $pid_field mode="[AB]) echo "$tag" ;;
+        *) echo "Missing $label mode for $pid_field" >&2; exit 1 ;;
     esac
 fi
 "$cli" status
 wc -c trace.ktr
-"$root_dir/ktrace_bench_verify" trace.ktr "$n"
+"$root_dir/ktrace_bench_verify" trace.ktr "$n" "$@"

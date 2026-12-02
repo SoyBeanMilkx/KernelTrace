@@ -246,3 +246,22 @@ python3 bench/compare_batches.py --profiles bench/results/2026-12-02-bca6a1d-a2.
 ```sh
 python3 bench/compare_interleaved.py bench/results/2026-12-02-adc63e4-interleaved.jsonl
 ```
+
+## 7. 寄存器历史值回写实验
+
+实验 KPM 来自 `8be920e`，版本为 `0.1.0-regs-ab`，SHA-256 为 `f622cbe920011c04dda8f0b3c27efd622ba68051d05aa9e8775e87392f1783ea`。以 `-DKTRACE_BENCH_REGS_AB=ON` 构建。两个模式都使用 main 的两层 IRQ 保护和相同的寄存器读取、比较、编码及 ring 写入路径。记录发布成功后，对差量帧使用同一处间接调用。A 将全部 33 个槽位的 264 字节复制到线程历史状态，B 遍历本帧已有的位掩码，只写变化的槽位。全量帧在两组都完整复制，发布失败在两组都使历史状态失效。反汇编已核对 A 的复制长度和 B 的按位遍历。
+
+| 样本 | 迭代次数 | 每次正式采集指令数 | 寄存器变化特征 |
+| --- | ---: | ---: | --- |
+| sum | 2,000,000 | 6,000,003 | 加法、递减和条件分支，大多数指令改变零或一个槽位 |
+| ldp | 1,500,000 | 6,000,005 | 每轮两条带后索引的成对加载，各改变两个目标寄存器及基址寄存器；另外两条是递减和条件分支 |
+
+预先约定使用一次新加载的模块，成功启动会话按 `ABBABAAB` 循环。会话 1–4 以两个样本分别验收 A、B，5–8 预热两种模式和样本。会话 9–88 正式计时，按相邻会话配对，两个样本交替分组；每个样本 20 对，AB 与 BA 各 10 对。沿用前述绑核、40 °C 启动门槛及 3 秒间隔。按样本分别报告配对耗时中位数、AB/BA 顺序及探索性 95% 重采样区间。主要比较使用预设温度和两簇频率驻留分布匹配条件，同时列出全部相邻对和原 1.0752 GHz 条件下的数量及结果。各轮校验 PC、机器码、通用寄存器与 SP、NZCV、每 256 步的全量帧、差量掩码与零丢包，并保存差量帧中变化槽位数的直方图。性能指标为样本函数的纳秒数除以逐条校验通过的指令数。
+
+将样本、共享库、校验器与 `bench/run-meizu21pro.sh` 放入同一设备工作目录后，在主机仓库目录运行以下命令。设备目录应专用于本次新加载；主机结果目录保存可复核的原始日志。前四个短 trace 保留在设备目录。
+
+```sh
+python3 bench/run_regs_ab.py --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
