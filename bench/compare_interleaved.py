@@ -10,6 +10,8 @@ from compare_batches import load_runs, matched, summarize
 def session_pairs(runs):
     if len(runs) % 2 or sorted(runs) != list(range(1, len(runs) + 1)):
         raise ValueError("expected complete, consecutively numbered pairs")
+    if len({row.get("experiment") for row in runs.values()}) > 1:
+        raise ValueError("expected a single experiment per input file")
     start = runs[1]["session"]
     if start < 1 or start % 2 == 0:
         raise ValueError("first run must begin on a session-pair boundary")

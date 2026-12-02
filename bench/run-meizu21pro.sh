@@ -75,6 +75,7 @@ cat sample.log cli.log
 label=
 if [ "${KTRACE_BENCH_IRQ_AB:-0}" = 1 ]; then label=irq-ab; fi
 if [ "${KTRACE_BENCH_REGS_AB:-0}" = 1 ]; then label=regs-ab; fi
+if [ "${KTRACE_BENCH_LAYOUT_AB:-0}" = 1 ]; then label=layout-ab; fi
 if [ -n "$label" ]; then
     tag=$(dmesg | sed -n "s/.*ktrace: \($label session=[0-9][0-9]* pid=[0-9][0-9]* mode=[AB]\)\$/\1/p" | tail -1)
     case "$tag" in

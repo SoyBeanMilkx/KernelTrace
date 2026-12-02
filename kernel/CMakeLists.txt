@@ -6,7 +6,9 @@ project(${KPM_NAME} C)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(KTRACE_BENCH_IRQ_AB "Alternate nested and single IRQ masking between trace sessions" OFF)
 option(KTRACE_BENCH_REGS_AB "Compare full and sparse register writeback between trace sessions" OFF)
-if(KTRACE_BENCH_IRQ_AB AND KTRACE_BENCH_REGS_AB)
+option(KTRACE_BENCH_LAYOUT_AB "Compare shared and separate ring cursor cache lines" OFF)
+if((KTRACE_BENCH_IRQ_AB AND KTRACE_BENCH_REGS_AB) OR
+   (KTRACE_BENCH_LAYOUT_AB AND (KTRACE_BENCH_IRQ_AB OR KTRACE_BENCH_REGS_AB)))
 	message(FATAL_ERROR "Select only one benchmark variable per build")
 endif()
 
@@ -31,6 +33,8 @@ if(KTRACE_BENCH_IRQ_AB)
 	target_compile_definitions(${KPM_NAME}_obj PRIVATE KTRACE_BENCH_IRQ_AB)
 elseif(KTRACE_BENCH_REGS_AB)
 	target_compile_definitions(${KPM_NAME}_obj PRIVATE KTRACE_BENCH_REGS_AB)
+elseif(KTRACE_BENCH_LAYOUT_AB)
+	target_compile_definitions(${KPM_NAME}_obj PRIVATE KTRACE_BENCH_LAYOUT_AB)
 endif()
 target_include_directories(${KPM_NAME}_obj PRIVATE
 	"${CMAKE_CURRENT_SOURCE_DIR}"

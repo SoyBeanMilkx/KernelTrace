@@ -864,7 +864,13 @@ int tracer_start(void) {
 #elif defined(KTRACE_BENCH_REGS_AB)
 	select_reg_writeback(g_cfg.target_pid);
 #endif
+#ifdef KTRACE_BENCH_LAYOUT_AB
+	int rc = ring_bench_reset_layout(g_cfg.target_pid);
+	if (rc)
+		return rc;
+#else
 	ring_reset();
+#endif
 	memset(g_threads, 0, sizeof(g_threads));
 	__atomic_store_n(&g_total_steps, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_atomic_skips, 0, __ATOMIC_RELEASE);

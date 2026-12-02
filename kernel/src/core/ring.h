@@ -15,11 +15,17 @@ struct kt_cpu_ring {
 	uint64_t read_pos;
 	uint64_t dropped;
 	uint64_t drained_dropped;
+#ifdef KTRACE_BENCH_LAYOUT_AB
+	uint64_t separate_read_pos __attribute__((aligned(64)));
+#endif
 };
 
 int ring_init(void);
 void ring_exit(void);
 void ring_reset(void);
+#ifdef KTRACE_BENCH_LAYOUT_AB
+int ring_bench_reset_layout(int32_t target_pid);
+#endif
 #ifdef KTRACE_BENCH_IRQ_AB
 void ring_bench_select_irq_writer(int32_t target_pid);
 #endif

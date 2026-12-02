@@ -1,4 +1,4 @@
-"""Run the register writeback experiment on a Meizu 21 Pro with a freshly loaded KPM."""
+"""Run a two-workload, session-paired experiment on a Meizu 21 Pro."""
 
 import argparse
 import json
@@ -35,7 +35,7 @@ def residency(before, after):
     return {k: v for k, v in delta.items() if v}
 
 
-def parse(log, session, workload, n):
+def parse(log, session, workload, n, experiment="regs"):
     main, *chunks = re.split(r"^@@([^\n]+)\n", log, flags=re.M)
     meta = dict(zip(chunks[::2], chunks[1::2]))
     records = 3 * n + 3 if workload == "sum" else 4 * n + 5
@@ -50,7 +50,7 @@ def parse(log, session, workload, n):
     pid, = fields(rf"ready pid=(\d+) entry_va=0x[0-9a-f]+ iterations={n} expected_insns={records}")
     fields(rf"tracing pid={pid} module=libktrace_bench_loop.so .* once=1 .*")
     mode = "ABBABAAB"[(session - 1) % 8]
-    fields(rf"regs-ab session={session} pid={pid} mode={mode}")
+    fields(rf"{experiment}-ab session={session} pid={pid} mode={mode}")
     elapsed, = fields(rf"result sum={checksum} elapsed_ns=([1-9]\d*) ns_per_insn=[\d.]+")
     size, peak = fields(rf"stopped: bytes=(\d+) steps={records} dropped=0 atomic_skips=0 ext_skips=0 peak_buf=(\d+)MB")
     fields(rf"running=0 waiting_mmap=0 pid={pid} .* active_threads=0 total_steps={records} dropped=0 atomic_skips=0 ext_skips=0 .*")
@@ -65,7 +65,7 @@ def parse(log, session, workload, n):
         raise ValueError("record counts, frame boundaries or payload size disagree")
     if re.findall(r"Cpus_allowed_list:\s*([0-9,-]+)$", main, re.M) != ["2", "5", "5"]:
         raise ValueError("unexpected affinity")
-    row = dict(session=session, workload=workload, iterations=n, target_pid=int(pid), mode=mode,
+    row = dict(experiment=experiment, session=session, workload=workload, iterations=n, target_pid=int(pid), mode=mode,
                verified_records=records, dropped=0, elapsed_ns=int(elapsed), payload_bytes=int(size),
                peak_queue_mb=int(peak), full_frames=int(frames), delta_histogram=histogram)
     policy = re.search(r"^start_policy=(cooldown|paired)$", main, re.M)
@@ -88,6 +88,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--experiment", choices=("regs", "layout"), default="regs")
     parser.add_argument("--through", type=int, default=88, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
                         default=0, metavar="EVEN", help="apply the original 40 C gate through this session")
@@ -103,7 +104,7 @@ def main():
     rows = []
     for session in range(1, args.through + 1):
         workload, n = schedule(session)
-        name = f"regs-{session:02d}"
+        name = f"{args.experiment}-{session:02d}"
         output = args.results / f"{name}.log"
         folder = shlex.quote(f"{args.device_dir}/{name}")
         policy = "cooldown" if session <= args.cooldown_through_session else "paired"
@@ -118,7 +119,7 @@ done""" if policy == "cooldown" else ""
 cd {shlex.quote(args.device_dir)}
 {cooldown}
 echo start_policy={policy}
-KTRACE_BENCH_REGS_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
+KTRACE_BENCH_{args.experiment.upper()}_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
 cd {folder}
 for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
 """
@@ -129,7 +130,7 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
                 (args.results / f"{name}.error.log").write_text(log)
                 raise SystemExit(f"{name} failed: {log[-1600:]}")
             output.write_text(log)
-        row = parse(output.read_text(), session, workload, n)
+        row = parse(output.read_text(), session, workload, n, args.experiment)
         if row["start_policy"] != policy:
             raise SystemExit(f"{name}: start policy differs from the saved run")
         if session > 8:
@@ -140,7 +141,7 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
             if rc:
                 raise SystemExit(log)
         print(f"{name} {workload} {row['mode']} {row['elapsed_ns']/row['verified_records']:.2f} ns/step", flush=True)
-        if not (args.results / f"regs-{session + 1:02d}.log").exists():
+        if not (args.results / f"{args.experiment}-{session + 1:02d}.log").exists():
             time.sleep(3)
 
     if args.through == 88:

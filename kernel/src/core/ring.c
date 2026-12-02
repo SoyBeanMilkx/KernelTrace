@@ -2,16 +2,36 @@
 
 #include <linux/errno.h>
 #include <linux/string.h>
-#ifdef KTRACE_BENCH_IRQ_AB
+#if defined(KTRACE_BENCH_IRQ_AB) || defined(KTRACE_BENCH_LAYOUT_AB)
 #include <log.h>
 #endif
 
 #include "kapi/kapi.h"
 
+#ifdef KTRACE_BENCH_LAYOUT_AB
+/* vmalloc supplies a page-aligned base independently of the KPM loader. */
+static struct kt_cpu_ring *g_rings;
+#define KT_RING_OFFSET(field) __builtin_offsetof(struct kt_cpu_ring, field)
+_Static_assert(KT_RING_OFFSET(write_pos) == 8 && KT_RING_OFFSET(read_pos) == 16 &&
+	KT_RING_OFFSET(separate_read_pos) == 64 && sizeof(struct kt_cpu_ring) == 128,
+	"Invalid layout for the 64-byte cache-line experiment");
+static uint32_t g_read_pos_offset = KT_RING_OFFSET(read_pos);
+static uint32_t g_layout_session;
+#else
 static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
+#endif
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
 static uint32_t g_drain_cursor;
+
+static inline uint64_t *ring_read_pos(struct kt_cpu_ring *r) {
+#ifdef KTRACE_BENCH_LAYOUT_AB
+	uint32_t offset = __atomic_load_n(&g_read_pos_offset, __ATOMIC_RELAXED);
+	return (uint64_t *)((uint8_t *)r + offset);
+#else
+	return &r->read_pos;
+#endif
+}
 
 static void ring_write_bytes(struct kt_cpu_ring *r, uint64_t pos,
 	const void *src, uint32_t len) {
@@ -61,7 +81,13 @@ static int ring_copy_chunk_to_user(const struct kt_cpu_ring *r, uint64_t pos,
 int ring_init(void) {
 	uint32_t i;
 
+#ifdef KTRACE_BENCH_LAYOUT_AB
+	g_rings = kapi_vzalloc(KTRACE_MAX_CPUS * sizeof(*g_rings));
+	if (!g_rings)
+		return -ENOMEM;
+#else
 	memset(g_rings, 0, sizeof(g_rings));
+#endif
 	g_drain_busy = 0;
 	g_ring_ready = 0;
 	g_drain_cursor = 0;
@@ -84,6 +110,10 @@ void ring_exit(void) {
 	while (__atomic_load_n(&g_drain_busy, __ATOMIC_ACQUIRE))
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 
+#ifdef KTRACE_BENCH_LAYOUT_AB
+	if (!g_rings)
+		return;
+#endif
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
 		if (g_rings[i].data) {
 			kapi_vfree(g_rings[i].data);
@@ -94,6 +124,10 @@ void ring_exit(void) {
 		g_rings[i].dropped = 0;
 		g_rings[i].drained_dropped = 0;
 	}
+#ifdef KTRACE_BENCH_LAYOUT_AB
+	kapi_vfree(g_rings);
+	g_rings = 0;
+#endif
 }
 
 void ring_reset(void) {
@@ -101,12 +135,28 @@ void ring_reset(void) {
 
 	g_drain_cursor = 0;
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
-		__atomic_store_n(&g_rings[i].read_pos, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(ring_read_pos(&g_rings[i]), 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].write_pos, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].dropped, 0, __ATOMIC_RELEASE);
 		g_rings[i].drained_dropped = 0;
 	}
 }
+
+#ifdef KTRACE_BENCH_LAYOUT_AB
+int ring_bench_reset_layout(int32_t target_pid) {
+	static const char order[] = "ABBABAAB";
+	if (__atomic_exchange_n(&g_drain_busy, 1u, __ATOMIC_ACQ_REL))
+		return -EBUSY;
+	uint32_t index = g_layout_session++;
+	char mode = order[index % (sizeof(order) - 1u)];
+	uint32_t offset = mode == 'A' ? KT_RING_OFFSET(read_pos) : KT_RING_OFFSET(separate_read_pos);
+	__atomic_store_n(&g_read_pos_offset, offset, __ATOMIC_RELEASE);
+	ring_reset();
+	__atomic_store_n(&g_drain_busy, 0u, __ATOMIC_RELEASE);
+	logi("layout-ab session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
+	return 0;
+}
+#endif
 
 static inline __attribute__((always_inline)) int publish_record(uint16_t cpu,
 	const struct ktrace_record_hdr *hdr, const uint64_t *reg_vals, uint32_t reg_count,
@@ -133,7 +183,7 @@ static inline __attribute__((always_inline)) int publish_record(uint16_t cpu,
 	if (nested_irq)
 		irq_flags = kapi_irq_save();
 	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
-	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	rd = __atomic_load_n(ring_read_pos(r), __ATOMIC_ACQUIRE);
 	if (KTRACE_RING_CPU_BYTES - (w - rd) < rec_len) {
 		__atomic_add_fetch(&r->dropped, 1, __ATOMIC_RELAXED);
 		if (nested_irq)
@@ -179,8 +229,8 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *vals, uint32_t count) {
 #ifdef KTRACE_BENCH_IRQ_AB
 	return __atomic_load_n(&g_bench_writer, __ATOMIC_RELAXED)(cpu, hdr, vals, count);
-#elif defined(KTRACE_BENCH_REGS_AB)
-	/* Use the main-branch IRQ policy for both register writeback modes. */
+#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_LAYOUT_AB)
+	/* Keep the main-branch IRQ policy when testing a different variable. */
 	return publish_record(cpu, hdr, vals, count, 1);
 #else
 	return publish_record(cpu, hdr, vals, count, 0);
@@ -211,6 +261,7 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
 		uint32_t cpu = (start_cpu + i) & (KTRACE_MAX_CPUS - 1u);
 		struct kt_cpu_ring *r = &g_rings[cpu];
+		uint64_t *read_pos = ring_read_pos(r);
 		uint64_t d;
 		uint64_t rd;
 		uint64_t w;
@@ -229,7 +280,7 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 			r->drained_dropped = d;
 		}
 
-		rd = __atomic_load_n(&r->read_pos, __ATOMIC_RELAXED);
+		rd = __atomic_load_n(read_pos, __ATOMIC_RELAXED);
 		w = __atomic_load_n(&r->write_pos, __ATOMIC_ACQUIRE);
 		space = user_buf_size - written;
 		if (w <= rd || space < sizeof(struct ktrace_record_hdr))
@@ -263,11 +314,11 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 			if (rc)
 				goto done;
 			written += chunk;
-			__atomic_store_n(&r->read_pos, rd + chunk, __ATOMIC_RELEASE);
+			__atomic_store_n(read_pos, rd + chunk, __ATOMIC_RELEASE);
 		}
 
 		if (corrupt)
-			__atomic_store_n(&r->read_pos, w, __ATOMIC_RELEASE);
+			__atomic_store_n(read_pos, w, __ATOMIC_RELEASE);
 
 		if (user_buf_size - written < KT_MAX_REC_BYTES) {
 			g_drain_cursor = (cpu + 1u) & (KTRACE_MAX_CPUS - 1u);
