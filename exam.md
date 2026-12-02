@@ -580,3 +580,17 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 计时后另用 sum 运行两次 `--max-steps 127`。会话 89（A）和 90（B）都在第 128 个单步事件检查到超限，均报告全局 128、分 CPU 0，丢包 0。两个文件都含入口断点记录和随后 127 条单步记录，独立解码后与无限额短样本的前 128 条逐条核对了相对 PC、指令、掩码、标志和 ring。
 
 本轮保留全局步数计数。绑核单线程只有一个步数写入者，B 仍执行同样的原子加，每步另做一次 MPIDR 查找以选取计数器。这里测到的是该实现的净耗时；多个线程同时写全局计数器时的争用及性能需另测。
+
+## 15. 回调活动计数
+
+本轮单独测回调进入时加一、退出时减一的活动计数。A 的五处回调共用原有全局计数器。B 在每次进入时用原有 MPIDR 查找选取一个按 CPU 分开的计数器，各计数器相距 64 字节。同一调用保存计数器地址，退出时使用原地址，因此回调中的 CPU 迁移和会话模式切换都能配平。两组使用相同的原子加减指令和内存序。总步数使用原全局计数，输出 ring 的编号查找、寄存器读取、双层 IRQ 和 CLI 都沿用原有配置。
+
+停止会话后，新进入的回调使用全局计数。在移除钩子并完成既有 RCU 同步后，卸载路径检查全局计数和所有分 CPU 计数。主机使用 8 个工作线程校验了 640,000 对嵌套进出、模拟迁移和并发模式切换，并验证拒绝进入时的配平、每个分量有活动引用时的退出检查。地址、未定义行为和线程检查器均通过。设备短样本和正式轮次将从目标入口断点和最后一个单步回调分别记录实际选用的计数器类型，逐轮核对 PID、会话编号和两个路径标记。
+
+实验提交为 `46855fe`，选项 `-DKTRACE_BENCH_HOOKCOUNT_AB=ON`，版本 `0.1.0-hookcount-ab`。两次独立构建和手机下载目录的文件均得到 SHA-256 `96f47c11cb5ea877766f326bb597771c7284fcd1c1d1be77386fd85572b2e0c5`。沿用 4 次短样本、4 次预热、80 次正式计时的排程和第 14 节的温度、频率、ring 匹配条件。每种样本有 20 对。由于活动计数也用于系统调度等回调，本轮指标反映实机背景负载下目标样本的每指令耗时，不能单独分辨查找 CPU 的耗时和跨核争用的耗时。
+
+```sh
+python3 bench/run_regs_ab.py --experiment hookcount --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
