@@ -356,3 +356,34 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 按运行先后拆分匹配对，sum 的 AB（8 对）和 BA（8 对）分别为 +0.17% 和 +0.52%，ldp 的 AB（5 对）和 BA（8 对）分别为 −0.05% 和 −0.43%。两种样本在“两簇均至少 95% 驻留于 1.0752 GHz”的附加条件下均为 0 对，低频结论留空。区间沿用相邻整对的 20,000 次重采样。上述结果衡量从样本函数入口到返回的净耗时；本轮未采集硬件缓存事件或游标刷新次数，无法从这些数据单独归因到某条访存指令。
 
 4 次短样本均通过手机 CLI 解码和主机回读重放校验，A、B 的相对 PC、机器码、寄存器掩码和标志逐条一致。4 次长样本预热后，会话 9–88 顺序与内核标签全部相符，每个样本 AB、BA 各 10 对。80 轮正式计时共逐条校验 480,000,320 条记录，内核与 CLI 均为零丢包。sum 每轮载荷 278,062,792 字节，ldp 每轮 329,625,400 字节，每轮均有 23,438 个全量帧。全程使用温差配对，两簇调频策略均为 WALT。[80 轮原始数据](bench/results/2026-12-02-9f11e42-readcache-ab.jsonl)
+
+## 10. 整个内核模块的编译级别
+
+用 `df9eb4d` 的同一份源码和 NDK 工具链构建 A、B 两个 KPM。A 沿用 `-Oz`，B 改为 `-O2`。已逐条核对 7 个翻译单元、链接后的 LLVM bitcode 到目标文件的编译步骤和其余构建命令；两种配置分别在独立目录复编，得到与各自原产物相同的 SHA-256。手机上两个包也已核对该哈希。
+
+| 包 | CMake 构建选项 | 产物字节数 | SHA-256 |
+| --- | --- | ---: | --- |
+| A | `-DKTRACE_BENCH_CODEGEN=Oz` | 31,040 | `319a2c067807e6ea8705dc007407c66242b92de8b32c931a53b63b7437e8324c` |
+| B | `-DKTRACE_BENCH_CODEGEN=O2` | 45,656 | `b0badb1658b0c52ac5ca70500826e0e8f69813bb93043f10180bae45787ed180` |
+
+两组都保留双层 IRQ 保护、每步直接读取消费者游标、整块寄存器历史回写，使用相同的 CLI、用户态样本和校验器。为控制重载导致的 ring 布局差异，两个包均在页边界分配 40 字节步长的 ring 元数据，并在模块启动时按 MPIDR 对已发现的 CPU 编号排序。校验器额外输出实际写入的 ring 编号及会话内切换次数，要求每轮切换 0 次，主要比较的两轮使用同一 ring。这两项用于跨安装对照；若观察到收益，仍需用发布配置复验。
+
+按 A → B → A 的安装顺序完成四组，最后一次重新加载同一份 A 文件。每组先做 4 次短样本验收及 4 次长样本预热，再按 `sum, ldp, ldp, sum` 的顺序重复 5 轮，得到 20 次正式计时。B1 和 B2 连续使用同一次 B 安装，B2 保留独立预热，会话编号延续。
+
+| 组别 | 安装 | 该安装内的会话 | 配对 |
+| --- | --- | --- | --- |
+| A1 | 第一次 A | 1–28 | 与 B1 的同序号正式轮比较 |
+| B1 | B | 1–28 | A 在前，B 在后 |
+| B2 | 同一次 B | 29–56 | B 在前，A 在后 |
+| A2 | 第二次 A | 1–28 | 与 B2 的同序号正式轮比较 |
+
+共 80 次正式计时，两个样本各 20 对，每种安装先后顺序各 10 对。保持目标 CPU 2、排空和写盘 CPU 5、3 秒间隔及原有调频策略。主结果按样本报告同 ring 且温度与两簇频率分布匹配的每指令耗时配对变化，另列全部配对、1.0752 GHz 子组及两个先后顺序。各组共享同一次安装环境，以两种顺序的效果和有效对数检查时段漂移；配对重采样区间只描述本次采样，不能估计独立安装间的波动。
+
+```sh
+# 每条命令对应表中一组，按表中顺序加载模块。
+python3 bench/run_regs_ab.py --experiment codegen --block A1 --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --experiment codegen --block B1 --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --experiment codegen --block B2 --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --experiment codegen --block A2 --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_codegen.py "$results_dir/codegen-A1.jsonl" "$results_dir/codegen-B1.jsonl" "$results_dir/codegen-B2.jsonl" "$results_dir/codegen-A2.jsonl"
+```
