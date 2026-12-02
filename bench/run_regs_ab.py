@@ -119,7 +119,12 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
         misses = int(mode == "B")
         fields(rf"slotcache-check session={kernel_session} pid={pid} slot={slot} misses={misses}")
         row.update(thread_slot=slot, slot_cache_misses=misses)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache"):
+    if experiment == "slotmeta":
+        slot = 31 if late_slot else 0
+        stride = 320 if mode == "A" else 8
+        fields(rf"slotmeta-check session={kernel_session} pid={pid} slot={slot} stride={stride} fallbacks=0")
+        row.update(thread_slot=slot, metadata_stride=stride, metadata_fallbacks=0)
+    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -143,8 +148,8 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache"), default="regs")
-    parser.add_argument("--late-slot", action="store_true", help="run slotcache sessions 89–128 after the first 88 sessions")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta"), default="regs")
+    parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
@@ -152,8 +157,8 @@ def main():
     args = parser.parse_args()
     if (args.experiment == "codegen") != bool(args.block):
         parser.error("--block is required for codegen only")
-    if args.late_slot and args.experiment != "slotcache":
-        parser.error("--late-slot requires slotcache")
+    if args.late_slot and args.experiment not in ("slotcache", "slotmeta"):
+        parser.error("--late-slot requires slotcache or slotmeta")
     end = 28 if args.block else 88
     if args.late_slot:
         end = 40
@@ -164,7 +169,7 @@ def main():
         parser.error("codegen uses paired start conditions")
     prefix = f"codegen-{args.block}" if args.block else args.experiment
     if args.late_slot:
-        prefix = "slotcache-late"
+        prefix = f"{args.experiment}-late"
     args.results.mkdir(parents=True, exist_ok=True)
     adb = ["adb", "-s", args.serial, "shell", "su -c sh"]
 

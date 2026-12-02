@@ -78,6 +78,8 @@ KPM_VERSION("0.1.0-stepcount-ab");
 KPM_VERSION("0.1.0-hookcount-ab");
 #elif defined(KTRACE_BENCH_SLOTCACHE_AB)
 KPM_VERSION("0.1.0-slotcache-ab");
+#elif defined(KTRACE_BENCH_SLOTMETA_AB)
+KPM_VERSION("0.1.0-slotmeta-ab");
 #elif defined(KTRACE_BENCH_LAYOUT_AB)
 KPM_VERSION("0.1.0-layout-ab");
 #elif defined(KTRACE_BENCH_READCACHE_AB)

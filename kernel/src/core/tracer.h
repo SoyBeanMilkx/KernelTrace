@@ -19,9 +19,13 @@ enum kt_thread_state {
 	KT_THR_SKIP_SVC = 5,
 };
 
-struct kt_thread_slot {
+struct kt_thread_key {
 	int32_t tid;
 	uint32_t state;
+};
+
+struct kt_thread_slot {
+	struct kt_thread_key key;
 	uint64_t return_va;
 	uint64_t atomic_exit_a;
 	uint64_t atomic_exit_b;
