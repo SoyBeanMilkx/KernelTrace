@@ -115,8 +115,9 @@ def parse(log, session, workload, n, experiment="regs", *, block=None, late_slot
     row = dict(experiment=experiment, session=kernel_session, workload=workload, iterations=n, target_pid=int(pid),
                mode=mode, dropped=dropped, elapsed_ns=int(elapsed), payload_bytes=size, peak_queue_mb=peak)
     if invalid_trace:
-        if experiment != "sched" or session <= 8 or not 0 < dropped < records or "verified_records=" in main:
-            raise ValueError("expected an incomplete formal scheduler trace with a recorded drop")
+        eligible = (experiment == "sched" and session > 8) or (experiment == "release" and session > 4)
+        if not eligible or not 0 < dropped < records or "verified_records=" in main:
+            raise ValueError("expected a measured trace gap with a recorded drop")
         failed, = fields(r"Invalid record (\d+) \(expected PC \+0x[0-9a-f]+\)")
         if int(failed) >= records:
             raise ValueError("invalid replay failure position")
@@ -229,7 +230,7 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount", "slotcache", "slotmeta", "insncache", "outerirq", "sched", "release"), default="regs")
-    parser.add_argument("--record-drops", action="store_true", help="retain independently detected formal scheduler trace gaps and continue in order")
+    parser.add_argument("--record-drops", action="store_true", help="retain confirmed trace gaps and continue in order (formal scheduler trials or long release trials)")
     parser.add_argument("--sched-peer", action="store_true", help="run scheduler sessions 89–128 with a periodic peer on CPU 2")
     parser.add_argument("--late-slot", action="store_true", help="run the second slot-position block (sessions 89–128)")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
@@ -241,8 +242,8 @@ def main():
         parser.error("--block is required for standalone codegen or release builds only")
     if args.late_slot and args.experiment not in ("slotcache", "slotmeta"):
         parser.error("--late-slot requires slotcache or slotmeta")
-    if args.record_drops and args.experiment != "sched":
-        parser.error("--record-drops requires sched")
+    if args.record_drops and args.experiment not in ("sched", "release"):
+        parser.error("--record-drops requires sched or release")
     if args.sched_peer and args.experiment != "sched":
         parser.error("--sched-peer requires sched")
     end = 28 if args.block else 88

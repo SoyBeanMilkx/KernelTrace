@@ -833,6 +833,14 @@ B 组合四个在两个样本上均有单项收益的改动。内核用 `-O2` �
 主指标为样本从进入到返回的耗时除以逐条校验的指令数。每种样本先报告同一物理绑核、同温度和频率分布条件下的配对，再报告全部配对、同一数字 ring 的配对及 1.0752 GHz 子组。每轮要求 ring 迁移数为零。重新加载模块会重新分配逻辑 ring 编号，所以不同安装块间另外记录该编号是否相同。温度、频率及热状态的界限沿用第 19 节。丢记录时保留原试次与配对身份，单列完整性结果。两个工作负载和两个安装顺序都支持改善、记录完整后，再决定是否把组合带入 main。
 
 ```sh
-python3 bench/run_regs_ab.py --experiment release --block "$block" --serial "$serial" "$device_dir" "$results_dir"
-python3 bench/compare_codegen.py --experiment release "$results_dir"/release-{A1,B1,B2,A2}.jsonl
+python3 bench/run_regs_ab.py --experiment release --record-drops --block "$block" --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_codegen.py --experiment release --report-failures "$results_dir"/release-{A1,B1,B2,A2}.jsonl
 ```
+
+### 发布基线 A1 实测（2026-12-02）
+
+28 场均核对了目标 PID、入口、A 组内核标记及实际运行的 main CLI 摘要。4 个短样本通过手机解码和主机重放，同一样本的两次记录在相对 PC、指令、寄存器掩码及标志上逐条一致。
+
+第 7 场为第一次 ldp 长样本预热。样本执行了预期的 6,000,005 步，内核和 CLI 同时报告丢失 15,604 条。主机回读的文件与手机 SHA-256 一致，实际包含 5,984,401 条记录。两端重放从索引 1,269,642 开始失败。该场使用 main 基线，说明原配置也可能发生 ring 满丢记录。此次排空落后的具体原因尚未确定。保留失败现场，采集恢复后按原顺序执行第 8 场预热和全部正式轮次。预热中的这一次失败单独计数。[原日志、文件摘要及主机核验](bench/results/2026-12-02-4b75797-release-A1-07-failure.txt)
+
+20 场正式计时全部零丢包，共逐条校验 120,000,080 条记录。sum、ldp 各 10 场，每指令耗时中位数分别为 346.01 和 348.77 ns。全部写入 ring 1，每场 ring 迁移数为 0。所有正式轮次的首尾热状态均为 0，起始 SoC 温度为 40.4 至 45.5°C，外壳温度为 39.006 至 40.317°C。每一轮 CPU 2、CPU 5 两簇驻留最久的频点均为 2.5152 GHz。保留这 20 场与 B1 同序号试次配对。[A1 正式轮原始数据](bench/results/2026-12-02-4b75797-release-A1.jsonl)
