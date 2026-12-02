@@ -116,3 +116,30 @@
   1. **统一测试基准条件**：后续跑耗时对照前先冷却机身或固定大核频率/亲和性，避免 ~96s 的温控噪声掩盖代码级差异。
   2. **保留已被验证为正向收益的改动**：RPC 栈化（#1）、轮转排空（#3）、用户态攒批 + 小包 `usleep(500)` 节流（#4 + v3）、16 核与全核 HWBP 清理（#5）、`kt_cpu_ring` 64B 缓存行隔离 + `cached_read_pos`（v3）、`-O2` 编译（v2）、`emit_record` 去双拷贝（#7）、`attached` 及时打印（v2）。
   3. **攻克最后 ~26s（`msr DAIF`）**：评估在 `emit_record` 中用无 `msr DAIF` 的轻量防抢占机制替代关中断（或对比单线程/多线程场景下的开关开销），以在保持 **0 丢包** 的前提下让速度追平并超越最初版。
+
+## 5. 单线程 ARM64 基准样本
+
+`bench/loop.S` 中的 `ktrace_bench_sum` 位于独立的 `.so`。函数有两条初始化指令，循环每轮三条指令，最后执行一条 `ret`。正整数输入 `N` 的动态指令数为 `3N + 3`，返回值为 `N(N + 1)/2`。驱动默认运行 2,000,000 轮，期望采集 6,000,003 条指令。这个样本用于测量范围内连续单步、每步只改变少量寄存器的开销。
+
+从仓库根目录用 Android NDK 构建。`ANDROID_NDK_HOME` 指向本机 NDK 目录。
+
+```sh
+cmake -S bench -B bench/build -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
+cmake --build bench/build
+```
+
+将 `ktrace_bench` 和 `libktrace_bench_loop.so` 放在设备同一目录。在该目录运行 `LD_LIBRARY_PATH=. ./ktrace_bench --wait 1000` 可做首次小样本检查。程序先预热，再打印 `ready` 行，其中包含 PID、入口虚拟地址和期望指令数。
+
+在有 ktrace 控制权限的设备终端，用 `ready` 行的值替换下列占位符。等 CLI 打印 `tracing pid=...`，再在另一设备终端向样本发信号。
+
+```sh
+ktrace trace <PID> libktrace_bench_loop.so --entry-va <ENTRY_VA> --once --loop-limit 0 --out sample.ktr
+```
+
+```sh
+kill -USR1 <PID>
+```
+
+对 `N=1000`，样本应输出 `sum=500500`。用 `ktrace decode sample.ktr sample.txt` 检查解码记录数是否为 3,003，同时检查采集摘要的 `dropped=0`。正式短跑使用相同的 `N` 做 A/A 或 A/B，比较驱动输出的 `elapsed_ns` 和 `ns_per_insn`。计时覆盖一次函数调用，预热、等待信号、校验和核对以及解码均在计时窗口之外。
