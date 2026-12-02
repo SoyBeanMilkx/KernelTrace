@@ -9,6 +9,14 @@ import time
 from pathlib import Path
 
 
+# Offsets for kernel session numbers and comparison pair numbers, respectively.
+CODEGEN_OFFSETS = {
+    "A1": (0, 0), "B1": (0, 0),
+    "B2": (28, 20), "A2": (0, 20),
+    "A3": (28, 40), "B3": (0, 40),
+}
+
+
 def schedule(session):
     if session <= 8:
         workload = "sum" if (session - 1) % 4 < 2 else "ldp"
@@ -50,7 +58,7 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
     pid, = fields(rf"ready pid=(\d+) entry_va=0x[0-9a-f]+ iterations={n} expected_insns={records}")
     fields(rf"tracing pid={pid} module=libktrace_bench_loop.so .* once=1 .*")
     mode = block[0] if block else "ABBABAAB"[(session - 1) % 8]
-    kernel_session = session + (28 if block == "B2" else 0)
+    kernel_session = session + (CODEGEN_OFFSETS[block][0] if block else 0)
     fields(rf"{experiment}-ab session={kernel_session} pid={pid} mode={mode}")
     elapsed, = fields(rf"result sum={checksum} elapsed_ns=([1-9]\d*) ns_per_insn=[\d.]+")
     size, peak = fields(rf"stopped: bytes=(\d+) steps={records} dropped=0 atomic_skips=0 ext_skips=0 peak_buf=(\d+)MB")
@@ -80,7 +88,7 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
             raise ValueError("unexpected trace ring index")
         row.update(block=block, ring_id=int(ring_id))
         if session > 8:
-            row["pair"] = row["run"] + (20 if block in ("B2", "A2") else 0)
+            row["pair"] = row["run"] + CODEGEN_OFFSETS[block][1]
     for k in (2, 5):
         # The short smoke runs can complete within one frequency-accounting tick.
         if session > 4:
@@ -97,7 +105,7 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--experiment", choices=("regs", "layout", "readcache", "codegen"), default="regs")
-    parser.add_argument("--block", choices=("A1", "B1", "B2", "A2"), help="standalone compiler build block")
+    parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
                         default=0, metavar="EVEN", help="apply the original 40 C gate through this session")
