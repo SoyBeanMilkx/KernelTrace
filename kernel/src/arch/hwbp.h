@@ -1,5 +1,5 @@
-#ifndef KTRACE_CORE_HWBP_H
-#define KTRACE_CORE_HWBP_H
+#ifndef KTRACE_HWBP_H
+#define KTRACE_HWBP_H
 
 #include <ktypes.h>
 

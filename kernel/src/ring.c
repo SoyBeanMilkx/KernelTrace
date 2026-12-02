@@ -5,7 +5,6 @@
 
 #include "kapi/kapi.h"
 
-/* vmalloc provides the base alignment required by the per-CPU cursor layout. */
 static struct kt_cpu_ring *g_rings;
 _Static_assert(__builtin_offsetof(struct kt_cpu_ring, write_pos) == 8 &&
 	__builtin_offsetof(struct kt_cpu_ring, read_pos) == 64 &&
@@ -62,14 +61,14 @@ static int ring_copy_chunk_to_user(const struct kt_cpu_ring *r, uint64_t pos,
 int ring_init(void) {
 	uint32_t i;
 
-	g_rings = kapi_vzalloc(KTRACE_MAX_CPUS * sizeof(*g_rings));
+	g_rings = kapi_vzalloc(KT_MAX_CPU_MAP * sizeof(*g_rings));
 	if (!g_rings)
 		return -ENOMEM;
 	g_drain_busy = 0;
 	g_ring_ready = 0;
 	g_drain_cursor = 0;
 
-	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
+	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
 		g_rings[i].data = kapi_vzalloc(KTRACE_RING_CPU_BYTES);
 		if (!g_rings[i].data) {
 			ring_exit();
@@ -89,7 +88,7 @@ void ring_exit(void) {
 
 	if (!g_rings)
 		return;
-	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
+	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
 		if (g_rings[i].data) {
 			kapi_vfree(g_rings[i].data);
 			g_rings[i].data = 0;
@@ -103,16 +102,21 @@ void ring_exit(void) {
 	g_rings = 0;
 }
 
-void ring_reset(void) {
+int ring_reset(void) {
 	uint32_t i;
 
+	if (__atomic_exchange_n(&g_drain_busy, 1u, __ATOMIC_ACQ_REL))
+		return -EBUSY;
+
 	g_drain_cursor = 0;
-	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
+	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
 		__atomic_store_n(&g_rings[i].read_pos, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].write_pos, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].dropped, 0, __ATOMIC_RELEASE);
 		g_rings[i].drained_dropped = 0;
 	}
+	__atomic_store_n(&g_drain_busy, 0u, __ATOMIC_RELEASE);
+	return 0;
 }
 
 int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
@@ -126,7 +130,7 @@ int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 
 	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE))
 		return -ENODEV;
-	if (!hdr || cpu >= KTRACE_MAX_CPUS || reg_count > KTRACE_REG_COUNT)
+	if (!hdr || cpu >= KT_MAX_CPU_MAP || reg_count > KTRACE_REG_COUNT)
 		return -EINVAL;
 
 	r = &g_rings[cpu];
@@ -175,8 +179,8 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 		return -EBUSY;
 
 	start_cpu = g_drain_cursor;
-	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
-		uint32_t cpu = (start_cpu + i) & (KTRACE_MAX_CPUS - 1u);
+	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
+		uint32_t cpu = (start_cpu + i) & (KT_MAX_CPU_MAP - 1u);
 		struct kt_cpu_ring *r = &g_rings[cpu];
 		uint64_t d;
 		uint64_t rd;
@@ -237,7 +241,7 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 			__atomic_store_n(&r->read_pos, w, __ATOMIC_RELEASE);
 
 		if (user_buf_size - written < KT_MAX_REC_BYTES) {
-			g_drain_cursor = (cpu + 1u) & (KTRACE_MAX_CPUS - 1u);
+			g_drain_cursor = (cpu + 1u) & (KT_MAX_CPU_MAP - 1u);
 			break;
 		}
 	}
@@ -255,7 +259,7 @@ uint64_t ring_dropped_total(void) {
 	uint64_t total = 0;
 	uint32_t i;
 
-	for (i = 0; i < KTRACE_MAX_CPUS; i++)
+	for (i = 0; i < KT_MAX_CPU_MAP; i++)
 		total += __atomic_load_n(&g_rings[i].dropped, __ATOMIC_RELAXED);
 	return total;
 }

@@ -5,12 +5,11 @@
 #include <log.h>
 
 #include "kapi/kapi.h"
-#include "ring.h"
 
 static uint32_t g_brp_total;
 static uint32_t g_usable_slots;
 static uint32_t g_slot_reg[KT_HWBP_SLOT_MAX];
-static uint32_t g_cpu_armed_mask[KTRACE_MAX_CPUS];
+static uint32_t g_cpu_armed_mask[KT_MAX_CPU_MAP];
 
 static void write_dbgbvr(uint32_t idx, uint64_t val) {
 	switch (idx) {
@@ -118,7 +117,7 @@ int hwbp_set_current(enum kt_hwbp_slot slot, uint64_t va) {
 	ensure_mdscr_mde();
 	asm volatile("isb" ::: "memory");
 
-	if (cpu < KTRACE_MAX_CPUS)
+	if (cpu < KT_MAX_CPU_MAP)
 		g_cpu_armed_mask[cpu] |= (1u << (uint32_t)slot);
 	kapi_irq_restore(flags);
 	return 0;
@@ -140,7 +139,7 @@ void hwbp_clear_current(enum kt_hwbp_slot slot) {
 	write_dbgbvr(reg_idx, 0ULL);
 	asm volatile("isb" ::: "memory");
 
-	if (cpu < KTRACE_MAX_CPUS)
+	if (cpu < KT_MAX_CPU_MAP)
 		g_cpu_armed_mask[cpu] &= ~(1u << (uint32_t)slot);
 	kapi_irq_restore(flags);
 }
@@ -155,7 +154,7 @@ void hwbp_clear_all_current(void) {
 		write_dbgbvr(g_slot_reg[i], 0ULL);
 	}
 	asm volatile("isb" ::: "memory");
-	if (cpu < KTRACE_MAX_CPUS)
+	if (cpu < KT_MAX_CPU_MAP)
 		g_cpu_armed_mask[cpu] = 0u;
 	kapi_irq_restore(flags);
 }
@@ -170,7 +169,7 @@ void hwbp_clear_if_armed_current(void) {
 	uint32_t mask;
 	uint32_t i;
 
-	if (cpu >= KTRACE_MAX_CPUS)
+	if (cpu >= KT_MAX_CPU_MAP)
 		goto out;
 	mask = g_cpu_armed_mask[cpu];
 	if (!mask)

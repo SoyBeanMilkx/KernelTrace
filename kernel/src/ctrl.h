@@ -1,5 +1,5 @@
-#ifndef KTRACE_CORE_CONTROL_H
-#define KTRACE_CORE_CONTROL_H
+#ifndef KTRACE_CTRL_H
+#define KTRACE_CTRL_H
 
 #include <abi.h>
 #include <ktypes.h>

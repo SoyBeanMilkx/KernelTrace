@@ -1,0 +1,42 @@
+#ifndef KTRACE_ENGINE_H
+#define KTRACE_ENGINE_H
+
+#include <ktypes.h>
+
+#include "record.h"
+
+#define DBG_SPSR_SS (1ULL << 21)
+
+enum kt_thread_state {
+	KT_THR_FREE = 0,
+	KT_THR_INITING = 1,
+	KT_THR_STEPPING = 2,
+	KT_THR_SKIP_EXT = 3,
+	KT_THR_SKIP_ATOMIC = 4,
+	KT_THR_SKIP_SVC = 5,
+};
+
+struct kt_thread_slot {
+	int32_t tid;
+	uint32_t state;
+	uint64_t return_va;
+	uint64_t atomic_exit_a;
+	uint64_t atomic_exit_b;
+	uint64_t step_count;
+	uint64_t last_pc;
+	uint32_t same_window_steps;
+	struct kt_reg_history history;
+};
+
+struct pt_regs;
+struct ktrace_status_rsp;
+
+void engine_reset(void);
+int engine_single_step(struct pt_regs *regs);
+int engine_breakpoint(struct pt_regs *regs);
+void engine_on_schedule(void);
+void engine_arm_current(uint64_t entry_pc, int32_t tid);
+void engine_get_status(struct ktrace_status_rsp *out);
+uint64_t engine_total_steps(void);
+
+#endif

@@ -1,4 +1,4 @@
-#include "control.h"
+#include "ctrl.h"
 
 #include <abi.h>
 #include <kputils.h>
@@ -9,7 +9,7 @@
 
 #include "kapi/kapi.h"
 #include "ring.h"
-#include "tracer.h"
+#include "trace/tracer.h"
 
 static uint64_t g_rpc_active;
 static uint32_t g_rpc_accepting;

@@ -23,8 +23,6 @@ typedef void *(*kt_vzalloc_fn_t)(unsigned long size);
 typedef void (*kt_vfree_fn_t)(const void *addr);
 typedef void *(*kt_memdup_user_fn_t)(const void *src, size_t len);
 typedef void (*kt_kvfree_fn_t)(const void *addr);
-typedef unsigned long (*kt_spin_lock_irqsave_fn_t)(void *lock);
-typedef void (*kt_spin_unlock_irqrestore_fn_t)(void *lock, unsigned long flags);
 typedef void (*kt_synchronize_rcu_fn_t)(void);
 typedef struct file *(*kt_fget_fn_t)(unsigned int fd);
 typedef void (*kt_fput_fn_t)(struct file *file);
@@ -34,7 +32,7 @@ typedef void (*kt_smp_call_fn_t)(void *info);
 typedef void (*kt_on_each_cpu_fn_t)(kt_smp_call_fn_t func, void *info, int wait);
 
 struct kt_spinlock {
-	uint8_t storage[64];
+	uint32_t held;
 };
 
 struct kt_kapi_syms {
@@ -50,8 +48,6 @@ struct kt_kapi_syms {
 	kt_vfree_fn_t vfree;
 	kt_memdup_user_fn_t memdup_user;
 	kt_kvfree_fn_t kvfree;
-	kt_spin_lock_irqsave_fn_t raw_spin_lock_irqsave;
-	kt_spin_unlock_irqrestore_fn_t raw_spin_unlock_irqrestore;
 	kt_synchronize_rcu_fn_t synchronize_rcu;
 	kt_fget_fn_t fget;
 	kt_fput_fn_t fput;
@@ -97,6 +93,10 @@ static inline uint64_t kapi_irq_save(void) {
 
 static inline void kapi_irq_restore(uint64_t flags) {
 	asm volatile("msr daif, %0" :: "r"(flags) : "memory");
+}
+
+static inline void kapi_cpu_relax(void) {
+	asm volatile("yield" ::: "memory");
 }
 
 void kapi_spin_init(struct kt_spinlock *lock);

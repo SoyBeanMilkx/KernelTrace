@@ -13,10 +13,15 @@ endif()
 
 set(KPM_SOURCES
 	src/main.c
-	src/core/control.c
-	src/core/ring.c
-	src/core/tracer.c
-	src/core/hwbp.c
+	src/ctrl.c
+	src/ring.c
+	src/trace/session.c
+	src/trace/hooks.c
+	src/trace/attach.c
+	src/trace/engine.c
+	src/trace/record.c
+	src/arch/hwbp.c
+	src/arch/insn.c
 	src/kapi/kapi.c
 	src/kapi/btf.c
 )

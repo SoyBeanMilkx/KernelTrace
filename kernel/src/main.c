@@ -2,10 +2,10 @@
 #include <log.h>
 
 #include "kapi/kapi.h"
-#include "core/control.h"
-#include "core/hwbp.h"
-#include "core/ring.h"
-#include "core/tracer.h"
+#include "ctrl.h"
+#include "arch/hwbp.h"
+#include "ring.h"
+#include "trace/tracer.h"
 
 static long ktrace_init(const char *args, const char *event, void *__user reserved) {
 	int rc;

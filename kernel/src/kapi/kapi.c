@@ -46,10 +46,6 @@ static int resolve_symbols(void) {
 		(kt_memdup_user_fn_t)kallsyms_lookup_name("memdup_user");
 	g_kapi.syms.kvfree =
 		(kt_kvfree_fn_t)kallsyms_lookup_name("kvfree");
-	g_kapi.syms.raw_spin_lock_irqsave =
-		(kt_spin_lock_irqsave_fn_t)kallsyms_lookup_name("_raw_spin_lock_irqsave");
-	g_kapi.syms.raw_spin_unlock_irqrestore =
-		(kt_spin_unlock_irqrestore_fn_t)kallsyms_lookup_name("_raw_spin_unlock_irqrestore");
 	g_kapi.syms.synchronize_rcu =
 		(kt_synchronize_rcu_fn_t)kallsyms_lookup_name("synchronize_rcu");
 	g_kapi.syms.fget =
@@ -73,9 +69,7 @@ static int resolve_symbols(void) {
 	    !g_kapi.syms.vzalloc ||
 	    !g_kapi.syms.vfree ||
 	    !g_kapi.syms.memdup_user ||
-	    !g_kapi.syms.kvfree ||
-	    !g_kapi.syms.raw_spin_lock_irqsave ||
-	    !g_kapi.syms.raw_spin_unlock_irqrestore) {
+	    !g_kapi.syms.kvfree) {
 		loge("missing required kernel symbols\n");
 		return -ENOENT;
 	}
@@ -211,16 +205,22 @@ int kapi_copy_to_user_bytes(void *dst, const void *src, int len) {
 }
 
 void kapi_spin_init(struct kt_spinlock *lock) {
-	if (lock)
-		memset(lock, 0, sizeof(*lock));
+	__atomic_store_n(&lock->held, 0u, __ATOMIC_RELAXED);
 }
 
 unsigned long kapi_spin_lock_irqsave(struct kt_spinlock *lock) {
-	return g_kapi.syms.raw_spin_lock_irqsave(lock->storage);
+	unsigned long flags = kapi_irq_save();
+
+	while (__atomic_exchange_n(&lock->held, 1u, __ATOMIC_ACQUIRE)) {
+		while (__atomic_load_n(&lock->held, __ATOMIC_RELAXED))
+			kapi_cpu_relax();
+	}
+	return flags;
 }
 
 void kapi_spin_unlock_irqrestore(struct kt_spinlock *lock, unsigned long flags) {
-	g_kapi.syms.raw_spin_unlock_irqrestore(lock->storage, flags);
+	__atomic_store_n(&lock->held, 0u, __ATOMIC_RELEASE);
+	kapi_irq_restore(flags);
 }
 
 uint16_t kapi_cpu_id(void) {
