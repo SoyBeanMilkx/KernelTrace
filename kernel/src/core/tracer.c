@@ -31,6 +31,59 @@ static uint32_t g_hooks_installed;
 static int g_mmap_hooked;
 static int g_mmap_is_fp;
 
+#ifdef KTRACE_BENCH_STEPCOUNT_AB
+struct kt_step_shard {
+	uint64_t steps;
+	uint8_t padding[56];
+};
+_Static_assert(sizeof(struct kt_step_shard) == 64, "step counter spacing");
+/* Keep adjacent globals outside the cache lines containing live counters. */
+static struct kt_step_shard g_step_shards[KT_MAX_CPU_MAP + 2u];
+static uint64_t g_shard_baseline;
+static uint32_t g_step_session;
+
+static uint64_t *global_step_counter(void) {
+	return &g_total_steps;
+}
+
+static uint64_t *cpu_step_counter(void) {
+	return &g_step_shards[1u + kapi_cpu_id()].steps;
+}
+
+static __typeof__(&global_step_counter) g_step_counter = global_step_counter;
+
+static uint64_t sum_step_shards(void) {
+	uint64_t sum = 0;
+	for (unsigned int cpu = 0; cpu < KT_MAX_CPU_MAP; cpu++)
+		sum += __atomic_load_n(&g_step_shards[1u + cpu].steps, __ATOMIC_RELAXED);
+	return sum;
+}
+
+static uint64_t session_shard_steps(void) {
+	uint64_t baseline = __atomic_load_n(&g_shard_baseline, __ATOMIC_ACQUIRE);
+	return sum_step_shards() - baseline;
+}
+
+static void select_step_counter(int32_t pid, uint64_t max_steps) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_step_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	/* A capped session needs the global increment result for every decision. */
+	__atomic_store_n(&g_shard_baseline, sum_step_shards(), __ATOMIC_RELEASE);
+	__atomic_store_n(&g_step_counter, mode == 'B' && !max_steps ? cpu_step_counter : global_step_counter,
+		__ATOMIC_RELEASE);
+	logi("stepcount-ab session=%u pid=%d mode=%c\n", index + 1u, pid, mode);
+}
+#endif
+
+static inline uint64_t current_step_total(void) {
+#ifdef KTRACE_BENCH_STEPCOUNT_AB
+	if (__atomic_load_n(&g_step_counter, __ATOMIC_ACQUIRE) == cpu_step_counter)
+		return session_shard_steps();
+#endif
+	return __atomic_load_n(&g_total_steps, __ATOMIC_RELAXED);
+}
+
 static int hook_gate_enter(void) {
 	__atomic_add_fetch(&g_hook_active, 1, __ATOMIC_ACQ_REL);
 	return __atomic_load_n(&g_hook_accepting, __ATOMIC_ACQUIRE) != 0;
@@ -402,7 +455,12 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 		}
 	}
 
-	steps = __atomic_add_fetch(&g_total_steps, 1, __ATOMIC_RELAXED);
+#ifdef KTRACE_BENCH_STEPCOUNT_AB
+	uint64_t *counter = __atomic_load_n(&g_step_counter, __ATOMIC_ACQUIRE)();
+#else
+	uint64_t *counter = &g_total_steps;
+#endif
+	steps = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
 	if (g_cfg.max_steps && steps > g_cfg.max_steps) {
 		__atomic_store_n(&g_running, 0u, __ATOMIC_RELEASE);
 		disarm_current_thread(task, regs, slot);
@@ -942,6 +1000,9 @@ int tracer_start(void) {
 #endif
 	memset(g_threads, 0, sizeof(g_threads));
 	__atomic_store_n(&g_total_steps, 0, __ATOMIC_RELEASE);
+#ifdef KTRACE_BENCH_STEPCOUNT_AB
+	select_step_counter(g_cfg.target_pid, g_cfg.max_steps);
+#endif
 	__atomic_store_n(&g_atomic_skips, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_ext_skips, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_resolved_base, 0, __ATOMIC_RELEASE);
@@ -972,11 +1033,16 @@ int tracer_stop(void) {
 	__atomic_store_n(&g_waiting_mmap, 0u, __ATOMIC_RELEASE);
 	if (__atomic_exchange_n(&g_running, 0u, __ATOMIC_ACQ_REL))
 		logi("trace stopped total_steps=%llu dropped=%llu\n",
-			(unsigned long long)__atomic_load_n(&g_total_steps, __ATOMIC_RELAXED),
+			(unsigned long long)current_step_total(),
 			(unsigned long long)ring_dropped_total());
 	hwbp_clear_all_cpus();
 #ifdef KTRACE_BENCH_CPUID_AB
 	kapi_bench_report_cpu(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_STEPCOUNT_AB)
+	logi("stepcount-check session=%u pid=%d global=%llu sharded=%llu\n",
+		__atomic_load_n(&g_step_session, __ATOMIC_RELAXED), g_cfg.target_pid,
+		(unsigned long long)__atomic_load_n(&g_total_steps, __ATOMIC_RELAXED),
+		(unsigned long long)session_shard_steps());
 #endif
 	return 0;
 }
@@ -993,7 +1059,7 @@ void tracer_get_status(struct ktrace_status_rsp *out) {
 
 	out->running = __atomic_load_n(&g_running, __ATOMIC_ACQUIRE);
 	out->active_threads = count_active_threads();
-	out->total_steps = __atomic_load_n(&g_total_steps, __ATOMIC_RELAXED);
+	out->total_steps = current_step_total();
 	out->dropped_records = ring_dropped_total();
 	out->atomic_skips = __atomic_load_n(&g_atomic_skips, __ATOMIC_RELAXED);
 	out->ext_skips = __atomic_load_n(&g_ext_skips, __ATOMIC_RELAXED);

@@ -275,7 +275,7 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *vals, uint32_t count) {
 #ifdef KTRACE_BENCH_IRQ_AB
 	return __atomic_load_n(&g_bench_writer, __ATOMIC_RELAXED)(cpu, hdr, vals, count);
-#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_BENCH_CPUID_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
+#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_REGINPUT_AB) || defined(KTRACE_BENCH_CPUID_AB) || defined(KTRACE_BENCH_STEPCOUNT_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
 	/* Keep the main-branch IRQ policy when testing a different variable. */
 	return publish_record(cpu, hdr, vals, count, 1);
 #else

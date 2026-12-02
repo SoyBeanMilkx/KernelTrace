@@ -79,6 +79,7 @@ if [ "${KTRACE_BENCH_IRQ_AB:-0}" = 1 ]; then label=irq-ab; fi
 if [ "${KTRACE_BENCH_REGS_AB:-0}" = 1 ]; then label=regs-ab; fi
 if [ "${KTRACE_BENCH_REGINPUT_AB:-0}" = 1 ]; then label=reginput-ab; fi
 if [ "${KTRACE_BENCH_CPUID_AB:-0}" = 1 ]; then label=cpuid-ab; fi
+if [ "${KTRACE_BENCH_STEPCOUNT_AB:-0}" = 1 ]; then label=stepcount-ab; fi
 if [ "${KTRACE_BENCH_LAYOUT_AB:-0}" = 1 ]; then label=layout-ab; fi
 if [ "${KTRACE_BENCH_READCACHE_AB:-0}" = 1 ]; then label=readcache-ab; fi
 if [ "${KTRACE_BENCH_CODEGEN_AB:-0}" = 1 ]; then label=codegen-ab; fi
@@ -92,6 +93,8 @@ if [ -n "$label" ]; then
 fi
 if [ "$label" = cpuid-ab ]; then
     dmesg | sed -n 's/.*ktrace: \(cpuid-check session=[0-9][0-9]* pid=[0-9][0-9]* fallbacks=[0-9][0-9]*\)$/\1/p' | tail -1
+elif [ "$label" = stepcount-ab ]; then
+    dmesg | sed -n 's/.*ktrace: \(stepcount-check session=[0-9][0-9]* pid=[0-9][0-9]* global=[0-9][0-9]* sharded=[0-9][0-9]*\)$/\1/p' | tail -1
 fi
 "$cli" status
 wc -c trace.ktr

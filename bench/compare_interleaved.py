@@ -21,7 +21,7 @@ def session_pairs(runs):
     for index in range(1, len(runs) + 1, 2):
         first, second = runs[index], runs[index + 1]
         for row in (first, second):
-            if row.get("experiment") in ("reginput", "drain", "cpuid") and not 0 <= row.get("ring_id", -1) < 16:
+            if row.get("experiment") in ("reginput", "drain", "cpuid", "stepcount") and not 0 <= row.get("ring_id", -1) < 16:
                 raise ValueError(f"invalid trace ring for run {row['run']}")
             session = start + row["run"] - 1
             if row["session"] != session or row["mode"] != "ABBABAAB"[(session - 1) % 8]:
