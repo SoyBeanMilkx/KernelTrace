@@ -327,3 +327,17 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 匹配组按顺序拆分后，sum 的 AB（4 对）与 BA（3 对）分别为 −3.63%、−3.80%，ldp 的 AB（3 对）与 BA（6 对）分别为 −3.66%、−2.17%。要求两簇均至少 95% 驻留在 1.0752 GHz 的附加筛选得到 sum 0 对、ldp 1 对；后者耗时变化 −1.29%，仅代表该对。区间为相邻整对重采样 20,000 次得到的探索性百分位区间。
 
 **在固定 128 字节结构步长的同包对照中，两种样本都支持把读写游标放到不同缓存行。** 将该布局列入合入候选。main 使用 40 字节结构步长，在实际发布布局与 main 原始布局之间还需做耗时与完整性复验。下一项读游标缓存独立使用 main 的 40 字节结构，不叠加本轮的布局变化。
+
+## 9. 生产者缓存消费者读游标
+
+实验包 `9f11e42` 的版本为 `0.1.0-readcache-ab`，SHA-256 为 `840beb99e423212302a65903a118a604f8087eab87c47eb8bcef83623f863b45`。两个模式采用 main 的 40 字节 ring 结构、相同的双层 IRQ 保护和全量历史寄存器回写。每条 ring 的 8 MiB 数据区后额外分配一个仅供生产者访问的 64 位缓存字，两组分配大小相同。两组通过同一处间接调用判断剩余空间，A 每次都以 acquire 读取共享游标。B 先用上次确认的读游标判断；只有可用空间估计不足以容纳当前记录时，才以 acquire 重读并更新缓存，然后决定能否写入。每次开始会话同时清零读写游标和缓存。
+
+发布机器码中，A 每次空间检查均执行 `ldar`；B 的缓存命中路径跳过该指令。主机检查覆盖会话重置、缓存过期后重新获取空间、ring 填满、部分排空、数据跨缓冲区末尾、记录顺序及丢包计数。另以两个线程并行读写，A、B 各校验 700,000 条记录。这些是正确性检查，设备计时单独进行。
+
+手机仍用两个固定样本，4 次短样本、4 次预热，随后每个样本各 20 对，AB 和 BA 各 10 对。沿用上一节的温差、频率分布和完整性判据，无固定启动温度。主要指标为纳秒/指令的配对变化，并同时报告全部轮次、低频子组与顺序分组。
+
+```sh
+python3 bench/run_regs_ab.py --experiment readcache --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
