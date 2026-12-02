@@ -104,6 +104,11 @@ unsigned long kapi_spin_lock_irqsave(struct kt_spinlock *lock);
 void kapi_spin_unlock_irqrestore(struct kt_spinlock *lock, unsigned long flags);
 
 uint16_t kapi_cpu_id(void);
+#ifdef KTRACE_BENCH_CPUID_AB
+uint16_t kapi_bench_record_cpu(void);
+void kapi_bench_select_cpu(int32_t pid);
+void kapi_bench_report_cpu(int32_t pid);
+#endif
 uint64_t kapi_timestamp(void);
 void kapi_sync_rcu(void);
 void kapi_on_each_cpu(kt_smp_call_fn_t fn, void *info);

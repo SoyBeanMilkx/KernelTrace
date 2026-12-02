@@ -1,5 +1,8 @@
 #include "kapi.h"
 
+#ifdef KTRACE_BENCH_CPUID_AB
+#include <asm/current.h>
+#endif
 #include <common.h>
 #include <kallsyms.h>
 #include <kputils.h>
@@ -103,6 +106,80 @@ static void seed_bench_cpu_map(void) {
 }
 #endif
 
+#ifdef KTRACE_BENCH_CPUID_AB
+static int32_t g_task_cpu_offset;
+/* Zero denotes an unverified CPU. The other entries encode the existing ring index plus one. */
+static uint8_t g_ring_by_cpu[KT_MAX_CPU_MAP];
+static uint32_t g_cpu_fallbacks;
+static uint32_t g_cpu_session;
+
+static uint32_t task_cpu_number(void) {
+	return *(const uint32_t *)((const uint8_t *)current + g_task_cpu_offset);
+}
+
+static void verify_bench_cpu(void *info) {
+	unsigned int expected = *(const unsigned int *)info;
+	if (task_cpu_number() == expected)
+		g_ring_by_cpu[expected] = (uint8_t)(kapi_cpu_id() + 1u);
+}
+
+static int init_bench_cpu_lookup(void) {
+	typedef int (*call_single_fn)(int, kt_smp_call_fn_t, void *, int);
+	call_single_fn call_single = (call_single_fn)kallsyms_lookup_name("smp_call_function_single");
+	const unsigned int *nr_cpus = (const unsigned int *)kallsyms_lookup_name("nr_cpu_ids");
+	unsigned int verified = 0;
+
+	if (!call_single || !nr_cpus)
+		return -ENOENT;
+	if (kapi_btf_field_offset(&g_kapi.btf, "task_struct", "cpu", &g_task_cpu_offset)) {
+		int32_t ti, cpu;
+		if (kapi_btf_field_offset(&g_kapi.btf, "task_struct", "thread_info", &ti) ||
+		    kapi_btf_field_offset(&g_kapi.btf, "thread_info", "cpu", &cpu))
+			return -ENOENT;
+		g_task_cpu_offset = ti + cpu;
+	}
+	if (g_task_cpu_offset < 0 || g_task_cpu_offset % sizeof(uint32_t) != 0)
+		return -EINVAL;
+
+	memset(g_ring_by_cpu, 0, sizeof(g_ring_by_cpu));
+	for (unsigned int cpu = 0; cpu < *nr_cpus && cpu < KT_MAX_CPU_MAP; cpu++) {
+		if (call_single((int)cpu, verify_bench_cpu, &cpu, 1) == 0 && g_ring_by_cpu[cpu])
+			verified++;
+	}
+	logi("cpuid lookup offset=%d verified=%u\n", g_task_cpu_offset, verified);
+	return verified ? 0 : -ENODEV;
+}
+
+static uint16_t record_cpu_from_task(void) {
+	uint32_t cpu = task_cpu_number();
+	if (cpu < KT_MAX_CPU_MAP && g_ring_by_cpu[cpu])
+		return (uint16_t)(g_ring_by_cpu[cpu] - 1u);
+	__atomic_fetch_add(&g_cpu_fallbacks, 1u, __ATOMIC_RELAXED);
+	return kapi_cpu_id();
+}
+
+static __typeof__(&kapi_cpu_id) g_record_cpu = kapi_cpu_id;
+
+uint16_t kapi_bench_record_cpu(void) {
+	return __atomic_load_n(&g_record_cpu, __ATOMIC_RELAXED)();
+}
+
+void kapi_bench_select_cpu(int32_t pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_cpu_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	__atomic_store_n(&g_cpu_fallbacks, 0u, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_record_cpu, mode == 'A' ? kapi_cpu_id : record_cpu_from_task, __ATOMIC_RELEASE);
+	logi("cpuid-ab session=%u pid=%d mode=%c\n", index + 1u, pid, mode);
+}
+
+void kapi_bench_report_cpu(int32_t pid) {
+	logi("cpuid-check session=%u pid=%d fallbacks=%u\n",
+		__atomic_load_n(&g_cpu_session, __ATOMIC_RELAXED), pid,
+		__atomic_load_n(&g_cpu_fallbacks, __ATOMIC_RELAXED));
+}
+#endif
+
 int kapi_init(void) {
 	memset(&g_kapi, 0, sizeof(g_kapi));
 	memset(g_cpu_mpidr_map, 0, sizeof(g_cpu_mpidr_map));
@@ -133,6 +210,11 @@ int kapi_init(void) {
 		return -ENOENT;
 	}
 
+#ifdef KTRACE_BENCH_CPUID_AB
+	rc = init_bench_cpu_lookup();
+	if (rc)
+		return rc;
+#endif
 	g_kapi.ready = 1;
 #ifdef KTRACE_BENCH_CODEGEN
 	seed_bench_cpu_map();

@@ -99,7 +99,10 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
             raise ValueError("drain size histogram disagrees with transferred bytes")
         row.update(kernel_mode="codegen-Oz", drain_empty=empty, drain_small=small, drain_large=large,
                    drain_sleeps=sleeps, drain_active_bytes=active_bytes, drain_thread_cpu_ns=cpu_ns)
-    if block or experiment in ("reginput", "drain"):
+    if experiment == "cpuid":
+        fields(rf"cpuid-check session={kernel_session} pid={pid} fallbacks=0")
+        row["cpu_lookup_fallbacks"] = 0
+    if block or experiment in ("reginput", "drain", "cpuid"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -123,7 +126,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid"), default="regs")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),

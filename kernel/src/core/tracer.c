@@ -267,7 +267,11 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 #endif
 
 	irq_flags = kapi_irq_save();
+#ifdef KTRACE_BENCH_CPUID_AB
+	cpu = kapi_bench_record_cpu();
+#else
 	cpu = kapi_cpu_id();
+#endif
 
 	full = force_full || !slot->has_prev_regs ||
 		(slot->last_cpu != cpu) ||
@@ -917,6 +921,8 @@ int tracer_start(void) {
 	select_reg_writeback(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_REGINPUT_AB)
 	select_reg_input(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_CPUID_AB)
+	kapi_bench_select_cpu(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_CODEGEN)
 	static uint32_t session;
 #ifdef __OPTIMIZE_SIZE__
@@ -969,6 +975,9 @@ int tracer_stop(void) {
 			(unsigned long long)__atomic_load_n(&g_total_steps, __ATOMIC_RELAXED),
 			(unsigned long long)ring_dropped_total());
 	hwbp_clear_all_cpus();
+#ifdef KTRACE_BENCH_CPUID_AB
+	kapi_bench_report_cpu(g_cfg.target_pid);
+#endif
 	return 0;
 }
 
