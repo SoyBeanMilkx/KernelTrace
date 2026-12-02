@@ -547,3 +547,17 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 4 个短样本通过设备 CLI 解码和主机重放。A/B 的相对 PC、指令字、寄存器掩码和标志逐条一致。会话 1–88 的 ring 编号均为 2，回退次数均为 0。80 次正式计时共校验 480,000,320 条记录，零丢包。两种模式每轮的载荷相同，sum 为 278,062,792 字节，ldp 为 329,625,400 字节。[80 轮原始数据](bench/results/2026-12-02-38d0008-cpuid-ab.jsonl)
 
 保留原有 MPIDR 路径。机器码提供了一个可能的解释：在 CPU 2 上，A 的映射查找在第 3 项命中。B 需要通过 KernelPatch 的 `current` 路径取得任务地址，再按运行时偏移读 CPU 字段，随后才能索引 ring 表。本轮测得这条替换路径的净耗时，没有分别测量各次访存的延迟。
+
+## 14. 全局步数与按 CPU 计数
+
+本轮只改变每次单步异常累计总步数的位置。A 对原有全局计数器做一次宽松原子加。未设置步数上限时，B 用现有 MPIDR 路径选取该 CPU 的计数器，再做同样的原子加。16 个计数器各间隔 64 字节。读状态时，B 汇总所有分量并减去本场会话开始时的总数。A 和 B 都在检查范围与生成记录之前计数，两者通过同一调用点选择计数器。在设置了 `max_steps` 的会话中，两组都使用全局计数，确保并发线程共享同一上限。钩子活动计数 `g_hook_active` 保留原有同步方式。
+
+实验提交 `18ee958`，选项 `-DKTRACE_BENCH_STEPCOUNT_AB=ON`，版本 `0.1.0-stepcount-ab`。两次独立构建以及手机下载目录的文件均得到 SHA-256 `730f3a3f143b57c25e1030e6047d65756f480119f74c2edf044f941cc7b07a96`。反汇编确认两组使用同一处原子加指令，B 每步执行 CPU 查询。主机校验覆盖 88 次会话切换、6 个并发写线程、多个线程共用一个计数器、切换 CPU 编号、并发状态读取，以及设置上限时的全局计数。手机在未开启 trace 时运行了两个短样本，返回值分别为 500,500 和 77。
+
+采用 `-Oz`、40 字节 ring、双层 IRQ、原有寄存器读取路径和手机原有 CLI。沿用 CPU 2 上单生产者、CPU 5 上排空与写盘、4 次短样本、4 次预热、80 次正式计时，每种样本各 20 对。正式样本均不设置步数上限。每轮交叉核对内核的全局与分 CPU 计数、CLI 总步数及独立校验的记录条数，确认增量全部进入所选计数器。主指标为起始温差、两簇频率驻留和 ring 匹配后的配对每指令耗时变化，另报告全部配对、AB/BA 顺序及低频子组。设备计时回答单生产者场景的净开销，多核并发写入的吞吐量需要独立设备实验。
+
+```sh
+python3 bench/run_regs_ab.py --experiment stepcount --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
+python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
+```
