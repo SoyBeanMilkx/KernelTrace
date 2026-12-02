@@ -755,3 +755,22 @@ python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 两个样本合计，正式轮中 A 与 B 各采到 937,520 个完整帧。每个完整帧在进入公共发布保护前采到的 DAIF.I 均为 1。B 即使省掉外层保护，到了发布位置仍观察到 IRQ 已屏蔽。采样点是完整帧的发布位置，这些数据无法还原所有差量帧打包期间的中断状态，也无法单独估算单条屏蔽指令的耗时。
 
 全部 88 个会话都通过内核会话、模式及完整帧计数核对，始终写入 ring 0。4 个短样本通过设备 CLI 解码与主机重放，同一样本在 A/B 的相对 PC、指令、寄存器掩码和标志逐条相同。80 轮正式计时重放 480,000,320 条记录，零丢包。将该改动保留为 ldp 的低优先级复验候选，现阶段不合入 main。以往混合改动测得的约 10% 差距，不能用本轮测到的外层保护耗时解释。[80 轮原始数据](bench/results/2026-12-02-3b8ecbc-outerirq-ab.jsonl)
+
+## 20. 调度回调清理本 CPU 状态时的 IRQ 保护
+
+最后一项单项实验比较 `switch_to_after` 和 `schedule_tail_after` 共用的清理路径。两组都执行回调、检查当前 CPU 的断点状态，按需清理并处理目标线程。A 每次保存 DAIF、写入 IRQ 屏蔽位，随后恢复。B 也读取 DAIF，若进入时 I 位已置 1，则直接在原屏蔽状态下完成同一操作，可省一次屏蔽写入和一次恢复写入。若 I 位为 0，B 执行与 A 相同的保护。两组访问 CPU 编号和本 CPU 状态时 IRQ 都已屏蔽。本轮测量这一项改动对固定样本每条指令耗时的影响。整个调度回调的绝对耗时，以及调度频繁的其他负载，仍需独立测量。
+
+同包交错时，两组均按 CPU 对整个启用会话的回调清理次数计数，分为进入时 I 位清除或置位、本 CPU 有或没有待清理断点这四种情况。原有的回调存活计数和卸载等待机制继续生效。样本另在计时区间外紧邻起止点读取 `getrusage`，得到样本自身的主动、被动上下文切换次数。内核统计覆盖从选择模式到停止计数的全系统回调，样本统计仅覆盖目标进程的循环附近。两者用于描述调度负载，不能相除得出每次上下文切换的耗时。
+
+实验提交 `408f127`，选项 `-DKTRACE_BENCH_SCHED_AB=ON`，KPM 版本 `0.1.0-sched-ab`。两次独立构建及手机回读的 SHA-256 为 `4a8f0aa34ba1d42b6ad6a9bd08c28bf826eae7dffa1f2267abd6e874b0b6957d`。ARM64 反汇编核对了入场 DAIF 测试、两种模式的条件分支及共同清理调用。主机对原函数逐项比对了 88 次会话、全部 8 种断点组合、两种初始 I 位、CPU 索引边界、每次写入顺序与结束状态，另在 8 个模拟 CPU 上完成了 160,000 次并发回调核对。
+
+使用原 CLI、`-Oz`、双层记录发布 IRQ、直接读取指令、全局步数与存活计数。安排 4 个短样本、4 次预热和 80 次正式计时，每种样本 20 对。随后执行同 CPU 周期唤醒的补充组，会话 89 起另一个小进程绑在 CPU 2，每次休眠 1 毫秒后再次休眠。样本的汇编循环完全相同。补充组同样先做 4 个短样本和 4 次预热，再做 32 次正式计时，每种样本各 8 对。检查辅助进程亲和性及其唤醒次数，用目标实际观测的切换频率判断调度压力是否增加。每组单独配对。报告全部及起始温差、两簇频率分布和 ring 匹配的配对，按先 A 后 B 和先 B 后 A 拆分，同时报告回调数量、B 具备省略 IRQ 写入条件的比例和样本自身切换次数。匹配条件与第 19 节相同。
+
+```sh
+python3 bench/run_regs_ab.py --experiment sched --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --experiment sched --sched-peer --serial "$serial" "$device_dir" "$results_dir"
+for file in formal.jsonl formal-peer.jsonl; do
+    python3 bench/compare_interleaved.py "$results_dir/$file" --workload sum
+    python3 bench/compare_interleaved.py "$results_dir/$file" --workload ldp
+done
+```
