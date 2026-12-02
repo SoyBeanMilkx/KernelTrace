@@ -864,8 +864,8 @@ int tracer_start(void) {
 #elif defined(KTRACE_BENCH_REGS_AB)
 	select_reg_writeback(g_cfg.target_pid);
 #endif
-#ifdef KTRACE_BENCH_LAYOUT_AB
-	int rc = ring_bench_reset_layout(g_cfg.target_pid);
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB)
+	int rc = ring_bench_reset(g_cfg.target_pid);
 	if (rc)
 		return rc;
 #else

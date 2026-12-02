@@ -88,7 +88,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "layout"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "layout", "readcache"), default="regs")
     parser.add_argument("--through", type=int, default=88, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
                         default=0, metavar="EVEN", help="apply the original 40 C gate through this session")

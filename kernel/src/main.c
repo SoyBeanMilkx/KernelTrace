@@ -70,6 +70,8 @@ KPM_VERSION("0.1.0-irq-ab");
 KPM_VERSION("0.1.0-regs-ab");
 #elif defined(KTRACE_BENCH_LAYOUT_AB)
 KPM_VERSION("0.1.0-layout-ab");
+#elif defined(KTRACE_BENCH_READCACHE_AB)
+KPM_VERSION("0.1.0-readcache-ab");
 #else
 KPM_VERSION("0.1.0");
 #endif

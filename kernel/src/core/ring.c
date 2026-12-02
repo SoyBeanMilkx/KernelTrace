@@ -2,13 +2,14 @@
 
 #include <linux/errno.h>
 #include <linux/string.h>
-#if defined(KTRACE_BENCH_IRQ_AB) || defined(KTRACE_BENCH_LAYOUT_AB)
+#if defined(KTRACE_BENCH_IRQ_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB)
 #include <log.h>
 #endif
 
 #include "kapi/kapi.h"
 
 #ifdef KTRACE_BENCH_LAYOUT_AB
+#define KT_RING_BENCH_LABEL "layout-ab"
 /* vmalloc supplies a page-aligned base independently of the KPM loader. */
 static struct kt_cpu_ring *g_rings;
 #define KT_RING_OFFSET(field) __builtin_offsetof(struct kt_cpu_ring, field)
@@ -16,7 +17,6 @@ _Static_assert(KT_RING_OFFSET(write_pos) == 8 && KT_RING_OFFSET(read_pos) == 16 
 	KT_RING_OFFSET(separate_read_pos) == 64 && sizeof(struct kt_cpu_ring) == 128,
 	"Invalid layout for the 64-byte cache-line experiment");
 static uint32_t g_read_pos_offset = KT_RING_OFFSET(read_pos);
-static uint32_t g_layout_session;
 #else
 static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
 #endif
@@ -32,6 +32,32 @@ static inline uint64_t *ring_read_pos(struct kt_cpu_ring *r) {
 	return &r->read_pos;
 #endif
 }
+
+#ifdef KTRACE_BENCH_READCACHE_AB
+#define KT_RING_BENCH_LABEL "readcache-ab"
+/* Each buffer is page-aligned. Its extra word belongs only to this ring's producer. */
+static inline uint64_t *producer_read_cache(struct kt_cpu_ring *r) {
+	return (uint64_t *)(r->data + KTRACE_RING_CPU_BYTES);
+}
+
+static int has_space_eager(struct kt_cpu_ring *r, uint64_t w, uint32_t len) {
+	uint64_t rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	return w - rd <= KTRACE_RING_CPU_BYTES - len;
+}
+
+static int has_space_cached(struct kt_cpu_ring *r, uint64_t w, uint32_t len) {
+	uint64_t *cache = producer_read_cache(r);
+	uint64_t max_used = KTRACE_RING_CPU_BYTES - len;
+	if (w - *cache <= max_used)
+		return 1;
+	/* A stale cursor only underestimates free space. Refresh before reporting full. */
+	uint64_t rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	*cache = rd;
+	return w - rd <= max_used;
+}
+
+static __typeof__(&has_space_eager) g_has_space = has_space_eager;
+#endif
 
 static void ring_write_bytes(struct kt_cpu_ring *r, uint64_t pos,
 	const void *src, uint32_t len) {
@@ -80,6 +106,10 @@ static int ring_copy_chunk_to_user(const struct kt_cpu_ring *r, uint64_t pos,
 
 int ring_init(void) {
 	uint32_t i;
+	unsigned long allocation_bytes = KTRACE_RING_CPU_BYTES;
+#ifdef KTRACE_BENCH_READCACHE_AB
+	allocation_bytes += sizeof(uint64_t);
+#endif
 
 #ifdef KTRACE_BENCH_LAYOUT_AB
 	g_rings = kapi_vzalloc(KTRACE_MAX_CPUS * sizeof(*g_rings));
@@ -93,7 +123,7 @@ int ring_init(void) {
 	g_drain_cursor = 0;
 
 	for (i = 0; i < KTRACE_MAX_CPUS; i++) {
-		g_rings[i].data = kapi_vzalloc(KTRACE_RING_CPU_BYTES);
+		g_rings[i].data = kapi_vzalloc(allocation_bytes);
 		if (!g_rings[i].data) {
 			ring_exit();
 			return -ENOMEM;
@@ -139,21 +169,29 @@ void ring_reset(void) {
 		__atomic_store_n(&g_rings[i].write_pos, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].dropped, 0, __ATOMIC_RELEASE);
 		g_rings[i].drained_dropped = 0;
+#ifdef KTRACE_BENCH_READCACHE_AB
+		*producer_read_cache(&g_rings[i]) = 0;
+#endif
 	}
 }
 
-#ifdef KTRACE_BENCH_LAYOUT_AB
-int ring_bench_reset_layout(int32_t target_pid) {
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB)
+int ring_bench_reset(int32_t target_pid) {
 	static const char order[] = "ABBABAAB";
+	static uint32_t session;
 	if (__atomic_exchange_n(&g_drain_busy, 1u, __ATOMIC_ACQ_REL))
 		return -EBUSY;
-	uint32_t index = g_layout_session++;
+	uint32_t index = session++;
 	char mode = order[index % (sizeof(order) - 1u)];
+#ifdef KTRACE_BENCH_LAYOUT_AB
 	uint32_t offset = mode == 'A' ? KT_RING_OFFSET(read_pos) : KT_RING_OFFSET(separate_read_pos);
 	__atomic_store_n(&g_read_pos_offset, offset, __ATOMIC_RELEASE);
+#else
+	__atomic_store_n(&g_has_space, mode == 'A' ? has_space_eager : has_space_cached, __ATOMIC_RELEASE);
+#endif
 	ring_reset();
 	__atomic_store_n(&g_drain_busy, 0u, __ATOMIC_RELEASE);
-	logi("layout-ab session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
+	logi(KT_RING_BENCH_LABEL " session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
 	return 0;
 }
 #endif
@@ -165,7 +203,6 @@ static inline __attribute__((always_inline)) int publish_record(uint16_t cpu,
 	uint32_t payload_bytes;
 	uint32_t rec_len;
 	uint64_t w;
-	uint64_t rd;
 	uint64_t irq_flags = 0;
 
 	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE))
@@ -183,8 +220,13 @@ static inline __attribute__((always_inline)) int publish_record(uint16_t cpu,
 	if (nested_irq)
 		irq_flags = kapi_irq_save();
 	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
-	rd = __atomic_load_n(ring_read_pos(r), __ATOMIC_ACQUIRE);
-	if (KTRACE_RING_CPU_BYTES - (w - rd) < rec_len) {
+#ifdef KTRACE_BENCH_READCACHE_AB
+	int full = !__atomic_load_n(&g_has_space, __ATOMIC_RELAXED)(r, w, rec_len);
+#else
+	uint64_t rd = __atomic_load_n(ring_read_pos(r), __ATOMIC_ACQUIRE);
+	int full = KTRACE_RING_CPU_BYTES - (w - rd) < rec_len;
+#endif
+	if (full) {
 		__atomic_add_fetch(&r->dropped, 1, __ATOMIC_RELAXED);
 		if (nested_irq)
 			kapi_irq_restore(irq_flags);
@@ -229,7 +271,7 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *vals, uint32_t count) {
 #ifdef KTRACE_BENCH_IRQ_AB
 	return __atomic_load_n(&g_bench_writer, __ATOMIC_RELAXED)(cpu, hdr, vals, count);
-#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_LAYOUT_AB)
+#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB)
 	/* Keep the main-branch IRQ policy when testing a different variable. */
 	return publish_record(cpu, hdr, vals, count, 1);
 #else
