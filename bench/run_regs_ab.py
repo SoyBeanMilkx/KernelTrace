@@ -109,7 +109,10 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
         if (global_steps, sharded_steps) != expected:
             raise ValueError("step counts disagree with the selected counter or trace length")
         row.update(global_steps=global_steps, sharded_steps=sharded_steps)
-    if block or experiment in ("reginput", "drain", "cpuid", "stepcount"):
+    if experiment == "hookcount":
+        fields(rf"hookcount-check session={kernel_session} pid={pid} entry={mode} terminal={mode}")
+        row.update(entry_counter=mode, terminal_counter=mode)
+    if block or experiment in ("reginput", "drain", "cpuid", "stepcount", "hookcount"):
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
@@ -133,7 +136,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen", "drain", "cpuid", "stepcount", "hookcount"), default="regs")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),

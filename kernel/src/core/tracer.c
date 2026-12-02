@@ -31,14 +31,17 @@ static uint32_t g_hooks_installed;
 static int g_mmap_hooked;
 static int g_mmap_is_fp;
 
-#ifdef KTRACE_BENCH_STEPCOUNT_AB
-struct kt_step_shard {
-	uint64_t steps;
+#if defined(KTRACE_BENCH_STEPCOUNT_AB) || defined(KTRACE_BENCH_HOOKCOUNT_AB)
+struct kt_counter_shard {
+	uint64_t value;
 	uint8_t padding[56];
 };
-_Static_assert(sizeof(struct kt_step_shard) == 64, "step counter spacing");
+_Static_assert(sizeof(struct kt_counter_shard) == 64, "counter spacing");
+#endif
+
+#ifdef KTRACE_BENCH_STEPCOUNT_AB
 /* Keep adjacent globals outside the cache lines containing live counters. */
-static struct kt_step_shard g_step_shards[KT_MAX_CPU_MAP + 2u];
+static struct kt_counter_shard g_step_shards[KT_MAX_CPU_MAP + 2u];
 static uint64_t g_shard_baseline;
 static uint32_t g_step_session;
 
@@ -47,7 +50,7 @@ static uint64_t *global_step_counter(void) {
 }
 
 static uint64_t *cpu_step_counter(void) {
-	return &g_step_shards[1u + kapi_cpu_id()].steps;
+	return &g_step_shards[1u + kapi_cpu_id()].value;
 }
 
 static __typeof__(&global_step_counter) g_step_counter = global_step_counter;
@@ -55,7 +58,7 @@ static __typeof__(&global_step_counter) g_step_counter = global_step_counter;
 static uint64_t sum_step_shards(void) {
 	uint64_t sum = 0;
 	for (unsigned int cpu = 0; cpu < KT_MAX_CPU_MAP; cpu++)
-		sum += __atomic_load_n(&g_step_shards[1u + cpu].steps, __ATOMIC_RELAXED);
+		sum += __atomic_load_n(&g_step_shards[1u + cpu].value, __ATOMIC_RELAXED);
 	return sum;
 }
 
@@ -84,13 +87,63 @@ static inline uint64_t current_step_total(void) {
 	return __atomic_load_n(&g_total_steps, __ATOMIC_RELAXED);
 }
 
-static int hook_gate_enter(void) {
-	__atomic_add_fetch(&g_hook_active, 1, __ATOMIC_ACQ_REL);
+#ifdef KTRACE_BENCH_HOOKCOUNT_AB
+static struct kt_counter_shard g_hook_shards[KT_MAX_CPU_MAP + 2u];
+static uint32_t g_hook_session;
+static char g_entry_counter;
+static char g_terminal_counter;
+
+static uint64_t *global_hook_counter(void) {
+	return &g_hook_active;
+}
+
+static uint64_t *cpu_hook_counter(void) {
+	return &g_hook_shards[1u + kapi_cpu_id()].value;
+}
+
+static __typeof__(&global_hook_counter) g_hook_counter = global_hook_counter;
+
+static char hook_counter_mode(const uint64_t *counter) {
+	return counter == &g_hook_active ? 'A' : 'B';
+}
+
+static void select_hook_counter(int32_t pid) {
+	static const char order[] = "ABBABAAB";
+	uint32_t index = __atomic_fetch_add(&g_hook_session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	__atomic_store_n(&g_entry_counter, '-', __ATOMIC_RELAXED);
+	__atomic_store_n(&g_terminal_counter, '-', __ATOMIC_RELAXED);
+	__atomic_store_n(&g_hook_counter, mode == 'A' ? global_hook_counter : cpu_hook_counter,
+		__ATOMIC_RELEASE);
+	logi("hookcount-ab session=%u pid=%d mode=%c\n", index + 1u, pid, mode);
+}
+#endif
+
+static inline uint64_t *hook_counter_for_call(void) {
+#ifdef KTRACE_BENCH_HOOKCOUNT_AB
+	return __atomic_load_n(&g_hook_counter, __ATOMIC_ACQUIRE)();
+#else
+	return &g_hook_active;
+#endif
+}
+
+static int hook_gate_enter(uint64_t *counter) {
+	__atomic_add_fetch(counter, 1, __ATOMIC_ACQ_REL);
 	return __atomic_load_n(&g_hook_accepting, __ATOMIC_ACQUIRE) != 0;
 }
 
-static void hook_gate_leave(void) {
-	__atomic_sub_fetch(&g_hook_active, 1, __ATOMIC_RELEASE);
+static void hook_gate_leave(uint64_t *counter) {
+	__atomic_sub_fetch(counter, 1, __ATOMIC_RELEASE);
+}
+
+static inline int hooks_active(void) {
+#ifdef KTRACE_BENCH_HOOKCOUNT_AB
+	for (unsigned int cpu = 0; cpu < KT_MAX_CPU_MAP; cpu++) {
+		if (__atomic_load_n(&g_hook_shards[1u + cpu].value, __ATOMIC_ACQUIRE))
+			return 1;
+	}
+#endif
+	return __atomic_load_n(&g_hook_active, __ATOMIC_ACQUIRE) != 0;
 }
 
 static inline int is_load_exclusive(uint32_t insn) {
@@ -420,7 +473,8 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 	uint64_t diff;
 
 	(void)udata;
-	if (!hook_gate_enter())
+	uint64_t *counter_ref = hook_counter_for_call();
+	if (!hook_gate_enter(counter_ref))
 		goto out;
 
 	regs = (struct pt_regs *)args->arg2;
@@ -500,6 +554,9 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 			regs->pstate &= ~DBG_SPSR_SS;
 			__atomic_add_fetch(&g_ext_skips, 1, __ATOMIC_RELAXED);
 		} else {
+#ifdef KTRACE_BENCH_HOOKCOUNT_AB
+			__atomic_store_n(&g_terminal_counter, hook_counter_mode(counter_ref), __ATOMIC_RELEASE);
+#endif
 			finish_or_rearm_thread(task, regs, slot);
 		}
 		args->skip_origin = 1;
@@ -546,7 +603,7 @@ static void single_step_before(hook_fargs3_t *args, void *udata) {
 	args->ret = 0;
 
 out:
-	hook_gate_leave();
+	hook_gate_leave(counter_ref);
 }
 
 static void breakpoint_before(hook_fargs3_t *args, void *udata) {
@@ -560,7 +617,8 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 	uint32_t st;
 
 	(void)udata;
-	if (!hook_gate_enter())
+	uint64_t *counter_ref = hook_counter_for_call();
+	if (!hook_gate_enter(counter_ref))
 		goto out;
 
 	regs = (struct pt_regs *)args->arg2;
@@ -629,6 +687,9 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 		hwbp_clear_current(KT_HWBP_SLOT_MAIN);
 		slot = acquire_thread_slot(tid);
 		if (slot) {
+#ifdef KTRACE_BENCH_HOOKCOUNT_AB
+			__atomic_store_n(&g_entry_counter, hook_counter_mode(counter_ref), __ATOMIC_RELEASE);
+#endif
 			slot->last_pc = pc;
 			slot->same_window_steps = 0;
 			kapi_read_user_u32_nofault(pc, &insn);
@@ -641,7 +702,7 @@ static void breakpoint_before(hook_fargs3_t *args, void *udata) {
 	}
 
 out:
-	hook_gate_leave();
+	hook_gate_leave(counter_ref);
 }
 
 static void sync_current_task_debug(void) {
@@ -696,21 +757,23 @@ static void sync_current_task_debug(void) {
 static void switch_to_after(hook_fargs2_t *args, void *udata) {
 	(void)args;
 	(void)udata;
-	if (!hook_gate_enter())
+	uint64_t *counter_ref = hook_counter_for_call();
+	if (!hook_gate_enter(counter_ref))
 		goto out;
 	sync_current_task_debug();
 out:
-	hook_gate_leave();
+	hook_gate_leave(counter_ref);
 }
 
 static void schedule_tail_after(hook_fargs1_t *args, void *udata) {
 	(void)args;
 	(void)udata;
-	if (!hook_gate_enter())
+	uint64_t *counter_ref = hook_counter_for_call();
+	if (!hook_gate_enter(counter_ref))
 		goto out;
 	sync_current_task_debug();
 out:
-	hook_gate_leave();
+	hook_gate_leave(counter_ref);
 }
 
 static void mmap_after(hook_fargs6_t *args, void *udata) {
@@ -728,7 +791,8 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 	uint32_t i;
 
 	(void)udata;
-	if (!hook_gate_enter())
+	uint64_t *counter_ref = hook_counter_for_call();
+	if (!hook_gate_enter(counter_ref))
 		goto out;
 
 	if (!__atomic_load_n(&g_waiting_mmap, __ATOMIC_ACQUIRE))
@@ -812,7 +876,7 @@ static void mmap_after(hook_fargs6_t *args, void *udata) {
 		g_cfg.range_count);
 
 out:
-	hook_gate_leave();
+	hook_gate_leave(counter_ref);
 }
 
 int tracer_init(void) {
@@ -923,7 +987,7 @@ void tracer_exit(void) {
 
 	kapi_sync_rcu();
 
-	while (__atomic_load_n(&g_hook_active, __ATOMIC_ACQUIRE))
+	while (hooks_active())
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 
 	__atomic_store_n(&g_target_pid, 0, __ATOMIC_RELEASE);
@@ -981,6 +1045,8 @@ int tracer_start(void) {
 	select_reg_input(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_CPUID_AB)
 	kapi_bench_select_cpu(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_HOOKCOUNT_AB)
+	select_hook_counter(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_CODEGEN)
 	static uint32_t session;
 #ifdef __OPTIMIZE_SIZE__
@@ -1038,6 +1104,13 @@ int tracer_stop(void) {
 	hwbp_clear_all_cpus();
 #ifdef KTRACE_BENCH_CPUID_AB
 	kapi_bench_report_cpu(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_HOOKCOUNT_AB)
+	/* In-flight callbacks retain the pointer acquired on entry. */
+	__atomic_store_n(&g_hook_counter, global_hook_counter, __ATOMIC_RELEASE);
+	logi("hookcount-check session=%u pid=%d entry=%c terminal=%c\n",
+		__atomic_load_n(&g_hook_session, __ATOMIC_RELAXED), g_cfg.target_pid,
+		__atomic_load_n(&g_entry_counter, __ATOMIC_ACQUIRE),
+		__atomic_load_n(&g_terminal_counter, __ATOMIC_ACQUIRE));
 #elif defined(KTRACE_BENCH_STEPCOUNT_AB)
 	logi("stepcount-check session=%u pid=%d global=%llu sharded=%llu\n",
 		__atomic_load_n(&g_step_session, __ATOMIC_RELAXED), g_cfg.target_pid,

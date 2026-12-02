@@ -74,6 +74,8 @@ KPM_VERSION("0.1.0-reginput-ab");
 KPM_VERSION("0.1.0-cpuid-ab");
 #elif defined(KTRACE_BENCH_STEPCOUNT_AB)
 KPM_VERSION("0.1.0-stepcount-ab");
+#elif defined(KTRACE_BENCH_HOOKCOUNT_AB)
+KPM_VERSION("0.1.0-hookcount-ab");
 #elif defined(KTRACE_BENCH_LAYOUT_AB)
 KPM_VERSION("0.1.0-layout-ab");
 #elif defined(KTRACE_BENCH_READCACHE_AB)
