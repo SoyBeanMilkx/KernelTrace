@@ -863,6 +863,15 @@ int tracer_start(void) {
 	ring_bench_select_irq_writer(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_REGS_AB)
 	select_reg_writeback(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_CODEGEN)
+	static uint32_t session;
+#ifdef __OPTIMIZE_SIZE__
+	const char mode = 'A';
+#else
+	const char mode = 'B';
+#endif
+	logi("codegen-ab session=%u pid=%d mode=%c\n",
+		__atomic_add_fetch(&session, 1u, __ATOMIC_RELAXED), g_cfg.target_pid, mode);
 #endif
 #if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB)
 	int rc = ring_bench_reset(g_cfg.target_pid);

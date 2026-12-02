@@ -8,8 +8,13 @@ option(KTRACE_BENCH_IRQ_AB "Alternate nested and single IRQ masking between trac
 option(KTRACE_BENCH_REGS_AB "Compare full and sparse register writeback between trace sessions" OFF)
 option(KTRACE_BENCH_LAYOUT_AB "Compare shared and separate ring cursor cache lines" OFF)
 option(KTRACE_BENCH_READCACHE_AB "Compare eager and cached reads of the consumer cursor" OFF)
+set(KTRACE_BENCH_CODEGEN OFF CACHE STRING "Standalone compiler comparison: OFF, Oz or O2")
+set_property(CACHE KTRACE_BENCH_CODEGEN PROPERTY STRINGS OFF Oz O2)
+if(NOT KTRACE_BENCH_CODEGEN MATCHES "^(OFF|Oz|O2)$")
+	message(FATAL_ERROR "KTRACE_BENCH_CODEGEN must be OFF, Oz or O2")
+endif()
 set(KTRACE_BENCH_DEFINE "")
-foreach(flag IN ITEMS KTRACE_BENCH_IRQ_AB KTRACE_BENCH_REGS_AB KTRACE_BENCH_LAYOUT_AB KTRACE_BENCH_READCACHE_AB)
+foreach(flag IN ITEMS KTRACE_BENCH_IRQ_AB KTRACE_BENCH_REGS_AB KTRACE_BENCH_LAYOUT_AB KTRACE_BENCH_READCACHE_AB KTRACE_BENCH_CODEGEN)
 	if(${flag})
 		if(KTRACE_BENCH_DEFINE)
 			message(FATAL_ERROR "Select only one benchmark variable per build")
@@ -54,9 +59,13 @@ target_include_directories(${KPM_NAME}_obj SYSTEM PRIVATE
 target_compile_definitions(${KPM_NAME}_obj PRIVATE
 	__KERNEL__ __LINUX__ __aarch64__
 )
+set(KTRACE_OPT_FLAG -Oz)
+if(KTRACE_BENCH_CODEGEN)
+	set(KTRACE_OPT_FLAG "-${KTRACE_BENCH_CODEGEN}")
+endif()
 target_compile_options(${KPM_NAME}_obj PRIVATE
 	--target=aarch64-linux-android24
-	-Wall -Wextra -Werror -Oz -std=gnu17
+	-Wall -Wextra -Werror ${KTRACE_OPT_FLAG} -std=gnu17
 	-fno-builtin -mgeneral-regs-only -flto
 	-fno-PIC -fno-data-sections -fno-function-sections
 	-fno-asynchronous-unwind-tables -fno-unwind-tables

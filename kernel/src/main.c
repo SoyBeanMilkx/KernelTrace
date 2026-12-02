@@ -72,6 +72,12 @@ KPM_VERSION("0.1.0-regs-ab");
 KPM_VERSION("0.1.0-layout-ab");
 #elif defined(KTRACE_BENCH_READCACHE_AB)
 KPM_VERSION("0.1.0-readcache-ab");
+#elif defined(KTRACE_BENCH_CODEGEN)
+#ifdef __OPTIMIZE_SIZE__
+KPM_VERSION("0.1.0-codegen-oz");
+#else
+KPM_VERSION("0.1.0-codegen-o2");
+#endif
 #else
 KPM_VERSION("0.1.0");
 #endif

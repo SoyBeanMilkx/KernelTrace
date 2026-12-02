@@ -35,7 +35,7 @@ def residency(before, after):
     return {k: v for k, v in delta.items() if v}
 
 
-def parse(log, session, workload, n, experiment="regs"):
+def parse(log, session, workload, n, experiment="regs", *, block=None):
     main, *chunks = re.split(r"^@@([^\n]+)\n", log, flags=re.M)
     meta = dict(zip(chunks[::2], chunks[1::2]))
     records = 3 * n + 3 if workload == "sum" else 4 * n + 5
@@ -49,8 +49,9 @@ def parse(log, session, workload, n, experiment="regs"):
 
     pid, = fields(rf"ready pid=(\d+) entry_va=0x[0-9a-f]+ iterations={n} expected_insns={records}")
     fields(rf"tracing pid={pid} module=libktrace_bench_loop.so .* once=1 .*")
-    mode = "ABBABAAB"[(session - 1) % 8]
-    fields(rf"{experiment}-ab session={session} pid={pid} mode={mode}")
+    mode = block[0] if block else "ABBABAAB"[(session - 1) % 8]
+    kernel_session = session + (28 if block == "B2" else 0)
+    fields(rf"{experiment}-ab session={kernel_session} pid={pid} mode={mode}")
     elapsed, = fields(rf"result sum={checksum} elapsed_ns=([1-9]\d*) ns_per_insn=[\d.]+")
     size, peak = fields(rf"stopped: bytes=(\d+) steps={records} dropped=0 atomic_skips=0 ext_skips=0 peak_buf=(\d+)MB")
     fields(rf"running=0 waiting_mmap=0 pid={pid} .* active_threads=0 total_steps={records} dropped=0 atomic_skips=0 ext_skips=0 .*")
@@ -65,7 +66,7 @@ def parse(log, session, workload, n, experiment="regs"):
         raise ValueError("record counts, frame boundaries or payload size disagree")
     if re.findall(r"Cpus_allowed_list:\s*([0-9,-]+)$", main, re.M) != ["2", "5", "5"]:
         raise ValueError("unexpected affinity")
-    row = dict(experiment=experiment, session=session, workload=workload, iterations=n, target_pid=int(pid), mode=mode,
+    row = dict(experiment=experiment, session=kernel_session, workload=workload, iterations=n, target_pid=int(pid), mode=mode,
                verified_records=records, dropped=0, elapsed_ns=int(elapsed), payload_bytes=int(size),
                peak_queue_mb=int(peak), full_frames=int(frames), delta_histogram=histogram)
     policy = re.search(r"^start_policy=(cooldown|paired)$", main, re.M)
@@ -73,6 +74,13 @@ def parse(log, session, workload, n, experiment="regs"):
     row["start_policy"] = policy[1] if policy else "cooldown"
     if session > 8:
         row.update(run=session - 8, pair=(session - 9) // 2 + 1)
+    if block:
+        ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
+        if int(ring_id) >= 16:
+            raise ValueError("unexpected trace ring index")
+        row.update(block=block, ring_id=int(ring_id))
+        if session > 8:
+            row["pair"] = row["run"] + (20 if block in ("B2", "A2") else 0)
     for k in (2, 5):
         # The short smoke runs can complete within one frequency-accounting tick.
         if session > 4:
@@ -88,11 +96,21 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "layout", "readcache"), default="regs")
-    parser.add_argument("--through", type=int, default=88, choices=range(1, 89), metavar="1..88")
+    parser.add_argument("--experiment", choices=("regs", "layout", "readcache", "codegen"), default="regs")
+    parser.add_argument("--block", choices=("A1", "B1", "B2", "A2"), help="standalone compiler build block")
+    parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
                         default=0, metavar="EVEN", help="apply the original 40 C gate through this session")
     args = parser.parse_args()
+    if (args.experiment == "codegen") != bool(args.block):
+        parser.error("--block is required for codegen only")
+    end = 28 if args.block else 88
+    through = args.through or end
+    if through > end:
+        parser.error(f"this block ends at session {end}")
+    if args.block and args.cooldown_through_session:
+        parser.error("codegen uses paired start conditions")
+    prefix = f"codegen-{args.block}" if args.block else args.experiment
     args.results.mkdir(parents=True, exist_ok=True)
     adb = ["adb", "-s", args.serial, "shell", "su -c sh"]
 
@@ -102,9 +120,12 @@ def main():
         return proc.returncode, proc.stdout
 
     rows = []
-    for session in range(1, args.through + 1):
+    for session in range(1, through + 1):
         workload, n = schedule(session)
-        name = f"{args.experiment}-{session:02d}"
+        if args.block and session > 8:
+            workload = ("sum", "ldp", "ldp", "sum")[(session - 9) % 4]
+            n = 2000000 if workload == "sum" else 1500000
+        name = f"{prefix}-{session:02d}"
         output = args.results / f"{name}.log"
         folder = shlex.quote(f"{args.device_dir}/{name}")
         policy = "cooldown" if session <= args.cooldown_through_session else "paired"
@@ -130,7 +151,7 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
                 (args.results / f"{name}.error.log").write_text(log)
                 raise SystemExit(f"{name} failed: {log[-1600:]}")
             output.write_text(log)
-        row = parse(output.read_text(), session, workload, n, args.experiment)
+        row = parse(output.read_text(), session, workload, n, args.experiment, block=args.block)
         if row["start_policy"] != policy:
             raise SystemExit(f"{name}: start policy differs from the saved run")
         if session > 8:
@@ -141,11 +162,12 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
             if rc:
                 raise SystemExit(log)
         print(f"{name} {workload} {row['mode']} {row['elapsed_ns']/row['verified_records']:.2f} ns/step", flush=True)
-        if not (args.results / f"{args.experiment}-{session + 1:02d}.log").exists():
+        if not (args.results / f"{prefix}-{session + 1:02d}.log").exists():
             time.sleep(3)
 
-    if args.through == 88:
-        (args.results / "formal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    if through == end:
+        filename = f"{prefix}.jsonl" if args.block else "formal.jsonl"
+        (args.results / filename).write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
 if __name__ == "__main__":

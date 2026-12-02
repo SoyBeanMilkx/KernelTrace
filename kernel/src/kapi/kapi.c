@@ -82,6 +82,27 @@ static int resolve_symbols(void) {
 	return 0;
 }
 
+#ifdef KTRACE_BENCH_CODEGEN
+static void register_bench_cpu(void *unused) {
+	(void)unused;
+	kapi_cpu_id();
+}
+
+/* Establish the same ring and lookup index after each manual module reload. */
+static void seed_bench_cpu_map(void) {
+	kapi_on_each_cpu(register_bench_cpu, 0);
+	for (unsigned int i = 1; i < KT_MAX_CPU_MAP && g_cpu_mpidr_map[i]; i++) {
+		uint64_t key = g_cpu_mpidr_map[i];
+		unsigned int j = i;
+		while (j && g_cpu_mpidr_map[j - 1] > key) {
+			g_cpu_mpidr_map[j] = g_cpu_mpidr_map[j - 1];
+			j--;
+		}
+		g_cpu_mpidr_map[j] = key;
+	}
+}
+#endif
+
 int kapi_init(void) {
 	memset(&g_kapi, 0, sizeof(g_kapi));
 	memset(g_cpu_mpidr_map, 0, sizeof(g_cpu_mpidr_map));
@@ -113,6 +134,9 @@ int kapi_init(void) {
 	}
 
 	g_kapi.ready = 1;
+#ifdef KTRACE_BENCH_CODEGEN
+	seed_bench_cpu_map();
+#endif
 	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d btf=%d\n",
 		g_kapi.kernel_version, g_kapi.pid_offset,
 		g_kapi.tgid_offset, g_kapi.btf.ready);

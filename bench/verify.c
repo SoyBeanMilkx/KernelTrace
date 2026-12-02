@@ -66,7 +66,8 @@ static int verify(const uint8_t *data, size_t size, uint64_t iterations, int ldp
 	uint64_t regs[KTRACE_REG_COUNT] = {0}, expected[KTRACE_REG_COUNT];
 	uint64_t histogram[KTRACE_REG_COUNT + 1] = {0};
 	uint64_t previous_ts = 0, full_frames = 0;
-	uint16_t previous_cpu = 0;
+	uint16_t first_cpu = 0, previous_cpu = 0;
+	uint64_t cpu_changes = 0;
 	unsigned op = 0;
 	for (uint64_t i = 0; i < expected_records; i++) {
 		struct ktrace_record_hdr rec;
@@ -81,6 +82,10 @@ static int verify(const uint8_t *data, size_t size, uint64_t iterations, int ldp
 		    rec.flags != (full ? KTRACE_REC_FULL_REGS : 0) ||
 		    (full && rec.reg_mask != full_mask))
 			goto invalid;
+		if (i == 0)
+			first_cpu = rec.cpu;
+		else if (rec.cpu != previous_cpu)
+			cpu_changes++;
 		previous_cpu = rec.cpu;
 		previous_ts = rec.timestamp;
 		unsigned count = (unsigned)__builtin_popcountll(rec.reg_mask);
@@ -119,6 +124,7 @@ invalid:
 	for (unsigned n = 0; n <= KTRACE_REG_COUNT; n++)
 		printf("%s%" PRIu64, n ? "," : "", histogram[n]);
 	putchar('\n');
+	printf("trace_ring=%u ring_changes=%" PRIu64 "\n", (unsigned)first_cpu, cpu_changes);
 	return 0;
 }
 

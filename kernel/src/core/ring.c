@@ -8,17 +8,21 @@
 
 #include "kapi/kapi.h"
 
-#ifdef KTRACE_BENCH_LAYOUT_AB
-#define KT_RING_BENCH_LABEL "layout-ab"
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
 /* vmalloc supplies a page-aligned base independently of the KPM loader. */
 static struct kt_cpu_ring *g_rings;
+#else
+static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
+#endif
+#ifdef KTRACE_BENCH_LAYOUT_AB
+#define KT_RING_BENCH_LABEL "layout-ab"
 #define KT_RING_OFFSET(field) __builtin_offsetof(struct kt_cpu_ring, field)
 _Static_assert(KT_RING_OFFSET(write_pos) == 8 && KT_RING_OFFSET(read_pos) == 16 &&
 	KT_RING_OFFSET(separate_read_pos) == 64 && sizeof(struct kt_cpu_ring) == 128,
 	"Invalid layout for the 64-byte cache-line experiment");
 static uint32_t g_read_pos_offset = KT_RING_OFFSET(read_pos);
-#else
-static struct kt_cpu_ring g_rings[KTRACE_MAX_CPUS];
+#elif defined(KTRACE_BENCH_CODEGEN)
+_Static_assert(sizeof(struct kt_cpu_ring) == 40, "codegen arms require the compact ring");
 #endif
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
@@ -111,7 +115,7 @@ int ring_init(void) {
 	allocation_bytes += sizeof(uint64_t);
 #endif
 
-#ifdef KTRACE_BENCH_LAYOUT_AB
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
 	g_rings = kapi_vzalloc(KTRACE_MAX_CPUS * sizeof(*g_rings));
 	if (!g_rings)
 		return -ENOMEM;
@@ -140,7 +144,7 @@ void ring_exit(void) {
 	while (__atomic_load_n(&g_drain_busy, __ATOMIC_ACQUIRE))
 		__atomic_signal_fence(__ATOMIC_ACQUIRE);
 
-#ifdef KTRACE_BENCH_LAYOUT_AB
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
 	if (!g_rings)
 		return;
 #endif
@@ -154,7 +158,7 @@ void ring_exit(void) {
 		g_rings[i].dropped = 0;
 		g_rings[i].drained_dropped = 0;
 	}
-#ifdef KTRACE_BENCH_LAYOUT_AB
+#if defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_CODEGEN)
 	kapi_vfree(g_rings);
 	g_rings = 0;
 #endif
@@ -271,7 +275,7 @@ int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *vals, uint32_t count) {
 #ifdef KTRACE_BENCH_IRQ_AB
 	return __atomic_load_n(&g_bench_writer, __ATOMIC_RELAXED)(cpu, hdr, vals, count);
-#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB)
+#elif defined(KTRACE_BENCH_REGS_AB) || defined(KTRACE_BENCH_LAYOUT_AB) || defined(KTRACE_BENCH_READCACHE_AB) || defined(KTRACE_BENCH_CODEGEN)
 	/* Keep the main-branch IRQ policy when testing a different variable. */
 	return publish_record(cpu, hdr, vals, count, 1);
 #else
