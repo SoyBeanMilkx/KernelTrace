@@ -1,0 +1,72 @@
+#!/system/bin/sh
+set -eu
+if [ "$#" -ne 2 ]; then
+    echo "Usage: sh $0 new-run-directory iterations" >&2
+    exit 2
+fi
+root_dir=$(cd "$(dirname "$0")" && pwd)
+run_dir=$1
+n=$2
+cli=/data/local/tmp/ktrace
+policy=/sys/devices/system/cpu/cpufreq
+mkdir "$run_dir"
+cd "$run_dir"
+status=$("$cli" status)
+case "$status" in
+    "running=0 waiting_mmap=0 "*) ;;
+    *) echo "$status" >&2; exit 1 ;;
+esac
+bench_pid=
+cli_pid=
+cleanup() {
+    if [ -n "$cli_pid" ]; then kill -TERM "$cli_pid" 2>/dev/null || true; fi
+    if [ -n "$bench_pid" ]; then kill -TERM "$bench_pid" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+export LD_LIBRARY_PATH="$root_dir"
+taskset 04 "$root_dir/ktrace_bench" --wait "$n" > sample.log 2>&1 &
+bench_pid=$!
+wait_log() {
+    pattern=$1
+    logfile=$2
+    child=$3
+    attempts=0
+    until [ -e "$logfile" ] && grep -q "$pattern" "$logfile"; do
+        if ! kill -0 "$child" 2>/dev/null || [ "$attempts" -gt 150 ]; then
+            cat "$logfile"; return 1
+        fi
+        attempts=$((attempts+1))
+        sleep 0.02
+    done
+}
+wait_log '^ready ' sample.log "$bench_pid"
+read -r _ pid_field entry_field _ < sample.log
+[ "${pid_field#pid=}" = "$bench_pid" ]
+taskset 20 "$cli" trace "$bench_pid" libktrace_bench_loop.so --entry-va "${entry_field#entry_va=}" --once --loop-limit 0 --duration 20 --out trace.ktr \
+    > cli.log 2>&1 &
+cli_pid=$!
+wait_log '^tracing pid=' cli.log "$cli_pid"
+grep Cpus_allowed_list /proc/"$bench_pid"/status
+grep Cpus_allowed_list /proc/"$cli_pid"/task/*/status
+snapshot() {
+    for zone in 10 58; do
+        cat "/sys/class/thermal/thermal_zone$zone/temp" > "temp.$zone.$1"
+    done
+    for cluster in 2 5; do
+        cat "$policy/policy$cluster/stats/time_in_state" > "freq.$cluster.$1"
+    done
+}
+dumpsys thermalservice | sed -n 's/^Thermal Status: //p' > severity.before
+snapshot before
+kill -USR1 "$bench_pid"
+wait "$bench_pid"
+bench_pid=
+snapshot after
+dumpsys thermalservice | sed -n 's/^Thermal Status: //p' > severity.after
+wait "$cli_pid"
+cli_pid=
+cat sample.log cli.log
+"$cli" status
+wc -c trace.ktr
+"$root_dir/ktrace_bench_verify" trace.ktr "$n"
