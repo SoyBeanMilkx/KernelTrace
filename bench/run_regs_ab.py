@@ -82,11 +82,13 @@ def parse(log, session, workload, n, experiment="regs", *, block=None):
     row["start_policy"] = policy[1] if policy else "cooldown"
     if session > 8:
         row.update(run=session - 8, pair=(session - 9) // 2 + 1)
-    if block:
+    if block or experiment == "reginput":
         ring_id, = fields(r"trace_ring=([0-9]+) ring_changes=0")
         if int(ring_id) >= 16:
             raise ValueError("unexpected trace ring index")
-        row.update(block=block, ring_id=int(ring_id))
+        row["ring_id"] = int(ring_id)
+    if block:
+        row["block"] = block
         if session > 8:
             row["pair"] = row["run"] + CODEGEN_OFFSETS[block][1]
     for k in (2, 5):
@@ -104,7 +106,7 @@ def main():
     parser.add_argument("device_dir", help="fresh absolute device directory containing the test binaries")
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--experiment", choices=("regs", "layout", "readcache", "codegen"), default="regs")
+    parser.add_argument("--experiment", choices=("regs", "reginput", "layout", "readcache", "codegen"), default="regs")
     parser.add_argument("--block", choices=CODEGEN_OFFSETS, help="standalone compiler build block")
     parser.add_argument("--through", type=int, choices=range(1, 89), metavar="1..88")
     parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),

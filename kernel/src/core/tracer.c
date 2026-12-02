@@ -201,9 +201,52 @@ static void select_reg_writeback(int32_t target_pid) {
 }
 #endif
 
+#ifdef KTRACE_BENCH_REGINPUT_AB
+static const struct user_pt_regs *staged_input(const struct user_pt_regs *frame,
+	struct user_pt_regs *scratch) {
+	for (uint32_t i = 0; i < 31u; i++)
+		scratch->regs[i] = frame->regs[i];
+	scratch->sp = frame->sp;
+	scratch->pstate = frame->pstate;
+	return scratch;
+}
+
+static const struct user_pt_regs *direct_input(const struct user_pt_regs *frame,
+	struct user_pt_regs *scratch) {
+	(void)scratch;
+	return frame;
+}
+
+static __typeof__(&staged_input) g_reg_input = staged_input;
+
+static void select_reg_input(int32_t target_pid) {
+	static const char order[] = "ABBABAAB";
+	static uint32_t session;
+	uint32_t index = __atomic_fetch_add(&session, 1u, __ATOMIC_RELAXED);
+	char mode = order[index % (sizeof(order) - 1u)];
+	__atomic_store_n(&g_reg_input, mode == 'A' ? staged_input : direct_input, __ATOMIC_RELEASE);
+	logi("reginput-ab session=%u pid=%d mode=%c\n", index + 1u, target_pid, mode);
+}
+
+static inline uint64_t input_word(const struct user_pt_regs *frame, uint32_t i) {
+	if (i < 31u)
+		return frame->regs[i];
+	return i == 31u ? frame->sp : frame->pstate;
+}
+#else
+static inline uint64_t input_word(const uint64_t *snapshot, uint32_t i) {
+	return snapshot[i];
+}
+#endif
+
 static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	uint32_t insn, uint16_t flags, int force_full) {
+#ifdef KTRACE_BENCH_REGINPUT_AB
+	struct user_pt_regs scratch;
+	const struct user_pt_regs *cur;
+#else
 	uint64_t cur[KTRACE_REG_COUNT];
+#endif
 	uint64_t vals[KTRACE_REG_COUNT];
 	uint64_t mask = 0;
 	uint32_t count = 0;
@@ -214,10 +257,14 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	int full;
 	int push_rc;
 
+#ifdef KTRACE_BENCH_REGINPUT_AB
+	cur = __atomic_load_n(&g_reg_input, __ATOMIC_RELAXED)(&regs->user_regs, &scratch);
+#else
 	for (i = 0; i < 31u; i++)
 		cur[i] = regs->regs[i];
 	cur[31] = regs->sp;
 	cur[32] = regs->pstate;
+#endif
 
 	irq_flags = kapi_irq_save();
 	cpu = kapi_cpu_id();
@@ -229,14 +276,15 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	if (full) {
 		for (i = 0; i < KTRACE_REG_COUNT; i++) {
 			mask |= (1ULL << i);
-			vals[count++] = cur[i];
+			vals[count++] = input_word(cur, i);
 		}
 		flags |= KTRACE_REC_FULL_REGS;
 	} else {
 		for (i = 0; i < KTRACE_REG_COUNT; i++) {
-			if (cur[i] != slot->prev_regs[i]) {
+			uint64_t value = input_word(cur, i);
+			if (value != slot->prev_regs[i]) {
 				mask |= (1ULL << i);
-				vals[count++] = cur[i];
+				vals[count++] = value;
 			}
 		}
 	}
@@ -254,7 +302,11 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	kapi_irq_restore(irq_flags);
 
 	if (push_rc == 0) {
-#ifdef KTRACE_BENCH_REGS_AB
+#ifdef KTRACE_BENCH_REGINPUT_AB
+		memcpy(slot->prev_regs, cur->regs, sizeof(cur->regs));
+		slot->prev_regs[31] = cur->sp;
+		slot->prev_regs[32] = cur->pstate;
+#elif defined(KTRACE_BENCH_REGS_AB)
 		if (full)
 			memcpy(slot->prev_regs, cur, sizeof(cur));
 		else
@@ -863,6 +915,8 @@ int tracer_start(void) {
 	ring_bench_select_irq_writer(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_REGS_AB)
 	select_reg_writeback(g_cfg.target_pid);
+#elif defined(KTRACE_BENCH_REGINPUT_AB)
+	select_reg_input(g_cfg.target_pid);
 #elif defined(KTRACE_BENCH_CODEGEN)
 	static uint32_t session;
 #ifdef __OPTIMIZE_SIZE__

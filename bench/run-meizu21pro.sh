@@ -75,6 +75,7 @@ cat sample.log cli.log
 label=
 if [ "${KTRACE_BENCH_IRQ_AB:-0}" = 1 ]; then label=irq-ab; fi
 if [ "${KTRACE_BENCH_REGS_AB:-0}" = 1 ]; then label=regs-ab; fi
+if [ "${KTRACE_BENCH_REGINPUT_AB:-0}" = 1 ]; then label=reginput-ab; fi
 if [ "${KTRACE_BENCH_LAYOUT_AB:-0}" = 1 ]; then label=layout-ab; fi
 if [ "${KTRACE_BENCH_READCACHE_AB:-0}" = 1 ]; then label=readcache-ab; fi
 if [ "${KTRACE_BENCH_CODEGEN_AB:-0}" = 1 ]; then label=codegen-ab; fi

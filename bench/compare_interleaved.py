@@ -20,6 +20,8 @@ def session_pairs(runs):
     for index in range(1, len(runs) + 1, 2):
         first, second = runs[index], runs[index + 1]
         for row in (first, second):
+            if row.get("experiment") == "reginput" and not 0 <= row.get("ring_id", -1) < 16:
+                raise ValueError(f"invalid trace ring for run {row['run']}")
             session = start + row["run"] - 1
             if row["session"] != session or row["mode"] != "ABBABAAB"[(session - 1) % 8]:
                 raise ValueError(f"unexpected kernel session or mode for run {row['run']}")
@@ -66,10 +68,11 @@ def main():
         pairs = [p for p in pairs if p[0].get("start_policy") == args.start_policy]
         if not pairs:
             parser.error("no pairs for the requested start policy")
+    same_ring = [p for p in pairs if p[0].get("ring_id") == p[1].get("ring_id")]
     print(json.dumps({
         "all": by_order(pairs),
-        "matched": by_order([p for p in pairs if matched(*p)]),
-        "matched_profiles": by_order([p for p in pairs if matched(*p, compare_profiles=True)]),
+        "matched": by_order([p for p in same_ring if matched(*p)]),
+        "matched_profiles": by_order([p for p in same_ring if matched(*p, compare_profiles=True)]),
     }, indent=2))
 
 
