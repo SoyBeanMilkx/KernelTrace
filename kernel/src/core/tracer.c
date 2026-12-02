@@ -223,7 +223,7 @@ static void emit_record(struct kt_thread_slot *slot, const struct pt_regs *regs,
 	hdr.flags = flags;
 	hdr.reserved = 0;
 
-	push_rc = ring_push_record(cpu, &hdr, vals, count);
+	push_rc = ring_push_record_irqoff(cpu, &hdr, vals, count);
 	kapi_irq_restore(irq_flags);
 
 	if (push_rc == 0) {

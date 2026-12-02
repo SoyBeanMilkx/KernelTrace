@@ -105,12 +105,11 @@ void ring_reset(void) {
 	}
 }
 
-int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
+int ring_push_record_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *reg_vals, uint32_t reg_count) {
 	struct kt_cpu_ring *r;
 	uint32_t payload_bytes;
 	uint32_t rec_len;
-	uint64_t irq_flags;
 	uint64_t w;
 	uint64_t rd;
 
@@ -126,12 +125,10 @@ int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	payload_bytes = reg_count * (uint32_t)sizeof(uint64_t);
 	rec_len = (uint32_t)sizeof(*hdr) + payload_bytes;
 
-	irq_flags = kapi_irq_save();
 	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
 	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
 	if (KTRACE_RING_CPU_BYTES - (w - rd) < rec_len) {
 		__atomic_add_fetch(&r->dropped, 1, __ATOMIC_RELAXED);
-		kapi_irq_restore(irq_flags);
 		return -ENOSPC;
 	}
 
@@ -140,7 +137,6 @@ int ring_push_record(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 		ring_write_bytes(r, w + sizeof(*hdr), reg_vals, payload_bytes);
 
 	__atomic_store_n(&r->write_pos, w + rec_len, __ATOMIC_RELEASE);
-	kapi_irq_restore(irq_flags);
 	return 0;
 }
 
