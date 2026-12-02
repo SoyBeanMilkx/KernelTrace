@@ -16,6 +16,7 @@ cmake-build-*/
 build/
 out/
 compile_commands.json
+__pycache__/
 *.kpm
 *.o
 *.bc
