@@ -68,6 +68,9 @@ def parse(log, session, workload, n):
     row = dict(session=session, workload=workload, iterations=n, target_pid=int(pid), mode=mode,
                verified_records=records, dropped=0, elapsed_ns=int(elapsed), payload_bytes=int(size),
                peak_queue_mb=int(peak), full_frames=int(frames), delta_histogram=histogram)
+    policy = re.search(r"^start_policy=(cooldown|paired)$", main, re.M)
+    # Logs from the original runner predate this marker and always used cooldown.
+    row["start_policy"] = policy[1] if policy else "cooldown"
     if session > 8:
         row.update(run=session - 8, pair=(session - 9) // 2 + 1)
     for k in (2, 5):
@@ -86,6 +89,8 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--through", type=int, default=88, choices=range(1, 89), metavar="1..88")
+    parser.add_argument("--cooldown-through-session", type=int, choices=range(0, 89, 2),
+                        default=0, metavar="EVEN", help="apply the original 40 C gate through this session")
     args = parser.parse_args()
     args.results.mkdir(parents=True, exist_ok=True)
     adb = ["adb", "-s", args.serial, "shell", "su -c sh"]
@@ -101,15 +106,18 @@ def main():
         name = f"regs-{session:02d}"
         output = args.results / f"{name}.log"
         folder = shlex.quote(f"{args.device_dir}/{name}")
+        policy = "cooldown" if session <= args.cooldown_through_session else "paired"
         if not output.exists():
-            script = f"""set -eu
-cd {shlex.quote(args.device_dir)}
-polls=0
+            cooldown = """polls=0
 while [ "$(cat /sys/class/thermal/thermal_zone10/temp)" -gt 40000 ]; do
     if [ "$polls" -ge 30 ]; then echo cooldown; exit 75; fi
     sleep 1
     polls=$((polls + 1))
-done
+done""" if policy == "cooldown" else ""
+            script = f"""set -eu
+cd {shlex.quote(args.device_dir)}
+{cooldown}
+echo start_policy={policy}
 KTRACE_BENCH_REGS_AB=1 taskset 1 sh ./run-meizu21pro.sh {folder} {n} {workload}
 cd {folder}
 for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
@@ -122,6 +130,8 @@ for f in freq.* temp.* severity.*; do echo @@$f; cat "$f"; done
                 raise SystemExit(f"{name} failed: {log[-1600:]}")
             output.write_text(log)
         row = parse(output.read_text(), session, workload, n)
+        if row["start_policy"] != policy:
+            raise SystemExit(f"{name}: start policy differs from the saved run")
         if session > 8:
             rows.append(row)
         # Keep the four small traces available for independent decoder checks.

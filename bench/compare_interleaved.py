@@ -26,6 +26,8 @@ def session_pairs(runs):
         if (first["verified_records"] != second["verified_records"] or
                 first.get("workload") != second.get("workload")):
             raise ValueError(f"workloads differ in pair {first['pair']}")
+        if first.get("start_policy") != second.get("start_policy"):
+            raise ValueError(f"start policies differ in pair {first['pair']}")
         pairs.append((first, second) if first["mode"] == "A" else (second, first))
     return pairs
 
@@ -49,6 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--workload", choices=("sum", "ldp"))
+    parser.add_argument("--start-policy", choices=("cooldown", "paired"))
     args = parser.parse_args()
     pairs = session_pairs(load_runs(args.input))
     if args.workload:
@@ -57,6 +60,10 @@ def main():
             parser.error("no pairs for the requested workload")
     elif len({a.get("workload") for a, b in pairs}) > 1:
         parser.error("select one workload with --workload")
+    if args.start_policy:
+        pairs = [p for p in pairs if p[0].get("start_policy") == args.start_policy]
+        if not pairs:
+            parser.error("no pairs for the requested start policy")
     print(json.dumps({
         "all": by_order(pairs),
         "matched": by_order([p for p in pairs if matched(*p)]),

@@ -261,7 +261,9 @@ python3 bench/compare_interleaved.py bench/results/2026-12-02-adc63e4-interleave
 将样本、共享库、校验器与 `bench/run-meizu21pro.sh` 放入同一设备工作目录后，在主机仓库目录运行以下命令。设备目录应专用于本次新加载；主机结果目录保存可复核的原始日志。前四个短 trace 保留在设备目录。
 
 ```sh
-python3 bench/run_regs_ab.py --serial "$serial" "$device_dir" "$results_dir"
+python3 bench/run_regs_ab.py --serial "$serial" --cooldown-through-session 38 "$device_dir" "$results_dir"
 python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload sum
 python3 bench/compare_interleaved.py "$results_dir/formal.jsonl" --workload ldp
 ```
+
+**采集中调整的启动条件。** 前 30 次正式计时（会话 9–38，15 对）沿用 40 °C 启动门槛。设备持续升温后，按用户意见从下一完整配对（会话 39）起使用相对温差控制，取消绝对温度门槛。每轮 3 秒间隔、绑核、模块、模式顺序和工作量照旧。两阶段均按相同的预设条件筛选相邻轮次，即起始 SoC 温差 ≤2 °C、外壳温差 ≤1 °C、各轮首尾热状态均为 0、两簇平均频率相差 ≤2% 且驻留分布的总变差距离 ≤0.10。使用 `--start-policy cooldown` 和 `--start-policy paired` 分别重算两阶段；跨阶段不组成一对。
