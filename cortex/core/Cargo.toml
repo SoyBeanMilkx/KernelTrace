@@ -1,0 +1,9 @@
+[package]
+name = "cortex-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+yaxpeax-arch.workspace = true
+yaxpeax-arm.workspace = true

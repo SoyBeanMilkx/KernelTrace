@@ -10,6 +10,8 @@ add_executable(ktrace
 	main.c
 	src/client.c
 	src/resolve.c
+	src/symbols.c
+	src/trailer.c
 	src/writer.c
 )
 

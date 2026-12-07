@@ -15,6 +15,7 @@ static uint64_t g_total_steps;
 static uint64_t g_atomic_skips;
 static uint64_t g_ext_skips;
 static uint32_t g_entry_claimed;
+static uint32_t g_invocation_seq;
 
 void engine_reset(void) {
 	memset(g_threads, 0, sizeof(g_threads));
@@ -22,6 +23,7 @@ void engine_reset(void) {
 	__atomic_store_n(&g_atomic_skips, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_ext_skips, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_entry_claimed, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_invocation_seq, 0, __ATOMIC_RELEASE);
 }
 
 static int in_trace_ranges(const struct kt_trace_target *target, uint64_t pc) {
@@ -70,6 +72,7 @@ static struct kt_thread_slot *acquire_thread_slot(int32_t tid) {
 			struct kt_thread_slot *claimed = &g_threads[i];
 
 			__atomic_store_n(&claimed->tid, tid, __ATOMIC_RELAXED);
+			claimed->invocation_id = 0;
 			claimed->entry_lr = 0;
 			claimed->entry_sp = 0;
 			claimed->return_va = 0;
@@ -91,6 +94,7 @@ static void release_thread_slot(struct kt_thread_slot *slot) {
 	if (!slot)
 		return;
 	__atomic_store_n(&slot->tid, 0, __ATOMIC_RELAXED);
+	slot->invocation_id = 0;
 	slot->entry_lr = 0;
 	slot->entry_sp = 0;
 	slot->return_va = 0;
@@ -133,7 +137,7 @@ static void finish_or_rearm_thread(struct task_struct *task, struct pt_regs *reg
 
 static void finish_func_return(struct task_struct *task, struct pt_regs *regs,
 	struct kt_thread_slot *slot, const struct kt_trace_target *target, uint32_t insn) {
-	record_emit(&slot->history, slot->tid, slot->step_count,
+	record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
 		regs, insn, KTRACE_REC_FUNC_RETURN, 1);
 	finish_or_rearm_thread(task, regs, slot, target->entry_pc);
 }
@@ -246,7 +250,7 @@ static void resume_after_skip(struct task_struct *task, struct pt_regs *regs,
 	slot->last_pc = regs->pc;
 	slot->same_window_steps = 0;
 	slot->step_count++;
-	record_emit(&slot->history, slot->tid, slot->step_count,
+	record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
 		regs, insn, rec_flags, 1);
 	arm_after_record(task, regs, slot, cfg, insn, enable_ss);
 }
@@ -337,8 +341,8 @@ int engine_single_step(struct pt_regs *regs) {
 		if (diff <= 64u) {
 			slot->same_window_steps++;
 			if (slot->same_window_steps >= cfg->loop_limit) {
-				record_emit(&slot->history, slot->tid, slot->step_count,
-					regs, insn, KTRACE_REC_LOOP_BREAK, 1);
+				record_emit(&slot->history, slot->tid, slot->invocation_id,
+					slot->step_count, regs, insn, KTRACE_REC_LOOP_BREAK, 1);
 				finish_or_rearm_thread(task, regs, slot, target->entry_pc);
 				return 1;
 			}
@@ -371,7 +375,7 @@ int engine_single_step(struct pt_regs *regs) {
 		return 1;
 	}
 
-	record_emit(&slot->history, slot->tid, slot->step_count,
+	record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
 		regs, insn, 0, 0);
 	arm_after_record(task, regs, slot, cfg, insn, 0);
 	return 1;
@@ -466,6 +470,7 @@ int engine_breakpoint(struct pt_regs *regs) {
 				__atomic_store_n(&g_entry_claimed, 0u, __ATOMIC_RELEASE);
 			return 1;
 		}
+		slot->invocation_id = __atomic_add_fetch(&g_invocation_seq, 1u, __ATOMIC_RELAXED);
 		if (is_func_mode(cfg, target)) {
 			slot->entry_lr = regs->regs[30];
 			slot->entry_sp = regs->sp;
@@ -474,7 +479,7 @@ int engine_breakpoint(struct pt_regs *regs) {
 		slot->same_window_steps = 0;
 		kapi_read_user_u32_nofault(pc, &insn);
 		__atomic_add_fetch(&g_total_steps, 1, __ATOMIC_RELAXED);
-		record_emit(&slot->history, slot->tid, slot->step_count,
+		record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
 			regs, insn, KTRACE_REC_FULL_REGS, 1);
 		arm_after_record(task, regs, slot, cfg, insn, 1);
 		return 1;

@@ -1,0 +1,150 @@
+mod args;
+mod render;
+
+use std::env;
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+use std::process;
+
+use cortex_core::{DecodeOptions, KtrFile, build_call_graphs, split_invocations, stream_decode};
+
+use crate::args::{Command, parse_args, print_usage};
+use crate::render::{render_call_dot, render_call_tree, render_info, render_step};
+
+fn open_output(path: Option<&Path>) -> io::Result<Box<dyn Write>> {
+	match path {
+		Some(p) => Ok(Box::new(BufWriter::with_capacity(1024 * 1024, File::create(p)?))),
+		None => Ok(Box::new(BufWriter::new(io::stdout().lock()))),
+	}
+}
+
+fn run(cmd: Command, prog: &str) -> Result<(), String> {
+	match cmd {
+		Command::Help => {
+			print_usage(prog);
+			Ok(())
+		}
+		Command::Info {
+			input,
+			show_maps,
+			show_syms,
+			json,
+		} => {
+			let ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
+			let mut out = open_output(None).map_err(|e| e.to_string())?;
+			if json {
+				let info = ktr.session_info();
+				let text = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
+				writeln!(out, "{text}").map_err(|e| e.to_string())?;
+			} else {
+				render_info(&mut out, &ktr, show_maps, show_syms).map_err(|e| e.to_string())?;
+			}
+			out.flush().map_err(|e| e.to_string())?;
+			Ok(())
+		}
+		Command::Decode {
+			input,
+			main_so,
+			tid,
+			invocation_id,
+			start,
+			limit,
+			full_regs,
+			out,
+		} => {
+			let mut ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
+			if let Some(so) = main_so {
+				ktr.attach_main_so(&so).map_err(|e| e.to_string())?;
+			}
+			let opts = DecodeOptions {
+				tid,
+				invocation_id,
+				start_step: start,
+				max_steps: limit,
+				..DecodeOptions::default()
+			};
+			let mut writer = open_output(out.as_deref()).map_err(|e| e.to_string())?;
+			let count = stream_decode(&ktr, &opts, |step| {
+				render_step(&mut writer, &step, full_regs)?;
+				Ok(true)
+			})
+			.map_err(|e| e.to_string())?;
+			writer.flush().map_err(|e| e.to_string())?;
+			if out.is_some() {
+				eprintln!("decoded {count} steps");
+			}
+			Ok(())
+		}
+		Command::Calls {
+			input,
+			main_so,
+			tid,
+			invocation_id,
+			limit,
+			max_depth,
+			json,
+			dot,
+			out,
+		} => {
+			let mut ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
+			if let Some(so) = main_so {
+				ktr.attach_main_so(&so).map_err(|e| e.to_string())?;
+			}
+			let opts = DecodeOptions {
+				tid,
+				invocation_id,
+				max_steps: limit,
+				disassemble: false,
+				..DecodeOptions::default()
+			};
+			let (graphs, processed) =
+				build_call_graphs(&ktr, &opts).map_err(|e| e.to_string())?;
+			let mut writer = open_output(out.as_deref()).map_err(|e| e.to_string())?;
+			if json {
+				let text = serde_json::to_string_pretty(&graphs).map_err(|e| e.to_string())?;
+				writeln!(writer, "{text}").map_err(|e| e.to_string())?;
+			} else if dot {
+				render_call_dot(&mut writer, &graphs).map_err(|e| e.to_string())?;
+			} else {
+				render_call_tree(&mut writer, &graphs, max_depth).map_err(|e| e.to_string())?;
+			}
+			writer.flush().map_err(|e| e.to_string())?;
+			eprintln!("analyzed {processed} steps across {} threads", graphs.len());
+			Ok(())
+		}
+		Command::Split {
+			input,
+			out_dir,
+			limit,
+		} => {
+			let ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
+			let entries = split_invocations(&ktr, &out_dir, limit).map_err(|e| e.to_string())?;
+			for e in &entries {
+				println!(
+					"tid={} inv={} steps={} -> {}",
+					e.tid, e.invocation_id, e.steps, e.path
+				);
+			}
+			println!("split {} invocations", entries.len());
+			Ok(())
+		}
+	}
+}
+
+fn main() {
+	let args: Vec<String> = env::args().collect();
+	let prog = args.first().map(String::as_str).unwrap_or("cortex");
+	let cmd = match parse_args(&args) {
+		Ok(c) => c,
+		Err(msg) => {
+			eprintln!("error: {msg}");
+			print_usage(prog);
+			process::exit(1);
+		}
+	};
+	if let Err(msg) = run(cmd, prog) {
+		eprintln!("error: {msg}");
+		process::exit(1);
+	}
+}

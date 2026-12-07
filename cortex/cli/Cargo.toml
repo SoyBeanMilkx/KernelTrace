@@ -1,0 +1,12 @@
+[package]
+name = "cortex-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cortex"
+path = "src/main.rs"
+
+[dependencies]
+cortex-core = { path = "../core" }
+serde_json.workspace = true

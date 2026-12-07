@@ -1,0 +1,97 @@
+@import "tailwindcss";
+@import "dockview-react/dist/styles/dockview.css";
+
+@layer base {
+	:root {
+		color-scheme: light;
+		--cortex-code-size: 11.5px;
+	}
+
+	* {
+		box-sizing: border-box;
+		border-color: #e2e4e9;
+	}
+
+	html,
+	body,
+	#root {
+		width: 100%;
+		height: 100%;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+		background: #f3f4f6;
+		color: #16181d;
+		font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+	}
+
+	.font-mono-code {
+		font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+		font-variant-numeric: tabular-nums;
+	}
+}
+
+.cortex-dockview .dockview-theme-light {
+	--dv-group-view-background-color: #ffffff;
+	--dv-tabs-and-actions-container-background-color: #f3f4f6;
+	--dv-tabs-and-actions-container-height: 29px;
+	--dv-tabs-and-actions-container-font-size: 11.5px;
+	--dv-activegroup-visiblepanel-tab-background-color: #ffffff;
+	--dv-activegroup-hiddenpanel-tab-background-color: #f3f4f6;
+	--dv-inactivegroup-visiblepanel-tab-background-color: #fafafa;
+	--dv-inactivegroup-hiddenpanel-tab-background-color: #f3f4f6;
+	--dv-activegroup-visiblepanel-tab-color: #111214;
+	--dv-activegroup-hiddenpanel-tab-color: #6b707a;
+	--dv-inactivegroup-visiblepanel-tab-color: #3f434a;
+	--dv-inactivegroup-hiddenpanel-tab-color: #7c828d;
+	--dv-tab-divider-color: #e4e6eb;
+	--dv-separator-border: #d8dbe2;
+	--dv-paneview-header-border-color: #d8dbe2;
+	--dv-sash-color: transparent;
+	--dv-active-sash-color: #6b7280;
+	--dv-active-sash-transition-duration: 0.08s;
+	--dv-active-sash-transition-delay: 0.02s;
+	--dv-drag-over-background-color: rgba(24, 24, 27, 0.09);
+	--dv-drag-over-border-color: #18181b;
+	--dv-floating-box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14), 0 0 0 1px #cfd3dc;
+	--dv-icon-hover-background-color: #e5e7ec;
+}
+
+.cortex-dockview .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash {
+	width: 6px;
+}
+
+.cortex-dockview .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash {
+	height: 6px;
+}
+
+.cortex-dockview .dv-tab.dv-active-tab {
+	box-shadow: inset 0 2px 0 0 #18181b;
+	font-weight: 500;
+}
+
+.cortex-dockview .dv-tabs-and-actions-container {
+	border-bottom: 1px solid #e2e4e9;
+}
+
+.cortex-dockview .dv-resize-container {
+	border-radius: 5px;
+}
+
+::-webkit-scrollbar {
+	width: 7px;
+	height: 7px;
+}
+
+::-webkit-scrollbar-track {
+	background: #f5f6f8;
+}
+
+::-webkit-scrollbar-thumb {
+	background: #cfd3dc;
+	border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+	background: #aeb4c0;
+}

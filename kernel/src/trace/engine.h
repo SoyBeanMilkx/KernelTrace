@@ -22,6 +22,8 @@ enum kt_thread_state {
 struct kt_thread_slot {
 	int32_t tid;
 	uint32_t state;
+	uint32_t invocation_id;
+	uint32_t same_window_steps;
 	uint64_t entry_lr;
 	uint64_t entry_sp;
 	uint64_t return_va;
@@ -30,7 +32,6 @@ struct kt_thread_slot {
 	uint64_t atomic_exit_b;
 	uint64_t step_count;
 	uint64_t last_pc;
-	uint32_t same_window_steps;
 	struct kt_reg_history history;
 };
 

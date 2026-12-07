@@ -22,3 +22,8 @@ compile_commands.json
 *.a
 *.so
 *.ktr
+*.ktr.idx
+target/
+node_modules/
+dist/
+cortex/gui/tauri/gen/

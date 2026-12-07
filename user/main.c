@@ -1,5 +1,7 @@
 #include "client.h"
 #include "resolve.h"
+#include "symbols.h"
+#include "trailer.h"
 #include "writer.h"
 
 #include <signal.h>
@@ -64,17 +66,18 @@ static void print_usage(const char *prog) {
 		"  %s status\n"
 		"  %s stop\n"
 		"  %s unload-prep\n"
+		"  %s sym-init\n"
 		"  %s trace <pid> <so_name> [--entry <hex_off>] [--entry-va <hex_va>]\n"
 		"        [--no-follow] [--module] [--range <start_hex>-<end_hex>] [--once]\n"
-		"        [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
+		"        [--no-syms] [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
 		"        [--duration <sec>] [--out <file.ktr>]\n"
 		"  %s trace --pkg <package> <so_name> [--entry <hex_off>] [--no-follow] [--module]\n"
-		"        [--launch] [--once] [--so-path <path>] [--buf-mb <MB>]\n"
+		"        [--launch] [--once] [--no-syms] [--so-path <path>] [--buf-mb <MB>]\n"
 		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n"
 		"  %s trace --uid <uid> <so_name> [--so-path <path>] [--entry <hex_off>]\n"
-		"        [--no-follow] [--module] [--once] [--buf-mb <MB>]\n"
+		"        [--no-follow] [--module] [--once] [--no-syms] [--buf-mb <MB>]\n"
 		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n",
-		prog, prog, prog, prog, prog, prog, prog);
+		prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 static int range_contains(const struct ktrace_config_req *cfg, uint64_t va) {
@@ -121,6 +124,36 @@ static void update_deferred_header(struct kt_trace_file_header *fhdr,
 	}
 }
 
+static void on_deferred_attach(int *header_bound, struct kt_trace_file_header *fhdr,
+	const struct ktrace_config_req *cfg, const struct ktrace_status_rsp *st,
+	struct kt_maps_buf *maps_snap) {
+	*header_bound = 1;
+	update_deferred_header(fhdr, cfg, st);
+	kt_capture_proc_maps(st->resolved_pid, maps_snap);
+	printf("attached pid=%d base=0x%llx entry=0x%llx\n",
+		st->resolved_pid,
+		(unsigned long long)st->resolved_base,
+		(unsigned long long)st->resolved_entry_pc);
+	fflush(stdout);
+}
+
+static int cmd_sym_init(void) {
+	char sym_dir[KT_KSYM_MAX_PATH];
+	int rc;
+
+	rc = kt_symbols_default_dir(sym_dir, sizeof(sym_dir));
+	if (rc != 0) {
+		fprintf(stderr, "resolve sym dir failed: %d\n", rc);
+		return 1;
+	}
+	rc = kt_symbols_init_system(sym_dir);
+	if (rc != 0) {
+		fprintf(stderr, "sym-init failed: %d\n", rc);
+		return 1;
+	}
+	return 0;
+}
+
 static int cmd_trace(int argc, char **argv) {
 	int32_t pid = 0;
 	const char *pkg = NULL;
@@ -131,6 +164,7 @@ static int cmd_trace(int argc, char **argv) {
 	int once_mode = 0;
 	int no_follow = 0;
 	int module_mode = 0;
+	int include_syms = 1;
 	uint32_t buf_mb = 128u;
 	const char *so_name = NULL;
 	const char *so_path = NULL;
@@ -199,6 +233,8 @@ static int cmd_trace(int argc, char **argv) {
 			no_follow = 1;
 		} else if (strcmp(argv[i], "--module") == 0) {
 			module_mode = 1;
+		} else if (strcmp(argv[i], "--no-syms") == 0) {
+			include_syms = 0;
 		} else if (strcmp(argv[i], "--buf-mb") == 0 && i + 1 < argc) {
 			buf_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
 			if (buf_mb < 8u)
@@ -243,12 +279,14 @@ static int cmd_trace(int argc, char **argv) {
 	struct ktrace_config_req cfg;
 	struct kt_trace_file_header fhdr;
 	struct kt_elf_info elf_info;
+	struct kt_maps_buf maps_snap;
 	int has_elf = 0;
 	int rc;
 
 	memset(&cfg, 0, sizeof(cfg));
 	memset(&fhdr, 0, sizeof(fhdr));
 	memset(&elf_info, 0, sizeof(elf_info));
+	memset(&maps_snap, 0, sizeof(maps_snap));
 
 	cfg.max_steps = max_steps;
 	cfg.loop_limit = loop_limit;
@@ -340,6 +378,7 @@ static int cmd_trace(int argc, char **argv) {
 		fhdr.range_count = cfg.range_count;
 		for (uint32_t i = 0; i < cfg.range_count; i++)
 			fhdr.ranges[i] = cfg.ranges[i];
+		kt_capture_proc_maps(pid, &maps_snap);
 	}
 
 	if (once_mode)
@@ -358,6 +397,7 @@ static int cmd_trace(int argc, char **argv) {
 	rc = kt_writer_open(&writer, out_path, drain_cap, chunk_count);
 	if (rc != 0) {
 		fprintf(stderr, "open %s failed: %d\n", out_path, rc);
+		kt_maps_buf_free(&maps_snap);
 		return 1;
 	}
 
@@ -368,6 +408,7 @@ static int cmd_trace(int argc, char **argv) {
 	if (kt_writer_write_header(&writer, &fhdr, sizeof(fhdr)) != 0) {
 		fprintf(stderr, "write header failed\n");
 		kt_writer_finish(&writer, NULL, 0);
+		kt_maps_buf_free(&maps_snap);
 		return 1;
 	}
 
@@ -378,6 +419,7 @@ static int cmd_trace(int argc, char **argv) {
 	if (rc != 0) {
 		fprintf(stderr, "configure failed: %d\n", rc);
 		kt_writer_finish(&writer, NULL, 0);
+		kt_maps_buf_free(&maps_snap);
 		return 1;
 	}
 
@@ -385,6 +427,7 @@ static int cmd_trace(int argc, char **argv) {
 	if (rc != 0) {
 		fprintf(stderr, "start failed: %d\n", rc);
 		kt_writer_finish(&writer, NULL, 0);
+		kt_maps_buf_free(&maps_snap);
 		return 1;
 	}
 
@@ -422,6 +465,7 @@ static int cmd_trace(int argc, char **argv) {
 	if (!cur_buf) {
 		kt_client_stop();
 		kt_writer_finish(&writer, NULL, 0);
+		kt_maps_buf_free(&maps_snap);
 		return 1;
 	}
 
@@ -441,6 +485,11 @@ static int cmd_trace(int argc, char **argv) {
 			&written, &dropped);
 		total_dropped += dropped;
 		if (rc == 0 && written > 0) {
+			if (!header_bound) {
+				struct ktrace_status_rsp st;
+				if (kt_client_status(&st) == 0 && st.resolved_pid > 0)
+					on_deferred_attach(&header_bound, &fhdr, &cfg, &st, &maps_snap);
+			}
 			cur_filled += written;
 			total_bytes += written;
 			idle_polls = 0;
@@ -474,15 +523,8 @@ static int cmd_trace(int argc, char **argv) {
 				struct ktrace_status_rsp st;
 				idle_polls = 0;
 				if (kt_client_status(&st) == 0) {
-					if (!header_bound && st.resolved_pid > 0) {
-						header_bound = 1;
-						update_deferred_header(&fhdr, &cfg, &st);
-						printf("attached pid=%d base=0x%llx entry=0x%llx\n",
-							st.resolved_pid,
-							(unsigned long long)st.resolved_base,
-							(unsigned long long)st.resolved_entry_pc);
-						fflush(stdout);
-					}
+					if (!header_bound && st.resolved_pid > 0)
+						on_deferred_attach(&header_bound, &fhdr, &cfg, &st, &maps_snap);
 					if (!st.running)
 						break;
 				}
@@ -536,17 +578,49 @@ static int cmd_trace(int argc, char **argv) {
 		hdr_update_len = sizeof(fhdr);
 	}
 
+	int32_t final_pid = deferred ? final_st.resolved_pid : pid;
+	if (final_pid > 0)
+		kt_capture_proc_maps(final_pid, &maps_snap);
+
 	int io_rc = kt_writer_finish(&writer, hdr_update, hdr_update_len);
 	if (io_rc != 0)
 		fprintf(stderr, "writer io error: %d\n", io_rc);
 
-	printf("stopped: bytes=%llu steps=%llu dropped=%llu atomic_skips=%llu ext_skips=%llu peak_buf=%uMB\n",
+	struct kt_trailer_stats tstats;
+	memset(&tstats, 0, sizeof(tstats));
+	if (io_rc == 0) {
+		struct kt_trailer_meta meta;
+		char sym_dir[KT_KSYM_MAX_PATH];
+
+		memset(&meta, 0, sizeof(meta));
+		meta.cntfrq = kt_read_cntfrq();
+		meta.total_steps = final_st.total_steps;
+		meta.dropped_records = total_dropped;
+		meta.atomic_skips = final_st.atomic_skips;
+		meta.ext_skips = final_st.ext_skips;
+		meta.cfg_flags = cfg.cfg_flags;
+
+		sym_dir[0] = '\0';
+		if (include_syms)
+			kt_symbols_default_dir(sym_dir, sizeof(sym_dir));
+
+		int tr_rc = kt_trailer_append(out_path, &fhdr, &meta,
+			&maps_snap, sym_dir, include_syms, &tstats);
+		if (tr_rc != 0)
+			fprintf(stderr, "trailer append failed: %d\n", tr_rc);
+	}
+	kt_maps_buf_free(&maps_snap);
+
+	printf("stopped: bytes=%llu steps=%llu dropped=%llu atomic_skips=%llu ext_skips=%llu peak_buf=%uMB maps=%zuB syms=%u(%zuB)\n",
 		(unsigned long long)total_bytes,
 		(unsigned long long)final_st.total_steps,
 		(unsigned long long)total_dropped,
 		(unsigned long long)final_st.atomic_skips,
 		(unsigned long long)final_st.ext_skips,
-		writer.peak_queued * 2u);
+		writer.peak_queued * 2u,
+		tstats.maps_bytes,
+		tstats.sym_libs,
+		tstats.syms_bytes);
 
 	return 0;
 }
@@ -609,6 +683,9 @@ int main(int argc, char **argv) {
 		printf("prepared for unload\n");
 		return 0;
 	}
+
+	if (strcmp(argv[1], "sym-init") == 0)
+		return cmd_sym_init();
 
 	if (strcmp(argv[1], "trace") == 0)
 		return cmd_trace(argc, argv);

@@ -12,8 +12,9 @@ static inline uint64_t input_word(const struct user_pt_regs *frame, uint32_t i) 
 	return i == 31u ? frame->sp : frame->pstate;
 }
 
-void record_emit(struct kt_reg_history *history, uint32_t tid, uint64_t step_count,
-	const struct pt_regs *regs, uint32_t insn, uint16_t flags, int force_full) {
+void record_emit(struct kt_reg_history *history, uint32_t tid,
+	uint32_t invocation_id, uint64_t step_count, const struct pt_regs *regs,
+	uint32_t insn, uint16_t flags, int force_full) {
 	const struct user_pt_regs *cur = &regs->user_regs;
 	uint64_t vals[KTRACE_REG_COUNT];
 	uint64_t mask = 0;
@@ -55,7 +56,7 @@ void record_emit(struct kt_reg_history *history, uint32_t tid, uint64_t step_cou
 	hdr.insn = insn;
 	hdr.cpu = cpu;
 	hdr.flags = flags;
-	hdr.reserved = 0;
+	hdr.invocation_id = invocation_id;
 
 	push_rc = ring_push_record(cpu, &hdr, vals, count);
 	kapi_irq_restore(irq_flags);

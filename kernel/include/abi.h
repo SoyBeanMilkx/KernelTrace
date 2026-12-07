@@ -123,7 +123,7 @@ struct ktrace_record_hdr {
 	uint32_t insn;
 	uint16_t cpu;
 	uint16_t flags;
-	uint32_t reserved;
+	uint32_t invocation_id;
 };
 
 #endif

@@ -1,0 +1,367 @@
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use crate::error::{CortexError, Result};
+use crate::format::elf::MainSoSymbols;
+use crate::format::ksym::KsymTable;
+use crate::format::maps::ProcMaps;
+use crate::format::{
+	KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V1, KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE,
+	KTRACE_MAX_RANGES, KTRACE_RECORD_HDR_SIZE, KTRACE_REG_COUNT, KTRACE_TLV_HDR_SIZE,
+	KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC, KTRACE_TRAILER_VERSION, KT_TLV_MAPS,
+	KT_TLV_META, KT_TLV_SYMS, KtrHeader, KtrTrailer, KtrTrailerFooter, RawRecord, read_cstr,
+	read_i32_le, read_u16_le, read_u32_le, read_u64_le,
+};
+use crate::model::{ResolvedAddr, SymbolLibInfo, TraceSessionInfo, TrailerMetaInfo, VaRange};
+
+const STREAM_BUF_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct KtrFile {
+	pub path: PathBuf,
+	pub file_bytes: u64,
+	pub records_start: u64,
+	pub records_end: u64,
+	pub header: KtrHeader,
+	pub footer: Option<KtrTrailerFooter>,
+	pub trailer: KtrTrailer,
+	pub main_so: Option<MainSoSymbols>,
+}
+
+impl KtrFile {
+	pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+		let path_buf = path.as_ref().to_path_buf();
+		let mut file = File::open(&path_buf)?;
+		let file_bytes = file.metadata()?.len();
+		if file_bytes < KTRACE_HEADER_SIZE as u64 {
+			return Err(CortexError::InvalidFormat("file smaller than ktr header".into()));
+		}
+
+		let mut hdr_buf = [0u8; KTRACE_HEADER_SIZE];
+		file.read_exact(&mut hdr_buf)?;
+		let header = parse_header(&hdr_buf)?;
+
+		let mut footer = None;
+		let mut trailer = KtrTrailer::default();
+		let mut records_end = file_bytes;
+
+		if header.version >= KTRACE_FILE_VERSION_V2
+			&& file_bytes >= (KTRACE_HEADER_SIZE + KTRACE_TRAILER_FOOTER_SIZE) as u64
+		{
+			file.seek(SeekFrom::End(-(KTRACE_TRAILER_FOOTER_SIZE as i64)))?;
+			let mut ftr_buf = [0u8; KTRACE_TRAILER_FOOTER_SIZE];
+			file.read_exact(&mut ftr_buf)?;
+			if let Some(parsed_ftr) = parse_footer(&ftr_buf, file_bytes) {
+				trailer = parse_trailer(&mut file, &parsed_ftr)?;
+				records_end = parsed_ftr.trailer_offset;
+				footer = Some(parsed_ftr);
+			}
+		}
+
+		Ok(Self {
+			path: path_buf,
+			file_bytes,
+			records_start: KTRACE_HEADER_SIZE as u64,
+			records_end,
+			header,
+			footer,
+			trailer,
+			main_so: None,
+		})
+	}
+
+	pub fn attach_main_so<P: AsRef<Path>>(&mut self, so_path: P) -> Result<()> {
+		let syms = MainSoSymbols::load_file(so_path, &self.header.module_name)?;
+		self.main_so = Some(syms);
+		Ok(())
+	}
+
+	pub fn session_info(&self) -> TraceSessionInfo {
+		let total_steps = self
+			.trailer
+			.meta
+			.as_ref()
+			.map(|m| m.total_steps)
+			.unwrap_or(0);
+		TraceSessionInfo {
+			path: self.path.to_string_lossy().into_owned(),
+			version: self.header.version,
+			target_pid: self.header.target_pid,
+			module_name: self.header.module_name.clone(),
+			module_base: self.header.module_base,
+			entry_pc: self.header.entry_pc,
+			total_steps,
+			file_bytes: self.file_bytes,
+			ranges: self.header.ranges.clone(),
+			threads: Vec::new(),
+			is_demo: false,
+			meta: self.trailer.meta.clone(),
+			map_count: self.trailer.maps.len() as u32,
+			sym_libs: self.trailer.sym_libs.clone(),
+			loaded_steps: 0,
+			truncated: false,
+		}
+	}
+
+	pub fn record_stream(&self) -> Result<RecordStream> {
+		let mut file = File::open(&self.path)?;
+		file.seek(SeekFrom::Start(self.records_start))?;
+		Ok(RecordStream {
+			reader: BufReader::with_capacity(STREAM_BUF_BYTES, file),
+			pos: self.records_start,
+			end: self.records_end,
+		})
+	}
+
+	pub fn resolve_va(&self, va: u64) -> ResolvedAddr {
+		if self.header.contains_va(va) {
+			let rel = self.header.offset_of(va);
+			if let Some(main_so) = &self.main_so {
+				if let Some(plt) = main_so.lookup_plt(rel) {
+					return ResolvedAddr {
+						va,
+						module: self.header.module_name.clone(),
+						module_offset: rel,
+						symbol: Some(plt.to_string()),
+						symbol_offset: 0,
+						is_external: true,
+					};
+				}
+				if let Some((name, off)) = main_so.lookup_func(rel) {
+					return ResolvedAddr {
+						va,
+						module: self.header.module_name.clone(),
+						module_offset: rel,
+						symbol: Some(name.to_string()),
+						symbol_offset: off,
+						is_external: false,
+					};
+				}
+			}
+			return ResolvedAddr {
+				va,
+				module: self.header.module_name.clone(),
+				module_offset: rel,
+				symbol: None,
+				symbol_offset: 0,
+				is_external: false,
+			};
+		}
+
+		if let Some(entry) = self.trailer.maps.find(va) {
+			let rel = self.trailer.maps.module_offset(entry, va);
+			let mod_name = if entry.basename.is_empty() {
+				entry.path.clone()
+			} else {
+				entry.basename.clone()
+			};
+			if let Some(hit) = self.trailer.symbols.lookup(&mod_name, rel) {
+				return ResolvedAddr {
+					va,
+					module: mod_name,
+					module_offset: rel,
+					symbol: Some(hit.name.to_string()),
+					symbol_offset: hit.in_sym_offset,
+					is_external: true,
+				};
+			}
+			return ResolvedAddr {
+				va,
+				module: mod_name,
+				module_offset: rel,
+				symbol: None,
+				symbol_offset: 0,
+				is_external: true,
+			};
+		}
+
+		ResolvedAddr {
+			va,
+			module: String::new(),
+			module_offset: 0,
+			symbol: None,
+			symbol_offset: 0,
+			is_external: true,
+		}
+	}
+}
+
+pub struct RecordStream {
+	reader: BufReader<File>,
+	pos: u64,
+	end: u64,
+}
+
+impl RecordStream {
+	pub fn next_record(&mut self, out: &mut RawRecord) -> Result<bool> {
+		if self.pos + KTRACE_RECORD_HDR_SIZE as u64 > self.end {
+			return Ok(false);
+		}
+		let mut hdr = [0u8; KTRACE_RECORD_HDR_SIZE];
+		self.reader.read_exact(&mut hdr)?;
+		self.pos += KTRACE_RECORD_HDR_SIZE as u64;
+
+		let reg_mask = read_u64_le(&hdr, 0x10);
+		let reg_count = reg_mask.count_ones() as usize;
+		if reg_count > KTRACE_REG_COUNT {
+			return Err(CortexError::InvalidFormat(format!(
+				"corrupt reg_mask=0x{reg_mask:016x} at offset {}",
+				self.pos - KTRACE_RECORD_HDR_SIZE as u64
+			)));
+		}
+		let payload_bytes = (reg_count * 8) as u64;
+		if self.pos + payload_bytes > self.end {
+			return Ok(false);
+		}
+
+		out.timestamp = read_u64_le(&hdr, 0x00);
+		out.pc = read_u64_le(&hdr, 0x08);
+		out.reg_mask = reg_mask;
+		out.tid = read_u32_le(&hdr, 0x18);
+		out.insn = read_u32_le(&hdr, 0x1C);
+		out.cpu = read_u16_le(&hdr, 0x20);
+		out.flags = read_u16_le(&hdr, 0x22);
+		out.invocation_id = read_u32_le(&hdr, 0x24);
+		out.reg_count = reg_count as u8;
+
+		if reg_count > 0 {
+			let mut raw_bytes = [0u8; KTRACE_REG_COUNT * 8];
+			let slice = &mut raw_bytes[..reg_count * 8];
+			self.reader.read_exact(slice)?;
+			self.pos += payload_bytes;
+			for i in 0..reg_count {
+				out.reg_vals[i] = read_u64_le(slice, i * 8);
+			}
+		}
+
+		Ok(true)
+	}
+
+	pub fn position(&self) -> u64 {
+		self.pos
+	}
+}
+
+fn parse_header(buf: &[u8; KTRACE_HEADER_SIZE]) -> Result<KtrHeader> {
+	let magic = read_u32_le(buf, 0x00);
+	if magic != KTRACE_FILE_MAGIC {
+		return Err(CortexError::InvalidFormat(format!(
+			"invalid ktr magic: 0x{magic:08x}"
+		)));
+	}
+	let version = read_u32_le(buf, 0x04);
+	if version != KTRACE_FILE_VERSION_V1 && version != KTRACE_FILE_VERSION_V2 {
+		return Err(CortexError::InvalidFormat(format!(
+			"unsupported ktr version: {version}"
+		)));
+	}
+	let target_pid = read_i32_le(buf, 0x08);
+	let range_count = (read_u32_le(buf, 0x0C) as usize).min(KTRACE_MAX_RANGES);
+	let module_base = read_u64_le(buf, 0x10);
+	let entry_pc = read_u64_le(buf, 0x18);
+	let module_name = read_cstr(&buf[0x20..0xA0]);
+
+	let mut ranges = Vec::with_capacity(range_count);
+	for i in 0..range_count {
+		let off = 0xA0 + i * 16;
+		ranges.push(VaRange {
+			start: read_u64_le(buf, off),
+			end: read_u64_le(buf, off + 8),
+		});
+	}
+
+	Ok(KtrHeader {
+		magic,
+		version,
+		target_pid,
+		module_base,
+		entry_pc,
+		module_name,
+		ranges,
+	})
+}
+
+fn parse_footer(buf: &[u8; KTRACE_TRAILER_FOOTER_SIZE], file_bytes: u64) -> Option<KtrTrailerFooter> {
+	let trailer_offset = read_u64_le(buf, 0x00);
+	let trailer_size = read_u64_le(buf, 0x08);
+	let tlv_count = read_u32_le(buf, 0x10);
+	let flags = read_u32_le(buf, 0x14);
+	let magic = read_u32_le(buf, 0x18);
+	let version = read_u32_le(buf, 0x1C);
+
+	if magic != KTRACE_TRAILER_MAGIC || version != KTRACE_TRAILER_VERSION {
+		return None;
+	}
+	if trailer_offset < KTRACE_HEADER_SIZE as u64 {
+		return None;
+	}
+	if trailer_size < KTRACE_TRAILER_FOOTER_SIZE as u64 {
+		return None;
+	}
+	if trailer_offset.checked_add(trailer_size)? != file_bytes {
+		return None;
+	}
+
+	Some(KtrTrailerFooter {
+		trailer_offset,
+		trailer_size,
+		tlv_count,
+		flags,
+		magic,
+		version,
+	})
+}
+
+fn parse_trailer(file: &mut File, footer: &KtrTrailerFooter) -> Result<KtrTrailer> {
+	let tlv_bytes = (footer.trailer_size - KTRACE_TRAILER_FOOTER_SIZE as u64) as usize;
+	file.seek(SeekFrom::Start(footer.trailer_offset))?;
+	let mut buf = vec![0u8; tlv_bytes];
+	file.read_exact(&mut buf)?;
+
+	let mut trailer = KtrTrailer::default();
+	let mut pos = 0usize;
+
+	while pos + KTRACE_TLV_HDR_SIZE <= buf.len() {
+		let tlv_type = read_u32_le(&buf, pos);
+		let tlv_len = read_u32_le(&buf, pos + 4) as usize;
+		pos += KTRACE_TLV_HDR_SIZE;
+		if pos + tlv_len > buf.len() {
+			break;
+		}
+		let payload = &buf[pos..pos + tlv_len];
+		pos += tlv_len;
+
+		match tlv_type {
+			KT_TLV_META if payload.len() >= 48 => {
+				trailer.meta = Some(TrailerMetaInfo {
+					cntfrq: read_u64_le(payload, 0x00),
+					total_steps: read_u64_le(payload, 0x08),
+					dropped_records: read_u64_le(payload, 0x10),
+					atomic_skips: read_u64_le(payload, 0x18),
+					ext_skips: read_u64_le(payload, 0x20),
+					cfg_flags: read_u32_le(payload, 0x28),
+				});
+			}
+			KT_TLV_MAPS => {
+				let text = String::from_utf8_lossy(payload).into_owned();
+				trailer.maps = ProcMaps::parse(&text);
+				trailer.maps_raw = Some(text);
+			}
+			KT_TLV_SYMS => {
+				if let Ok(table) = KsymTable::parse(payload) {
+					trailer.sym_libs.push(SymbolLibInfo {
+						so_name: table.so_name.clone(),
+						sym_count: table.len() as u32,
+						bytes: payload.len() as u32,
+					});
+					trailer.symbols.insert(table);
+					trailer.raw_sym_blobs.push(payload.to_vec());
+				}
+			}
+			_ => {}
+		}
+	}
+
+	Ok(trailer)
+}
