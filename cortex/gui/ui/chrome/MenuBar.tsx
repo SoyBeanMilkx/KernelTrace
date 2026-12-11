@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../lib/format";
 import { isTauriRuntime } from "../lib/client";
 import { PanelId, TraceSessionInfo } from "../lib/types";
+import { WindowControls } from "./WindowControls";
 
 export interface MenuBarProps {
 	session?: TraceSessionInfo;
@@ -46,7 +47,10 @@ const PANEL_LABELS: { id: PanelId; label: string }[] = [
 export function MenuBar(props: MenuBarProps) {
 	const { session } = props;
 	const entryOffset = session ? BigInt(session.entry_pc) - BigInt(session.module_base) : 0n;
-	const macTitleBar = isTauriRuntime() && navigator.platform.startsWith("Mac");
+	const isTauri = isTauriRuntime();
+	const macTitleBar = isTauri && navigator.platform.startsWith("Mac");
+	const winTitleBar = isTauri && !macTitleBar && /Win/i.test(navigator.platform || navigator.userAgent);
+	const customTitleBar = macTitleBar || winTitleBar;
 	const [openMenu, setOpenMenu] = useState<MenuKey | null>(null);
 	const [keyboardMenu, setKeyboardMenu] = useState(false);
 	const barRef = useRef<HTMLDivElement>(null);
@@ -135,7 +139,8 @@ export function MenuBar(props: MenuBarProps) {
 	return (
 		<header
 			ref={barRef}
-			data-tauri-drag-region={macTitleBar ? "true" : undefined}
+			data-tauri-drag-region={customTitleBar ? "true" : undefined}
+			data-titlebar={macTitleBar ? "mac" : winTitleBar ? "win" : undefined}
 			className="app-bar relative z-40 flex shrink-0 items-center justify-between gap-4 px-4 text-xs"
 		>
 			<div className="flex select-none items-center gap-1">
@@ -197,16 +202,25 @@ export function MenuBar(props: MenuBarProps) {
 				})}
 			</div>
 
-			{session && <div className="session-meta flex min-w-0 items-center gap-3 font-mono-code text-[11px]">
-				<FileBox size={14} aria-hidden="true" /><span className="session-module truncate font-medium">
-					{session.module_name || "unknown.so"}
-				</span>
-				<span>PID {session.target_pid}</span>
-				<span className="hidden lg:inline">entry +0x{(entryOffset > 0n ? entryOffset : 0n).toString(16)}</span>
-				<span className="hidden md:inline">
-					{formatBytes(session.file_bytes)}
-				</span>
-			</div>}
+			<div
+				data-tauri-drag-region={customTitleBar ? "true" : undefined}
+				className="flex h-full min-w-0 items-center gap-3"
+			>
+				{session && <div
+					data-tauri-drag-region={customTitleBar ? "true" : undefined}
+					className="session-meta flex min-w-0 select-none items-center gap-3 font-mono-code text-[11px]"
+				>
+					<FileBox size={14} aria-hidden="true" /><span className="session-module truncate font-medium">
+						{session.module_name || "unknown.so"}
+					</span>
+					<span>PID {session.target_pid}</span>
+					<span className="hidden lg:inline">entry +0x{(entryOffset > 0n ? entryOffset : 0n).toString(16)}</span>
+					<span className="hidden md:inline">
+						{formatBytes(session.file_bytes)}
+					</span>
+				</div>}
+				{winTitleBar && <WindowControls />}
+			</div>
 		</header>
 	);
 }

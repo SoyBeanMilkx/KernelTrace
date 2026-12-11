@@ -15,6 +15,17 @@ fn main() {
 		.manage(AppState::default())
 		.manage(taint::Jobs::default())
 		.plugin(tauri_plugin_dialog::init())
+		.setup(|_app| {
+			#[cfg(target_os = "windows")]
+			{
+				use tauri::Manager;
+				if let Some(window) = _app.get_webview_window("main") {
+					let _ = window.set_decorations(false);
+					let _ = window.set_shadow(true);
+				}
+			}
+			Ok(())
+		})
 		.invoke_handler(tauri::generate_handler![
 			inspect_ktr_event,
 			attach_so_image,
