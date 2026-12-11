@@ -10,21 +10,14 @@
 #include <sys/syscall.h>
 #endif
 
-static void writer_trim_page_cache(struct kt_async_writer *w) {
-#if defined(__linux__) || defined(__ANDROID__)
+static void writer_start_writeback(struct kt_async_writer *w) {
+#if defined(SYS_sync_file_range)
 	uint64_t end = w->written_bytes & ~4095ULL;
 
-	if (end <= w->synced_off || end - w->synced_off < KT_WRITER_DROP_WINDOW)
+	if (end <= w->synced_off || end - w->synced_off < KT_WRITER_WRITEBACK_WINDOW)
 		return;
-	if (w->synced_off > w->dropped_off) {
-		posix_fadvise(w->fd, (off_t)w->dropped_off,
-			(off_t)(w->synced_off - w->dropped_off), POSIX_FADV_DONTNEED);
-		w->dropped_off = w->synced_off;
-	}
-#if defined(SYS_sync_file_range)
 	syscall(SYS_sync_file_range, w->fd, (off_t)w->synced_off,
 		(off_t)(end - w->synced_off), (unsigned int)KT_SYNC_RANGE_WRITE);
-#endif
 	w->synced_off = end;
 #else
 	(void)w;
@@ -93,7 +86,7 @@ static void *writer_thread_fn(void *arg) {
 			err = write_all_fd(w->fd, buf, len);
 			if (err == 0) {
 				w->written_bytes += len;
-				writer_trim_page_cache(w);
+				writer_start_writeback(w);
 			}
 		}
 
