@@ -8,6 +8,7 @@ use crate::format::{read_cstr, read_u16_le, read_u32_le, read_u64_le};
 
 const ELF_EM_AARCH64: u16 = 183;
 const PT_LOAD: u32 = 1;
+const PF_W: u32 = 2;
 const SHT_SYMTAB: u32 = 2;
 const SHT_RELA: u32 = 4;
 const SHT_DYNSYM: u32 = 11;
@@ -26,19 +27,25 @@ struct SectionHeader {
 	sh_entsize: u64,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct MainSoSymbols {
-	pub functions: Option<KsymTable>,
-	pub plt_stubs: HashMap<u64, String>,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StaticSegment {
+	pub offset: u64,
+	pub bytes: Vec<u8>,
 }
 
-impl MainSoSymbols {
-	pub fn load_file<P: AsRef<Path>>(path: P, module_name: &str) -> Result<Self> {
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct StaticImage {
+	pub read_only: Vec<StaticSegment>,
+	pub writable: Vec<StaticSegment>,
+}
+
+impl StaticImage {
+	pub fn load(path: &Path) -> Result<Self> {
 		let data = fs::read(path)?;
-		Self::parse(&data, module_name)
+		Ok(Self::parse(&data)?.1)
 	}
 
-	pub fn parse(data: &[u8], module_name: &str) -> Result<Self> {
+	fn parse(data: &[u8]) -> Result<(u64, Self)> {
 		if data.len() < 64 || &data[0..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
 			return Err(CortexError::InvalidFormat("not an ELF64 LE file".into()));
 		}
@@ -49,22 +56,49 @@ impl MainSoSymbols {
 			)));
 		}
 		let e_phoff = read_u64_le(data, 32) as usize;
-		let e_shoff = read_u64_le(data, 40) as usize;
 		let e_phentsize = read_u16_le(data, 54) as usize;
 		let e_phnum = read_u16_le(data, 56) as usize;
+		let min_vaddr = parse_min_load_vaddr(data, e_phoff, e_phentsize, e_phnum);
+		Ok((min_vaddr, parse_static_segments(data, e_phoff, e_phentsize, e_phnum, min_vaddr)))
+	}
+
+	pub fn segments(&self) -> impl Iterator<Item = &StaticSegment> {
+		self.read_only.iter().chain(&self.writable)
+	}
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MainSoSymbols {
+	pub functions: Option<KsymTable>,
+	pub plt_stubs: HashMap<u64, String>,
+	pub static_segments: StaticImage,
+}
+
+impl MainSoSymbols {
+	pub fn load_file<P: AsRef<Path>>(path: P, module_name: &str) -> Result<Self> {
+		let data = fs::read(path)?;
+		Self::parse(&data, module_name)
+	}
+
+	pub fn parse(data: &[u8], module_name: &str) -> Result<Self> {
+		let (min_vaddr, static_segments) = StaticImage::parse(data)?;
+		let e_shoff = read_u64_le(data, 40) as usize;
 		let e_shentsize = read_u16_le(data, 58) as usize;
 		let e_shnum = read_u16_le(data, 60) as usize;
 		let e_shstrndx = read_u16_le(data, 62) as usize;
 
-		let min_vaddr = parse_min_load_vaddr(data, e_phoff, e_phentsize, e_phnum);
+
 		if e_shoff == 0 || e_shnum == 0 || e_shentsize < 64 {
-			return Ok(Self::default());
+			return Ok(Self {
+				static_segments,
+				..Self::default()
+			});
 		}
 
 		let mut shdrs = Vec::with_capacity(e_shnum);
 		for i in 0..e_shnum {
 			let off = e_shoff.saturating_add(i * e_shentsize);
-			if off + 64 > data.len() {
+			if off.saturating_add(64) > data.len() {
 				break;
 			}
 			shdrs.push(SectionHeader {
@@ -164,6 +198,7 @@ impl MainSoSymbols {
 		Ok(Self {
 			functions,
 			plt_stubs,
+			static_segments,
 		})
 	}
 
@@ -203,7 +238,7 @@ fn parse_min_load_vaddr(data: &[u8], phoff: usize, phentsize: usize, phnum: usiz
 	let mut min_va: Option<u64> = None;
 	for i in 0..phnum {
 		let off = phoff.saturating_add(i * phentsize);
-		if off + 56 > data.len() {
+		if off.saturating_add(56) > data.len() {
 			break;
 		}
 		if read_u32_le(data, off) == PT_LOAD {
@@ -215,6 +250,44 @@ fn parse_min_load_vaddr(data: &[u8], phoff: usize, phentsize: usize, phnum: usiz
 		}
 	}
 	min_va.unwrap_or(0)
+}
+
+fn parse_static_segments(
+	data: &[u8],
+	phoff: usize,
+	phentsize: usize,
+	phnum: usize,
+	min_vaddr: u64,
+) -> StaticImage {
+	let mut out = StaticImage::default();
+	if phoff == 0 || phnum == 0 || phentsize < 56 {
+		return out;
+	}
+	for i in 0..phnum {
+		let off = phoff.saturating_add(i * phentsize);
+		if off.saturating_add(56) > data.len() {
+			break;
+		}
+		if read_u32_le(data, off) != PT_LOAD {
+			continue;
+		}
+		let p_flags = read_u32_le(data, off + 4);
+		let segments = if p_flags & PF_W == 0 { &mut out.read_only } else { &mut out.writable };
+		let p_offset = read_u64_le(data, off + 8) as usize;
+		let p_vaddr = read_u64_le(data, off + 16);
+		let p_filesz = read_u64_le(data, off + 32) as usize;
+		let Some(end) = p_offset.checked_add(p_filesz) else {
+			continue;
+		};
+		if p_filesz == 0 || end > data.len() || p_vaddr < min_vaddr {
+			continue;
+		}
+		segments.push(StaticSegment {
+			offset: p_vaddr - min_vaddr,
+			bytes: data[p_offset..end].to_vec(),
+		});
+	}
+	out
 }
 
 fn parse_rela_plt(
@@ -241,12 +314,11 @@ fn parse_rela_plt(
 			let r_info = read_u64_le(bytes, off + 8);
 			let r_type = (r_info & 0xffff_ffff) as u32;
 			let r_sym = (r_info >> 32) as usize;
-			if r_type == R_AARCH64_JUMP_SLOT {
-				if let Some(sym_name) = dynsym_names.get(r_sym) {
-					if !sym_name.is_empty() {
-						got_map.insert(r_offset, sym_name.clone());
-					}
-				}
+			if r_type == R_AARCH64_JUMP_SLOT
+				&& let Some(sym_name) = dynsym_names.get(r_sym)
+				&& !sym_name.is_empty()
+			{
+				got_map.insert(r_offset, sym_name.clone());
 			}
 		}
 	}
@@ -277,18 +349,18 @@ fn parse_plt_stubs(
 			let insn = read_u32_le(bytes, i * 4);
 			if let Some((rd, page)) = decode_adrp(pc, insn) {
 				let next = read_u32_le(bytes, (i + 1) * 4);
-				if let Some((rn, imm)) = decode_ldr_uimm64(next) {
-					if rn == rd {
-						let got_va = page.wrapping_add(imm);
-						if let Some(sym_name) = got_to_name.get(&got_va) {
-							let stub_pc = if i > 0 && is_bti(read_u32_le(bytes, (i - 1) * 4)) {
-								pc - 4
-							} else {
-								pc
-							};
-							if stub_pc >= min_vaddr {
-								stubs.insert(stub_pc - min_vaddr, format!("{sym_name}@plt"));
-							}
+				if let Some((rn, imm)) = decode_ldr_uimm64(next)
+					&& rn == rd
+				{
+					let got_va = page.wrapping_add(imm);
+					if let Some(sym_name) = got_to_name.get(&got_va) {
+						let stub_pc = if i > 0 && is_bti(read_u32_le(bytes, (i - 1) * 4)) {
+							pc - 4
+						} else {
+							pc
+						};
+						if stub_pc >= min_vaddr {
+							stubs.insert(stub_pc - min_vaddr, format!("{sym_name}@plt"));
 						}
 					}
 				}

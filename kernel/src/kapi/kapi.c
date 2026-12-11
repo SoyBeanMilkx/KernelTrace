@@ -11,6 +11,7 @@
 
 static struct kt_kapi_ctx g_kapi;
 static uint64_t g_cpu_mpidr_map[KT_MAX_CPU_MAP];
+static uint8_t g_mpidr_fast[KT_MPIDR_FAST_SIZE];
 
 static void *lookup_pair(const char *first, const char *second) {
 	void *addr = (void *)kallsyms_lookup_name(first);
@@ -79,6 +80,7 @@ static int resolve_symbols(void) {
 int kapi_init(void) {
 	memset(&g_kapi, 0, sizeof(g_kapi));
 	memset(g_cpu_mpidr_map, 0, sizeof(g_cpu_mpidr_map));
+	memset(g_mpidr_fast, 0xff, sizeof(g_mpidr_fast));
 
 	g_kapi.kernel_version = kver;
 	g_kapi.pid_offset = task_struct_offset.pid_offset;
@@ -106,10 +108,17 @@ int kapi_init(void) {
 		return -ENOENT;
 	}
 
+	const uint32_t *nr_cpus_ptr = (const uint32_t *)kallsyms_lookup_name("nr_cpu_ids");
+	uint32_t nr_cpus = nr_cpus_ptr ? *nr_cpus_ptr : KT_MAX_CPU_MAP;
+
+	if (!nr_cpus || nr_cpus > KT_MAX_CPU_MAP)
+		nr_cpus = KT_MAX_CPU_MAP;
+	g_kapi.cpu_count = nr_cpus;
+
 	g_kapi.ready = 1;
-	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d btf=%d\n",
+	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d btf=%d cpus=%u\n",
 		g_kapi.kernel_version, g_kapi.pid_offset,
-		g_kapi.tgid_offset, g_kapi.btf.ready);
+		g_kapi.tgid_offset, g_kapi.btf.ready, g_kapi.cpu_count);
 	return 0;
 }
 
@@ -120,6 +129,10 @@ void kapi_exit(void) {
 
 const struct kt_kapi_ctx *kapi_get(void) {
 	return &g_kapi;
+}
+
+uint32_t kapi_cpu_count(void) {
+	return g_kapi.cpu_count ? g_kapi.cpu_count : KT_MAX_CPU_MAP;
 }
 
 int32_t kapi_task_pid(const struct task_struct *task) {
@@ -144,18 +157,33 @@ int32_t kapi_task_tgid(const struct task_struct *task) {
 	return -1;
 }
 
+static inline uint64_t untag_user_addr(uint64_t uaddr) {
+	return (uaddr & (1ULL << 55)) ?
+		(uaddr | 0xff00000000000000ULL) :
+		(uaddr & 0x00ffffffffffffffULL);
+}
+
 int kapi_read_user_u32_nofault(uint64_t uaddr, uint32_t *out_val) {
 	if (!out_val || !g_kapi.syms.copy_from_user_nofault)
 		return -ENOSYS;
-	return (int)g_kapi.syms.copy_from_user_nofault(out_val, (const void *)uaddr,
-		sizeof(*out_val));
+	return (int)g_kapi.syms.copy_from_user_nofault(out_val,
+		(const void *)untag_user_addr(uaddr), sizeof(*out_val));
 }
 
 int kapi_read_user_u64_nofault(uint64_t uaddr, uint64_t *out_val) {
 	if (!out_val || !g_kapi.syms.copy_from_user_nofault)
 		return -ENOSYS;
-	return (int)g_kapi.syms.copy_from_user_nofault(out_val, (const void *)uaddr,
-		sizeof(*out_val));
+	return (int)g_kapi.syms.copy_from_user_nofault(out_val,
+		(const void *)untag_user_addr(uaddr), sizeof(*out_val));
+}
+
+int kapi_read_user_nofault(uint64_t uaddr, void *dst, size_t len) {
+	if (!dst || !len)
+		return -EINVAL;
+	if (!g_kapi.syms.copy_from_user_nofault)
+		return -ENOSYS;
+	return (int)g_kapi.syms.copy_from_user_nofault(dst,
+		(const void *)untag_user_addr(uaddr), len);
 }
 
 void kapi_enable_single_step(struct task_struct *task) {
@@ -179,13 +207,13 @@ void kapi_vfree(const void *addr) {
 		g_kapi.syms.vfree(addr);
 }
 
-void *kapi_memdup_user(const void *src, size_t len) {
+static void *kapi_memdup_user(const void *src, size_t len) {
 	if (!g_kapi.syms.memdup_user || !src || !len)
 		return 0;
 	return g_kapi.syms.memdup_user(src, len);
 }
 
-void kapi_kvfree(const void *addr) {
+static void kapi_kvfree(const void *addr) {
 	if (addr && g_kapi.syms.kvfree)
 		g_kapi.syms.kvfree(addr);
 }
@@ -232,22 +260,39 @@ void kapi_spin_unlock_irqrestore(struct kt_spinlock *lock, unsigned long flags) 
 
 uint16_t kapi_cpu_id(void) {
 	uint64_t mpidr;
+	uint64_t aff;
+	uint64_t key;
 	uint16_t i;
+	int fast_ok;
+	uint8_t fast_idx = 0;
 
 	asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-	uint64_t key = (mpidr & 0x00ffffffULL) | (1ULL << 63);
+	aff = mpidr & 0x00ffffffULL;
+	fast_ok = (aff & 0x00fff0f0ULL) == 0;
+	if (__builtin_expect(fast_ok, 1)) {
+		uint8_t mapped;
+		fast_idx = (uint8_t)((aff & 0x0fu) | ((aff >> 4) & 0xf0u));
+		mapped = __atomic_load_n(&g_mpidr_fast[fast_idx], __ATOMIC_RELAXED);
+		if (__builtin_expect(mapped < KT_MAX_CPU_MAP, 1))
+			return mapped;
+	}
 
+	key = aff | (1ULL << 63);
 	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
 		uint64_t cur = __atomic_load_n(&g_cpu_mpidr_map[i], __ATOMIC_ACQUIRE);
-		if (cur == key)
+		if (cur == key) {
+			if (fast_ok)
+				__atomic_store_n(&g_mpidr_fast[fast_idx], (uint8_t)i, __ATOMIC_RELAXED);
 			return i;
+		}
 		if (cur == 0) {
 			uint64_t expected = 0;
 			if (__atomic_compare_exchange_n(&g_cpu_mpidr_map[i], &expected, key,
-				0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || expected == key) {
+				if (fast_ok)
+					__atomic_store_n(&g_mpidr_fast[fast_idx], (uint8_t)i, __ATOMIC_RELAXED);
 				return i;
-			if (expected == key)
-				return i;
+			}
 		}
 	}
 	return (uint16_t)((mpidr ^ (mpidr >> 8)) & (KT_MAX_CPU_MAP - 1u));

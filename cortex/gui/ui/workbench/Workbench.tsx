@@ -1,13 +1,15 @@
 import {
 	DockviewApi,
 	DockviewReact,
+	DockviewDefaultTab,
+	type IDockviewPanelHeaderProps,
 	DockviewReadyEvent,
 	IDockviewHeaderActionsProps,
 	IDockviewPanelProps,
 	themeLight,
 } from "dockview-react";
-import { PictureInPicture2 } from "lucide-react";
-import { useCallback, useEffect, useImperativeHandle, useRef } from "react";
+import { Binary, Braces, CaseSensitive, Cpu, GitFork, ListTree, PictureInPicture2 } from "lucide-react";
+import { memo, useCallback, useEffect, useImperativeHandle, useRef, useSyncExternalStore } from "react";
 import {
 	addPanelAtDefaultSlot,
 	applyDefaultLayout,
@@ -20,9 +22,13 @@ import { PanelId } from "../lib/types";
 import { CallGraphPanel } from "../panels/CallGraphPanel";
 import { CallTreePanel } from "../panels/CallTreePanel";
 import { RegisterPanel } from "../panels/RegisterPanel";
+import { StringsPanel } from "../panels/StringsPanel";
 import { TracePanel } from "../panels/TracePanel";
+import { useMemorySnapshot } from "../panels/memory/useMemorySnapshot";
 import { MemoryPanel } from "../panels/memory/MemoryPanel";
-import { useTrace } from "../state/trace";
+import { LibraryFoldingProvider } from "../state/libraryFolding";
+import { useCallPanels, useInstruction, useMemoryPanel, useSessionPanel, useTraceView } from "../state/panelContexts";
+import { useTabMotion } from "./useTabMotion";
 
 export interface WorkbenchHandle {
 	togglePanel: (id: PanelId) => void;
@@ -34,19 +40,23 @@ export interface WorkbenchHandle {
 
 interface WorkbenchProps {
 	ref?: React.Ref<WorkbenchHandle>;
+	ready: boolean;
 	rememberLayout: boolean;
 	onPanelsChange: (open: Record<PanelId, boolean>) => void;
 	onNotify: (msg: string) => void;
 }
 
 function CallTreeDockPanel(_props: IDockviewPanelProps) {
-	const store = useTrace();
+	const store = useCallPanels();
+	const { workspace } = useSessionPanel();
 	return (
 		<CallTreePanel
-			threads={store.workspace.session.threads}
+			key={workspace.file?.id ?? "demo"}
+			threads={workspace.session.threads}
 			activeTid={store.activeTid}
-			nodes={store.callGraph.nodes}
-			selectedCallId={store.selectedCallId}
+			source={store.callRows}
+			fileId={workspace.file?.id}
+			demoNodes={store.activeTid === null ? undefined : workspace.callGraphsByTid[store.activeTid]?.nodes}
 			selectedCall={store.selectedCall}
 			onSelectTid={store.setActiveTid}
 			onSelectCall={store.selectCall}
@@ -56,60 +66,100 @@ function CallTreeDockPanel(_props: IDockviewPanelProps) {
 }
 
 function TraceDockPanel(_props: IDockviewPanelProps) {
-	const store = useTrace();
+	const store = useTraceView();
+	const { selectedCall, selectCall } = useCallPanels();
+	const { focusMemory, setStatusMessage } = useSessionPanel();
 	return (
 		<TracePanel
-			rows={store.filteredSteps}
+			rows={store.traceRows}
+			ordinal={store.rowOrdinal}
+			stepNavigation={store.stepNavigation}
+			searching={store.searching}
+			stepCount={store.stepCount}
+			onJump={store.jumpToStep}
 			selectedStep={store.selectedStep}
-			selectedCall={store.selectedCall}
+			selectedCall={selectedCall}
 			filterKind={store.filterKind}
 			searchQuery={store.searchQuery}
-			onSelectStep={store.setSelectedStep}
+			onSelectRow={store.selectRow}
+			onError={setStatusMessage}
 			onFilterChange={store.setFilterKind}
 			onSearchChange={store.setSearchQuery}
-			onClearCallScope={() => store.selectCall(null, false)}
-			onInspectMemory={(addr, size) => store.focusMemory(addr, size)}
+			onClearCallScope={() => selectCall(null)}
+			onInspectMemory={(addr, size) => focusMemory(addr, size)}
 		/>
 	);
 }
 
 function CallGraphDockPanel(_props: IDockviewPanelProps) {
-	const store = useTrace();
+	const store = useCallPanels();
+	const { workspace } = useSessionPanel();
 	return (
 		<CallGraphPanel
-			graph={store.callGraph}
-			selectedCallId={store.selectedCallId}
-			onSelectCall={(id) => store.selectCall(id, true)}
+			source={store.callRows}
+			selectedCall={store.selectedCall}
+			fileId={workspace.file?.id}
+			tid={store.activeTid}
+			demoNodes={store.activeTid === null ? undefined : workspace.callGraphsByTid[store.activeTid]?.nodes}
+			onSelectCall={store.selectCall}
 		/>
 	);
 }
 
 function RegistersDockPanel(_props: IDockviewPanelProps) {
-	const store = useTrace();
+	const { workspace, focusMemory } = useSessionPanel();
+	const { selectedRow, currentRow, selectedStep, pending } = useInstruction();
 	return (
 		<RegisterPanel
-			row={store.selectedRow}
-			onInspectMemory={(addr, size) => store.focusMemory(addr, size)}
+			fileId={workspace.file?.id}
+			row={selectedRow}
+			selectedStep={selectedStep} pending={pending}
+			onInspectMemory={currentRow ? focusMemory : undefined}
 		/>
 	);
 }
 
-function MemoryDockPanel(_props: IDockviewPanelProps) {
-	const store = useTrace();
+function MemoryDockPanel({ api }: IDockviewPanelProps) {
+	const subscribe = useCallback((notify: () => void) => {
+		const listener = api.onDidVisibilityChange(notify);
+		return () => listener.dispose();
+	}, [api]);
+	const visible = useSyncExternalStore(subscribe, () => api.isVisible);
+	const store = useMemoryPanel();
+	const { workspace, focusMemory } = useSessionPanel();
+	const { currentRow, selectedStep } = useInstruction(visible && !store.memoryImage);
+	const snapshot = useMemorySnapshot(visible, selectedStep);
 	return (
 		<MemoryPanel
-			snapshot={store.memorySnapshot}
-			segments={store.workspace.memorySegments}
-			row={store.selectedRow}
+			snapshot={snapshot}
+			segments={workspace.memorySegments}
+			row={currentRow}
 			baseAddr={store.memoryBase}
+			rows={store.memoryRows}
+			onRowsChange={store.setMemoryRows}
 			highlight={store.memoryHighlight}
-			onFocusMemory={store.focusMemory}
+			image={store.memoryImage}
+			onExitImage={() => { store.setMemoryImage(false); store.clearMemoryHighlight(); }}
+			onFocusMemory={(addr, length, kind) => focusMemory(addr, length, kind, store.memoryImage)}
 			onClearHighlight={store.clearMemoryHighlight}
 		/>
 	);
 }
 
+const workbenchTheme = { ...themeLight, gap: 6 };
+const tabIcons = { calltree: ListTree, trace: Braces, callgraph: GitFork, registers: Cpu, memory: Binary, strings: CaseSensitive };
+
+function PanelTab(props: IDockviewPanelHeaderProps) {
+	const Icon = tabIcons[props.api.id as PanelId];
+	return <div className="panel-tab">
+		{Icon && <Icon size={14} strokeWidth={1.7} aria-hidden="true" />}
+		<DockviewDefaultTab {...props} />
+		<span className="panel-tab-indicator" aria-hidden="true" />
+	</div>;
+}
+
 function GroupHeaderActions(props: IDockviewHeaderActionsProps) {
+	useTabMotion(props.activePanel);
 	if (props.group.api.location.type === "floating") {
 		return null;
 	}
@@ -129,14 +179,14 @@ function GroupHeaderActions(props: IDockviewHeaderActionsProps) {
 
 	return (
 		<div className="flex h-full items-center pr-1.5">
-			<button
+			<md-icon-button
 				type="button"
 				onClick={handleFloat}
 				title="Float panel"
-				className="flex h-5 w-5 items-center justify-center rounded-xs text-[#6b7280] hover:bg-[#e3e8f0] hover:text-[#111827]"
+				aria-label="Float panel"
 			>
 				<PictureInPicture2 className="h-3.5 w-3.5" />
-			</button>
+			</md-icon-button>
 		</div>
 	);
 }
@@ -147,10 +197,12 @@ const DOCK_COMPONENTS: Record<string, React.FunctionComponent<IDockviewPanelProp
 	callgraph: CallGraphDockPanel,
 	registers: RegistersDockPanel,
 	memory: MemoryDockPanel,
+	strings: StringsPanel,
 };
 
-export function Workbench({
+export const Workbench = memo(function Workbench({
 	ref,
+	ready,
 	rememberLayout,
 	onPanelsChange,
 	onNotify,
@@ -243,15 +295,18 @@ export function Workbench({
 	}
 
 	return (
-		<div className="cortex-dockview min-h-0 flex-1 overflow-hidden">
-			<DockviewReact
-				theme={themeLight}
-				components={DOCK_COMPONENTS}
-				rightHeaderActionsComponent={GroupHeaderActions}
-				dndStrategy="pointer"
-				floatingGroupBounds="boundedWithinViewport"
-				onReady={handleReady}
-			/>
+		<div data-ready={ready} className="cortex-dockview min-h-0 flex-1 overflow-hidden">
+			<LibraryFoldingProvider>
+				<DockviewReact
+					theme={workbenchTheme}
+					defaultTabComponent={PanelTab}
+					components={DOCK_COMPONENTS}
+					rightHeaderActionsComponent={GroupHeaderActions}
+					dndStrategy="pointer"
+					floatingGroupBounds="boundedWithinViewport"
+					onReady={handleReady}
+				/>
+			</LibraryFoldingProvider>
 		</div>
 	);
-}
+});

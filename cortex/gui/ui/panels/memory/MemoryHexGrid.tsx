@@ -1,135 +1,96 @@
+import { byteAt, rangeBetween, type ByteRange } from "../../references/byteRange";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { type CSSProperties, useLayoutEffect, useRef } from "react";
 import { byteAscii, byteHex, hex64 } from "../../lib/format";
-import { MemorySnapshot } from "../../lib/memory";
+import { BYTES_PER_ROW, MemorySnapshot } from "../../lib/memory";
 import { MemoryHighlight } from "../../lib/types";
 
-interface MemoryHexGridProps {
+interface Props {
+	onSelect: (range: ByteRange) => void;
+	onHistory?: (range: ByteRange) => void;
+	selection: ByteRange | null;
 	snapshot: MemorySnapshot;
-	baseAddr: number;
-	rowsPerPage: number;
-	bytesPerRow: 8 | 16;
+	baseAddr: bigint;
+	rows: number;
 	highlight: MemoryHighlight | null;
 }
 
-export function MemoryHexGrid({
-	snapshot,
-	baseAddr,
-	rowsPerPage,
-	bytesPerRow,
-	highlight,
-}: MemoryHexGridProps) {
-	const rowIndices = Array.from({ length: rowsPerPage }, (_, i) => i);
-	const colIndices = Array.from({ length: bytesPerRow }, (_, i) => i);
-	const hexColWidth = bytesPerRow === 16 ? "w-[388px]" : "w-[190px]";
+const cols = Array.from({ length: BYTES_PER_ROW }, (_, i) => i);
+const groups = [cols.slice(0, 8), cols.slice(8)];
+const MEMORY_ROW_HEIGHT = 20;
+const MEMORY_HEADER_HEIGHT = 24;
 
-	function isHighlighted(addr: number): boolean {
-		if (!highlight) {
-			return false;
-		}
-		return addr >= highlight.addr && addr < highlight.addr + highlight.length;
+export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, onHistory, selection }: Props) {
+	const viewport = useRef<HTMLDivElement>(null);
+	const anchor = useRef<bigint | null>(null);
+	const virtual = useVirtualizer({
+		count: rows,
+		getScrollElement: () => viewport.current,
+		estimateSize: () => MEMORY_ROW_HEIGHT,
+		scrollMargin: MEMORY_HEADER_HEIGHT,
+		overscan: 5,
+	});
+	useLayoutEffect(() => { viewport.current!.scrollTop = 0; }, [baseAddr, highlight]);
+	const addressWidth = hex64(baseAddr + BigInt(rows * BYTES_PER_ROW - 1)).length;
+	function color(addr: bigint, ascii: boolean) {
+		const cell = snapshot.bytes.get(addr);
+		if (selection && addr >= selection.address && addr < selection.address + BigInt(selection.length)) return "bg-chosen text-ink";
+		const highlighted = highlight && addr >= highlight.addr && addr < highlight.addr + BigInt(highlight.length);
+		if (highlighted && highlight.kind === "match") return "bg-match text-on-match";
+		if (cell && snapshot.touchedAtStep.has(addr)) return cell.isWrite ? "memory-write" : "memory-read";
+		if (highlighted) return "bg-chosen text-(color:--md-sys-color-on-secondary-container)";
+		if (!cell) return "text-unobserved";
+		return cell.lastStep === null && !ascii ? "text-muted" : "text-ink";
 	}
-
-	return (
-		<div className="min-w-0 flex-1 overflow-auto px-3 py-1.5 font-mono-code text-[11.5px]">
-			<div className="mb-1 flex items-center text-[10px] font-semibold uppercase text-[#8b919d]">
-				<span className="w-32 shrink-0 tracking-wider">Address</span>
-				<div className={`flex ${hexColWidth} shrink-0 items-center`}>
-					{colIndices.map((c) => {
-						const gap = bytesPerRow === 16 && c === 7 ? "mr-3" : "mr-1";
-						return (
-							<span key={c} className={`inline-block w-[19px] text-center ${gap}`}>
-								{byteHex(c)}
-							</span>
-						);
-					})}
-				</div>
-				<span className="border-l border-transparent pl-2.5 tracking-wider">ASCII</span>
+	return <div ref={viewport}
+		onPointerDown={e => { if (e.button === 0) anchor.current = byteAt(e.target); }}
+		onPointerCancel={() => { anchor.current = null; }}
+		onPointerUp={e => {
+			if (e.button !== 0) return;
+			const end = byteAt(e.target);
+			if (onHistory && anchor.current !== null && end !== null) onSelect(rangeBetween(anchor.current, end));
+			anchor.current = null;
+		}}
+		onContextMenu={e => {
+			const address = byteAt(e.target);
+			if (!onHistory || address === null) return;
+			e.preventDefault();
+			const range = selection && address >= selection.address && address < selection.address + BigInt(selection.length)
+				? selection : { address, length: 1 };
+			onSelect(range);
+			onHistory(range);
+		}} role="region" aria-label="Memory bytes" tabIndex={0} className="hex-viewport min-w-0 flex-1 cursor-text overflow-auto overscroll-contain px-2.5 font-mono-code select-text">
+		<div className="hex-dump" style={{ "--address-width": `${addressWidth}ch` } as CSSProperties}>
+			<div className="hex-line sticky top-0 z-10 border-b border-rule bg-panel text-dim" style={{ height: MEMORY_HEADER_HEIGHT }}>
+				<span className="text-[10px] font-semibold tracking-wider">ADDRESS</span>
+				{groups.map(group => <div key={group[0]} className="hex-octet">
+					{group.map(c => <span key={c} className="text-[10px] font-semibold">{byteHex(c)}</span>)}
+				</div>)}
+				<span className="hex-ascii text-[10px] font-semibold tracking-wider">ASCII</span>
 			</div>
-
-			<div className="space-y-0.5">
-				{rowIndices.map((r) => {
-					const rowAddr = baseAddr + r * bytesPerRow;
-					return (
-						<div key={r} className="flex items-center leading-5">
-							<span className="w-32 shrink-0 text-[#8b919d]">{hex64(rowAddr)}</span>
-
-							<div className={`flex ${hexColWidth} shrink-0 items-center`}>
-								{colIndices.map((c) => {
-									const addr = rowAddr + c;
-									const cell = snapshot.bytes.get(addr);
-									const touched = snapshot.touchedAtStep.has(addr);
-									const hl = isHighlighted(addr);
-									const gap = bytesPerRow === 16 && c === 7 ? "mr-3" : "mr-1";
-
-									let cls = "text-[#cfd3dc]";
-									if (cell) {
-										if (touched) {
-											cls = cell.isWrite
-												? "bg-[#fef3c7] text-[#b45309]"
-												: "bg-[#e5e7ec] text-[#111214]";
-										} else if (hl) {
-											cls = "bg-[#e8f0fe] text-[#1d4ed8]";
-										} else if (cell.lastStep !== null) {
-											cls = "text-[#111214]";
-										} else {
-											cls = "text-[#6b707a]";
-										}
-									} else if (hl) {
-										cls = "bg-[#f0f4ff] text-[#93c5fd]";
-									}
-
-									return (
-										<span
-											key={c}
-											title={
-												cell
-													? `${hex64(addr)} = 0x${byteHex(cell.value)}${
-															cell.lastStep !== null
-																? ` (step #${cell.lastStep})`
-																: " (static)"
-														}`
-													: `${hex64(addr)} (unobserved)`
-											}
-											className={`inline-block w-[19px] rounded-xs text-center ${gap} ${cls}`}
-										>
-											{cell ? byteHex(cell.value) : "--"}
-										</span>
-									);
-								})}
-							</div>
-
-							<div className="flex items-center border-l border-[#eceef2] pl-2.5 tracking-normal">
-								{colIndices.map((c) => {
-									const addr = rowAddr + c;
-									const cell = snapshot.bytes.get(addr);
-									const touched = snapshot.touchedAtStep.has(addr);
-									const hl = isHighlighted(addr);
-
-									let cls = "text-[#d4d7de]";
-									if (cell) {
-										if (touched) {
-											cls = cell.isWrite
-												? "bg-[#fef3c7] text-[#b45309]"
-												: "bg-[#e5e7ec] text-[#111214]";
-										} else if (hl) {
-											cls = "bg-[#e8f0fe] text-[#1d4ed8]";
-										} else {
-											cls = "text-[#2c3038]";
-										}
-									} else if (hl) {
-										cls = "bg-[#f0f4ff] text-[#93c5fd]";
-									}
-
-									return (
-										<span key={c} className={`inline-block w-[7.5px] text-center ${cls}`}>
-											{cell ? byteAscii(cell.value) : "·"}
-										</span>
-									);
-								})}
-							</div>
-						</div>
-					);
+			<div className="relative" style={{ height: virtual.getTotalSize() }}>
+				{virtual.getVirtualItems().map(item => {
+					const addr = baseAddr + BigInt(item.index * BYTES_PER_ROW);
+					return <div key={item.index} className="hex-line absolute inset-x-0" style={{ height: item.size, top: item.start - MEMORY_HEADER_HEIGHT }}>
+						<span className="text-dim">{hex64(addr)}</span>
+						{groups.map(group => <div key={group[0]} className="hex-octet">
+							{group.map(c => {
+								const cell = snapshot.bytes.get(addr + BigInt(c));
+								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), false)}
+									title={cell ? `${hex64(addr + BigInt(c))} = 0x${byteHex(cell.value)} · ${cell.lastStep === null ? "static" : "#" + cell.lastStep}` : `${hex64(addr + BigInt(c))} (unobserved)`}>
+									{cell ? byteHex(cell.value) : "--"}
+								</span>;
+							})}
+						</div>)}
+						<span className="hex-ascii whitespace-pre">
+							{cols.map(c => {
+								const cell = snapshot.bytes.get(addr + BigInt(c));
+								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), true)}>{cell ? byteAscii(cell.value) : "·"}</span>;
+							})}
+						</span>
+					</div>;
 				})}
 			</div>
 		</div>
-	);
+	</div>;
 }

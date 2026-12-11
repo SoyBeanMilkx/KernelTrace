@@ -9,6 +9,8 @@
 		"tauri": "tauri"
 	},
 	"dependencies": {
+		"@material/material-color-utilities": "^0.4.0",
+		"@material/web": "^2.5.0",
 		"@tanstack/react-virtual": "^3.13.12",
 		"@tauri-apps/api": "^2.9.0",
 		"@tauri-apps/plugin-dialog": "^2.4.0",

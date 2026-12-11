@@ -4,7 +4,7 @@ pub mod maps;
 pub mod reader;
 pub mod writer;
 
-use crate::model::{SymbolLibInfo, TrailerMetaInfo, VaRange};
+use crate::model::{MemAccess, SymbolLibInfo, TrailerMetaInfo, VaRange};
 
 pub const KTRACE_FILE_MAGIC: u32 = 0x4652_544B;
 pub const KTRACE_FILE_VERSION_V1: u32 = 1;
@@ -29,6 +29,7 @@ pub const KTRACE_REC_EXT_RETURN: u16 = 1 << 2;
 pub const KTRACE_REC_LOOP_BREAK: u16 = 1 << 3;
 pub const KTRACE_REC_CALL_RETURN: u16 = 1 << 4;
 pub const KTRACE_REC_FUNC_RETURN: u16 = 1 << 5;
+pub const KTRACE_REC_MEM_SNAP: u16 = 1 << 6;
 
 #[derive(Debug, Clone)]
 pub struct KtrHeader {
@@ -92,6 +93,38 @@ impl RawRecord {
 	pub fn reg_slice(&self) -> &[u64] {
 		&self.reg_vals[..self.reg_count as usize]
 	}
+}
+
+pub fn decode_snap_accesses(va: u64, byte_len: usize, words: &[u64]) -> Vec<MemAccess> {
+	let total = byte_len.min(words.len() * 8);
+	let mut out = Vec::with_capacity(total.div_ceil(8) + 2);
+	let mut off = 0usize;
+	while off < total {
+		let rem = total - off;
+		let size = if rem >= 8 {
+			8
+		} else if rem >= 4 {
+			4
+		} else if rem >= 2 {
+			2
+		} else {
+			1
+		};
+		let mut value = 0u64;
+		for i in 0..size {
+			let pos = off + i;
+			let byte = (words[pos / 8] >> ((pos % 8) * 8)) & 0xff;
+			value |= byte << (i * 8);
+		}
+		out.push(MemAccess {
+			addr: va.wrapping_add(off as u64),
+			value,
+			size: size as u8,
+			is_write: false,
+		});
+		off += size;
+	}
+	out
 }
 
 pub(crate) fn read_u16_le(buf: &[u8], off: usize) -> u16 {

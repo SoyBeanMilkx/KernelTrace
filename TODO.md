@@ -1,5 +1,5 @@
-- [ ] 同函数多次 trace 分开存储
-- [ ] 采集时保存目标进程 /proc/<pid>/maps 快照，用于离线反查外部库绝对地址对应的 SO 与偏移
-- [ ] PC 端 .ktr 解码器：按 tid 分组、按 timestamp 排序，回放增量寄存器（X0-X30/SP/PSTATE）并做 ARM64 反汇编
-- [ ] 解码器离线还原标量访存（LDR/STR/LDP/STP/LDAR/STLR/LSE 原子）的有效地址与读写值，以及内联 SVC 的系统调用号、入参与返回值
-- [ ] 基于解码结果生成函数调用图：按 BL/BLR/SP 栈帧还原同 SO 内部调用树，结合主 SO PLT 与 maps 快照标注外部库叶子节点（不展开库内子函数）、入参及返回值
+- [x] 同函数多次 trace 分开存储
+- [x] 采集时保存目标进程 /proc/<pid>/maps 快照，用于离线反查外部库绝对地址对应的 SO 与偏移
+- [x] PC 端 .ktr 解码器：按 tid 分组、按 timestamp 排序，回放增量寄存器（X0-X30/SP/PSTATE）并做 ARM64 反汇编
+- [x] 解码器离线还原标量访存（LDR/STR/LDP/STP/LDAR/STLR/LSE 原子）的有效地址与读写值，以及内联 SVC 的系统调用号、入参与返回值
+- [x] 基于解码结果生成函数调用图：按 BL/BLR/SP 栈帧还原同 SO 内部调用树，结合主 SO PLT 与 maps 快照标注外部库叶子节点（不展开库内子函数）、入参及返回值

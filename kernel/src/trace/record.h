@@ -3,7 +3,7 @@
 
 #include <abi.h>
 
-#define KT_FULL_FRAME_INTERVAL 256u
+#define KT_FULL_FRAME_INTERVAL 1024u
 
 struct pt_regs;
 
@@ -13,7 +13,7 @@ struct kt_reg_history {
 	uint64_t prev_regs[KTRACE_REG_COUNT];
 };
 
-void record_emit(struct kt_reg_history *history, uint32_t tid,
+int record_emit(struct kt_reg_history *history, uint32_t tid,
 	uint32_t invocation_id, uint64_t step_count, const struct pt_regs *regs,
 	uint32_t insn, uint16_t flags, int force_full);
 

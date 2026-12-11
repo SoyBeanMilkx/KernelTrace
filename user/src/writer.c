@@ -6,6 +6,31 @@
 #include <string.h>
 #include <unistd.h>
 
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/syscall.h>
+#endif
+
+static void writer_trim_page_cache(struct kt_async_writer *w) {
+#if defined(__linux__) || defined(__ANDROID__)
+	uint64_t end = w->written_bytes & ~4095ULL;
+
+	if (end <= w->synced_off || end - w->synced_off < KT_WRITER_DROP_WINDOW)
+		return;
+	if (w->synced_off > w->dropped_off) {
+		posix_fadvise(w->fd, (off_t)w->dropped_off,
+			(off_t)(w->synced_off - w->dropped_off), POSIX_FADV_DONTNEED);
+		w->dropped_off = w->synced_off;
+	}
+#if defined(SYS_sync_file_range)
+	syscall(SYS_sync_file_range, w->fd, (off_t)w->synced_off,
+		(off_t)(end - w->synced_off), (unsigned int)KT_SYNC_RANGE_WRITE);
+#endif
+	w->synced_off = end;
+#else
+	(void)w;
+#endif
+}
+
 static int write_all_fd(int fd, const uint8_t *buf, size_t len) {
 	size_t off = 0;
 
@@ -64,16 +89,19 @@ static void *writer_thread_fn(void *arg) {
 		err = w->io_err;
 		pthread_mutex_unlock(&w->mu);
 
-		if (err == 0 && len > 0)
+		if (err == 0 && len > 0) {
 			err = write_all_fd(w->fd, buf, len);
+			if (err == 0) {
+				w->written_bytes += len;
+				writer_trim_page_cache(w);
+			}
+		}
 
 		pthread_mutex_lock(&w->mu);
 		if (err != 0 && w->io_err == 0)
 			w->io_err = err;
 		w->chunks[idx].len = 0;
-		w->free_q[w->free_tail] = idx;
-		w->free_tail = (w->free_tail + 1u) % w->chunk_count;
-		w->free_count++;
+		w->free_q[w->free_count++] = idx;
 		pthread_cond_signal(&w->cond_free);
 		pthread_mutex_unlock(&w->mu);
 	}
@@ -108,24 +136,24 @@ int kt_writer_open(struct kt_async_writer *w, const char *path,
 	}
 
 	prealloc = chunk_count < 4u ? chunk_count : 4u;
-	for (uint32_t i = 0; i < chunk_count; i++) {
-		w->free_q[i] = i;
-		if (i < prealloc) {
-			w->chunks[i].buf = (uint8_t *)malloc(chunk_size);
-			if (!w->chunks[i].buf) {
-				for (uint32_t j = 0; j < i; j++)
-					free(w->chunks[j].buf);
-				close(w->fd);
-				free(w->chunks);
-				free(w->free_q);
-				free(w->ready_q);
-				memset(w, 0, sizeof(*w));
-				w->fd = -1;
-				return -ENOMEM;
-			}
-			w->allocated_chunks++;
+	for (uint32_t i = 0; i < prealloc; i++) {
+		w->chunks[i].buf = (uint8_t *)malloc(chunk_size);
+		if (!w->chunks[i].buf) {
+			for (uint32_t j = 0; j < i; j++)
+				free(w->chunks[j].buf);
+			close(w->fd);
+			free(w->chunks);
+			free(w->free_q);
+			free(w->ready_q);
+			memset(w, 0, sizeof(*w));
+			w->fd = -1;
+			return -ENOMEM;
 		}
+		memset(w->chunks[i].buf, 0, chunk_size);
+		w->allocated_chunks++;
 	}
+	for (uint32_t i = 0; i < chunk_count; i++)
+		w->free_q[i] = chunk_count - 1u - i;
 	w->free_count = chunk_count;
 
 	pthread_mutex_init(&w->mu, NULL);
@@ -153,9 +181,14 @@ int kt_writer_open(struct kt_async_writer *w, const char *path,
 
 int kt_writer_write_header(struct kt_async_writer *w,
 	const void *hdr, size_t len) {
+	int rc;
+
 	if (!w || w->fd < 0 || !hdr || !len)
 		return -EINVAL;
-	return write_all_fd(w->fd, (const uint8_t *)hdr, len);
+	rc = write_all_fd(w->fd, (const uint8_t *)hdr, len);
+	if (rc == 0)
+		w->written_bytes += (uint64_t)len;
+	return rc;
 }
 
 uint8_t *kt_writer_acquire(struct kt_async_writer *w, uint32_t *idx_out) {
@@ -172,9 +205,7 @@ uint8_t *kt_writer_acquire(struct kt_async_writer *w, uint32_t *idx_out) {
 		pthread_mutex_unlock(&w->mu);
 		return NULL;
 	}
-	idx = w->free_q[w->free_head];
-	w->free_head = (w->free_head + 1u) % w->chunk_count;
-	w->free_count--;
+	idx = w->free_q[--w->free_count];
 	buf = w->chunks[idx].buf;
 	pthread_mutex_unlock(&w->mu);
 
@@ -209,9 +240,7 @@ void kt_writer_commit(struct kt_async_writer *w, uint32_t idx, uint32_t len) {
 void kt_writer_recycle(struct kt_async_writer *w, uint32_t idx) {
 	pthread_mutex_lock(&w->mu);
 	w->chunks[idx].len = 0;
-	w->free_q[w->free_tail] = idx;
-	w->free_tail = (w->free_tail + 1u) % w->chunk_count;
-	w->free_count++;
+	w->free_q[w->free_count++] = idx;
 	pthread_cond_signal(&w->cond_free);
 	pthread_mutex_unlock(&w->mu);
 }

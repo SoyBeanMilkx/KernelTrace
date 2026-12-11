@@ -27,6 +27,14 @@ static uint64_t monotonic_sec(void) {
 	return (uint64_t)ts.tv_sec;
 }
 
+static uint64_t monotonic_ms(void) {
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
 static uint64_t host_page_size(void) {
 	long ps = sysconf(_SC_PAGESIZE);
 	return ps > 0 ? (uint64_t)ps : 4096ULL;
@@ -69,14 +77,16 @@ static void print_usage(const char *prog) {
 		"  %s sym-init\n"
 		"  %s trace <pid> <so_name> [--entry <hex_off>] [--entry-va <hex_va>]\n"
 		"        [--no-follow] [--module] [--range <start_hex>-<end_hex>] [--once]\n"
-		"        [--no-syms] [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
-		"        [--duration <sec>] [--out <file.ktr>]\n"
-		"  %s trace --pkg <package> <so_name> [--entry <hex_off>] [--no-follow] [--module]\n"
-		"        [--launch] [--once] [--no-syms] [--so-path <path>] [--buf-mb <MB>]\n"
+		"        [--no-snap] [--snap-raw] [--no-syms] [--pin-big] [--buf-mb <MB>]\n"
 		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n"
+		"  %s trace --pkg <package> <so_name> [--entry <hex_off>] [--no-follow] [--module]\n"
+		"        [--launch] [--once] [--no-snap] [--snap-raw] [--no-syms] [--pin-big]\n"
+		"        [--so-path <path>] [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
+		"        [--duration <sec>] [--out <file.ktr>]\n"
 		"  %s trace --uid <uid> <so_name> [--so-path <path>] [--entry <hex_off>]\n"
-		"        [--no-follow] [--module] [--once] [--no-syms] [--buf-mb <MB>]\n"
-		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n",
+		"        [--no-follow] [--module] [--once] [--no-snap] [--snap-raw] [--no-syms]\n"
+		"        [--pin-big] [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
+		"        [--duration <sec>] [--out <file.ktr>]\n",
 		prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
@@ -126,10 +136,12 @@ static void update_deferred_header(struct kt_trace_file_header *fhdr,
 
 static void on_deferred_attach(int *header_bound, struct kt_trace_file_header *fhdr,
 	const struct ktrace_config_req *cfg, const struct ktrace_status_rsp *st,
-	struct kt_maps_buf *maps_snap) {
+	struct kt_maps_async *maps_bg, uint64_t target_big_mask) {
 	*header_bound = 1;
 	update_deferred_header(fhdr, cfg, st);
-	kt_capture_proc_maps(st->resolved_pid, maps_snap);
+	if (target_big_mask && st->resolved_pid > 0)
+		kt_pin_pid_threads_mask(st->resolved_pid, target_big_mask);
+	kt_maps_async_start(maps_bg, st->resolved_pid);
 	printf("attached pid=%d base=0x%llx entry=0x%llx\n",
 		st->resolved_pid,
 		(unsigned long long)st->resolved_base,
@@ -164,7 +176,10 @@ static int cmd_trace(int argc, char **argv) {
 	int once_mode = 0;
 	int no_follow = 0;
 	int module_mode = 0;
+	int no_snap = 0;
+	int snap_raw = 0;
 	int include_syms = 1;
+	int pin_big = 0;
 	uint32_t buf_mb = 128u;
 	const char *so_name = NULL;
 	const char *so_path = NULL;
@@ -233,8 +248,14 @@ static int cmd_trace(int argc, char **argv) {
 			no_follow = 1;
 		} else if (strcmp(argv[i], "--module") == 0) {
 			module_mode = 1;
+		} else if (strcmp(argv[i], "--no-snap") == 0) {
+			no_snap = 1;
+		} else if (strcmp(argv[i], "--snap-raw") == 0) {
+			snap_raw = 1;
 		} else if (strcmp(argv[i], "--no-syms") == 0) {
 			include_syms = 0;
+		} else if (strcmp(argv[i], "--pin-big") == 0) {
+			pin_big = 1;
 		} else if (strcmp(argv[i], "--buf-mb") == 0 && i + 1 < argc) {
 			buf_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
 			if (buf_mb < 8u)
@@ -280,6 +301,7 @@ static int cmd_trace(int argc, char **argv) {
 	struct kt_trace_file_header fhdr;
 	struct kt_elf_info elf_info;
 	struct kt_maps_buf maps_snap;
+	struct kt_maps_async maps_bg;
 	int has_elf = 0;
 	int rc;
 
@@ -287,6 +309,7 @@ static int cmd_trace(int argc, char **argv) {
 	memset(&fhdr, 0, sizeof(fhdr));
 	memset(&elf_info, 0, sizeof(elf_info));
 	memset(&maps_snap, 0, sizeof(maps_snap));
+	memset(&maps_bg, 0, sizeof(maps_bg));
 
 	cfg.max_steps = max_steps;
 	cfg.loop_limit = loop_limit;
@@ -387,9 +410,24 @@ static int cmd_trace(int argc, char **argv) {
 		cfg.cfg_flags |= KTRACE_CFG_NO_FOLLOW;
 	if (module_mode)
 		cfg.cfg_flags |= KTRACE_CFG_MODULE_MODE;
+	if (no_snap)
+		cfg.cfg_flags |= KTRACE_CFG_NO_SNAP;
+	if (snap_raw)
+		cfg.cfg_flags |= KTRACE_CFG_SNAP_RAW;
 
-	const uint32_t drain_cap = 2u * 1024u * 1024u;
-	uint32_t chunk_count = (buf_mb + 1u) / 2u;
+	uint64_t target_big_mask = 0;
+	if (pin_big) {
+		struct kt_cpu_topo topo;
+		if (kt_detect_cpu_topo(&topo) == 0)
+			target_big_mask = topo.big_mask;
+	}
+	if (!deferred && target_big_mask && pid > 0)
+		kt_pin_pid_threads_mask(pid, target_big_mask);
+
+	setpriority(PRIO_PROCESS, 0, -20);
+
+	const uint32_t drain_cap = 4u * 1024u * 1024u;
+	uint32_t chunk_count = (buf_mb + 3u) / 4u;
 	if (chunk_count < 4u)
 		chunk_count = 4u;
 
@@ -431,7 +469,6 @@ static int cmd_trace(int argc, char **argv) {
 		return 1;
 	}
 
-	setpriority(PRIO_PROCESS, 0, -10);
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 
@@ -443,7 +480,7 @@ static int cmd_trace(int argc, char **argv) {
 			(unsigned long long)cfg.deferred_entry_off,
 			cfg.range_count,
 			once_mode,
-			chunk_count * 2u,
+			chunk_count * 4u,
 			out_path);
 		fflush(stdout);
 		if (auto_launch && pkg)
@@ -455,7 +492,7 @@ static int cmd_trace(int argc, char **argv) {
 			cfg.range_count,
 			(unsigned long long)cfg.entry_pc,
 			once_mode,
-			chunk_count * 2u,
+			chunk_count * 4u,
 			out_path);
 		fflush(stdout);
 	}
@@ -469,26 +506,48 @@ static int cmd_trace(int argc, char **argv) {
 		return 1;
 	}
 
-	const uint32_t flush_thresh = drain_cap - (256u * 1024u);
+	const uint32_t flush_thresh = drain_cap - (1024u * 1024u);
 	uint32_t cur_filled = 0;
 	uint64_t total_bytes = 0;
 	uint64_t total_dropped = 0;
 	uint64_t start_sec = monotonic_sec();
+	uint64_t last_active_ms = 0;
+	uint64_t max_gap_ms = 0;
 	uint32_t idle_polls = 0;
 	uint32_t flush_idle = 0;
 	int header_bound = !deferred;
+	int drop_logged = 0;
 
 	while (!g_stop_signal && cur_buf) {
 		uint32_t written = 0;
 		uint32_t dropped = 0;
-		rc = kt_client_drain(cur_buf + cur_filled, drain_cap - cur_filled,
-			&written, &dropped);
-		total_dropped += dropped;
+		uint32_t req_space = drain_cap - cur_filled;
+		rc = kt_client_drain(cur_buf + cur_filled, req_space, &written, &dropped);
+		if (written > 0 || dropped > 0) {
+			uint64_t now_ms = monotonic_ms();
+			uint64_t gap_ms = last_active_ms ? (now_ms - last_active_ms) : 0;
+			if (gap_ms > max_gap_ms)
+				max_gap_ms = gap_ms;
+			last_active_ms = now_ms;
+			if (dropped > 0) {
+				total_dropped += dropped;
+				if (!drop_logged) {
+					drop_logged = 1;
+					printf("warn: drop started elapsed=%llus bytes=%llu delta=%u gap=%llums\n",
+						(unsigned long long)(monotonic_sec() - start_sec),
+						(unsigned long long)total_bytes,
+						dropped,
+						(unsigned long long)gap_ms);
+					fflush(stdout);
+				}
+			}
+		}
 		if (rc == 0 && written > 0) {
 			if (!header_bound) {
 				struct ktrace_status_rsp st;
 				if (kt_client_status(&st) == 0 && st.resolved_pid > 0)
-					on_deferred_attach(&header_bound, &fhdr, &cfg, &st, &maps_snap);
+					on_deferred_attach(&header_bound, &fhdr, &cfg, &st, &maps_bg,
+						target_big_mask);
 			}
 			cur_filled += written;
 			total_bytes += written;
@@ -524,13 +583,14 @@ static int cmd_trace(int argc, char **argv) {
 				idle_polls = 0;
 				if (kt_client_status(&st) == 0) {
 					if (!header_bound && st.resolved_pid > 0)
-						on_deferred_attach(&header_bound, &fhdr, &cfg, &st, &maps_snap);
+						on_deferred_attach(&header_bound, &fhdr, &cfg, &st, &maps_bg,
+							target_big_mask);
 					if (!st.running)
 						break;
 				}
 			}
 			usleep(200);
-		} else if (rc == 0 && written < 256u * 1024u) {
+		} else if (rc == 0 && written < 256u * 1024u && written + 4096u < req_space) {
 			usleep(500);
 		}
 	}
@@ -581,10 +641,17 @@ static int cmd_trace(int argc, char **argv) {
 	int32_t final_pid = deferred ? final_st.resolved_pid : pid;
 	if (final_pid > 0)
 		kt_capture_proc_maps(final_pid, &maps_snap);
+	kt_maps_async_join(&maps_bg, &maps_snap);
 
 	int io_rc = kt_writer_finish(&writer, hdr_update, hdr_update_len);
 	if (io_rc != 0)
 		fprintf(stderr, "writer io error: %d\n", io_rc);
+
+	uint64_t dropped_total = final_st.dropped_records > total_dropped ?
+		final_st.dropped_records : total_dropped;
+	uint64_t dropped_snap = final_st.dropped_snap;
+	uint64_t dropped_insn = dropped_total >= dropped_snap ?
+		dropped_total - dropped_snap : 0;
 
 	struct kt_trailer_stats tstats;
 	memset(&tstats, 0, sizeof(tstats));
@@ -595,7 +662,7 @@ static int cmd_trace(int argc, char **argv) {
 		memset(&meta, 0, sizeof(meta));
 		meta.cntfrq = kt_read_cntfrq();
 		meta.total_steps = final_st.total_steps;
-		meta.dropped_records = total_dropped;
+		meta.dropped_records = dropped_total;
 		meta.atomic_skips = final_st.atomic_skips;
 		meta.ext_skips = final_st.ext_skips;
 		meta.cfg_flags = cfg.cfg_flags;
@@ -611,13 +678,17 @@ static int cmd_trace(int argc, char **argv) {
 	}
 	kt_maps_buf_free(&maps_snap);
 
-	printf("stopped: bytes=%llu steps=%llu dropped=%llu atomic_skips=%llu ext_skips=%llu peak_buf=%uMB maps=%zuB syms=%u(%zuB)\n",
+	printf("stopped: bytes=%llu steps=%llu dropped=%llu(insn=%llu snap=%llu) atomic_skips=%llu ext_skips=%llu peak_buf=%uMB alloc_buf=%uMB max_gap=%llums maps=%zuB syms=%u(%zuB)\n",
 		(unsigned long long)total_bytes,
 		(unsigned long long)final_st.total_steps,
-		(unsigned long long)total_dropped,
+		(unsigned long long)dropped_total,
+		(unsigned long long)dropped_insn,
+		(unsigned long long)dropped_snap,
 		(unsigned long long)final_st.atomic_skips,
 		(unsigned long long)final_st.ext_skips,
-		writer.peak_queued * 2u,
+		writer.peak_queued * 4u,
+		writer.allocated_chunks * 4u,
+		(unsigned long long)max_gap_ms,
 		tstats.maps_bytes,
 		tstats.sym_libs,
 		tstats.syms_bytes);
@@ -648,7 +719,9 @@ int main(int argc, char **argv) {
 			fprintf(stderr, "status failed: %d\n", rc);
 			return 1;
 		}
-		printf("running=%u waiting_mmap=%u pid=%d base=0x%llx entry=0x%llx active_threads=%u total_steps=%llu dropped=%llu atomic_skips=%llu ext_skips=%llu kver=0x%x btf=%u\n",
+		uint64_t dropped_insn = rsp.dropped_records >= rsp.dropped_snap ?
+			rsp.dropped_records - rsp.dropped_snap : 0;
+		printf("running=%u waiting_mmap=%u pid=%d base=0x%llx entry=0x%llx active_threads=%u total_steps=%llu dropped=%llu(insn=%llu snap=%llu) atomic_skips=%llu ext_skips=%llu kver=0x%x btf=%u\n",
 			rsp.running,
 			rsp.waiting_mmap,
 			rsp.resolved_pid,
@@ -657,6 +730,8 @@ int main(int argc, char **argv) {
 			rsp.active_threads,
 			(unsigned long long)rsp.total_steps,
 			(unsigned long long)rsp.dropped_records,
+			(unsigned long long)dropped_insn,
+			(unsigned long long)rsp.dropped_snap,
 			(unsigned long long)rsp.atomic_skips,
 			(unsigned long long)rsp.ext_skips,
 			rsp.kernel_version,

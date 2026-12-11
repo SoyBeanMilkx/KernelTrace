@@ -9,6 +9,7 @@
 #include "kapi/kapi.h"
 #include "record.h"
 #include "session.h"
+#include "snap.h"
 
 static struct kt_thread_slot g_threads[KTRACE_MAX_THREADS];
 static uint64_t g_total_steps;
@@ -83,6 +84,7 @@ static struct kt_thread_slot *acquire_thread_slot(int32_t tid) {
 			claimed->last_pc = 0;
 			claimed->same_window_steps = 0;
 			claimed->history.has_prev_regs = 0;
+			snap_reset(&claimed->snap);
 			__atomic_store_n(&claimed->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
 			return claimed;
 		}
@@ -101,6 +103,7 @@ static void release_thread_slot(struct kt_thread_slot *slot) {
 	slot->return_sp = 0;
 	slot->atomic_exit_a = 0;
 	slot->atomic_exit_b = 0;
+	snap_reset(&slot->snap);
 	__atomic_store_n(&slot->state, KT_THR_FREE, __ATOMIC_RELEASE);
 }
 
@@ -178,10 +181,16 @@ static int try_skip_signal(struct task_struct *task, struct pt_regs *regs,
 
 static void arm_after_record(struct task_struct *task, struct pt_regs *regs,
 	struct kt_thread_slot *slot, const struct ktrace_config_req *cfg,
-	uint32_t insn, int enable_ss) {
+	uint32_t insn, int enable_ss, int emitted) {
 	if ((cfg->cfg_flags & KTRACE_CFG_NO_FOLLOW) && arm64_is_call(insn)) {
 		uint64_t next_pc = regs->pc + 4u;
 		if (hwbp_set_current(KT_HWBP_SLOT_MAIN, next_pc) == 0) {
+			if (emitted)
+				snap_ext_enter(&slot->snap, slot->tid, slot->invocation_id,
+					slot->step_count, arm64_indirect_call_target(insn, regs->regs),
+					regs, cfg->cfg_flags);
+			else
+				slot->snap.ext_arg_count = 0;
 			slot->return_va = next_pc;
 			slot->return_sp = regs->sp;
 			__atomic_store_n(&slot->state, KT_THR_SKIP_CALL, __ATOMIC_RELEASE);
@@ -195,6 +204,11 @@ static void arm_after_record(struct task_struct *task, struct pt_regs *regs,
 	if (arm64_is_svc(insn)) {
 		uint64_t next_pc = regs->pc + 4u;
 		if (hwbp_set_current(KT_HWBP_SLOT_MAIN, next_pc) == 0) {
+			if (emitted)
+				snap_svc_enter(&slot->snap, slot->tid, slot->invocation_id,
+					slot->step_count, regs, cfg->cfg_flags);
+			else
+				slot->snap.svc_nr = 0;
 			slot->return_va = next_pc;
 			slot->return_sp = 0;
 			__atomic_store_n(&slot->state, KT_THR_SKIP_SVC, __ATOMIC_RELEASE);
@@ -228,15 +242,30 @@ static void arm_after_record(struct task_struct *task, struct pt_regs *regs,
 	regs->pstate |= DBG_SPSR_SS;
 }
 
+static void emit_skip_exit_snap(struct kt_thread_slot *slot,
+	const struct pt_regs *regs, const struct ktrace_config_req *cfg,
+	uint32_t prev_state) {
+	if (prev_state == KT_THR_SKIP_SVC)
+		snap_svc_exit(&slot->snap, slot->tid, slot->invocation_id, slot->step_count,
+			regs, cfg->cfg_flags);
+	else if (prev_state == KT_THR_SKIP_EXT || prev_state == KT_THR_SKIP_CALL)
+		snap_ext_exit(&slot->snap, slot->tid, slot->invocation_id, slot->step_count,
+			regs, cfg->cfg_flags);
+}
+
 static void resume_after_skip(struct task_struct *task, struct pt_regs *regs,
 	struct kt_thread_slot *slot, const struct kt_trace_target *target,
-	const struct ktrace_config_req *cfg, uint16_t rec_flags, int enable_ss) {
+	const struct ktrace_config_req *cfg, uint16_t rec_flags, int enable_ss,
+	uint32_t prev_state) {
 	uint32_t insn = 0;
 	uint64_t steps;
 
 	kapi_read_user_u32_nofault(regs->pc, &insn);
 	if (func_returned(slot, regs)) {
-		finish_func_return(task, regs, slot, target, insn);
+		if (record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
+			regs, insn, KTRACE_REC_FUNC_RETURN, 1) == 0)
+			emit_skip_exit_snap(slot, regs, cfg, prev_state);
+		finish_or_rearm_thread(task, regs, slot, target->entry_pc);
 		return;
 	}
 
@@ -250,9 +279,15 @@ static void resume_after_skip(struct task_struct *task, struct pt_regs *regs,
 	slot->last_pc = regs->pc;
 	slot->same_window_steps = 0;
 	slot->step_count++;
-	record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
-		regs, insn, rec_flags, 1);
-	arm_after_record(task, regs, slot, cfg, insn, enable_ss);
+	if (record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
+		regs, insn, rec_flags, 1) == 0) {
+		emit_skip_exit_snap(slot, regs, cfg, prev_state);
+		arm_after_record(task, regs, slot, cfg, insn, enable_ss, 1);
+	} else {
+		slot->snap.svc_nr = 0;
+		slot->snap.ext_arg_count = 0;
+		arm_after_record(task, regs, slot, cfg, insn, enable_ss, 0);
+	}
 }
 
 int engine_single_step(struct pt_regs *regs) {
@@ -303,7 +338,7 @@ int engine_single_step(struct pt_regs *regs) {
 			slot->return_sp = 0;
 			__atomic_store_n(&slot->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
 			resume_after_skip(task, regs, slot, target, cfg,
-				KTRACE_REC_CALL_RETURN, 0);
+				KTRACE_REC_CALL_RETURN, 0, KT_THR_SKIP_CALL);
 			return 1;
 		}
 		if (func_returned(slot, regs)) {
@@ -363,6 +398,11 @@ int engine_single_step(struct pt_regs *regs) {
 		}
 		lr = regs->regs[30];
 		if (in_trace_ranges(target, lr) && hwbp_set_current(KT_HWBP_SLOT_MAIN, lr) == 0) {
+			if (slot->history.has_prev_regs)
+				snap_ext_enter(&slot->snap, slot->tid, slot->invocation_id,
+					slot->step_count, regs->pc, regs, cfg->cfg_flags);
+			else
+				slot->snap.ext_arg_count = 0;
 			slot->return_va = lr;
 			slot->return_sp = 0;
 			__atomic_store_n(&slot->state, KT_THR_SKIP_EXT, __ATOMIC_RELEASE);
@@ -375,9 +415,9 @@ int engine_single_step(struct pt_regs *regs) {
 		return 1;
 	}
 
-	record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
-		regs, insn, 0, 0);
-	arm_after_record(task, regs, slot, cfg, insn, 0);
+	arm_after_record(task, regs, slot, cfg, insn, 0,
+		record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
+			regs, insn, 0, 0) == 0);
 	return 1;
 }
 
@@ -423,7 +463,7 @@ int engine_breakpoint(struct pt_regs *regs) {
 			slot->atomic_exit_a = 0;
 			slot->atomic_exit_b = 0;
 			resume_after_skip(task, regs, slot, target, cfg,
-				KTRACE_REC_ATOMIC_SKIP, 1);
+				KTRACE_REC_ATOMIC_SKIP, 1, KT_THR_SKIP_ATOMIC);
 			return 1;
 		}
 
@@ -439,7 +479,7 @@ int engine_breakpoint(struct pt_regs *regs) {
 			slot->return_va = 0;
 			slot->return_sp = 0;
 			resume_after_skip(task, regs, slot, target, cfg,
-				KTRACE_REC_CALL_RETURN, 1);
+				KTRACE_REC_CALL_RETURN, 1, KT_THR_SKIP_CALL);
 			return 1;
 		}
 
@@ -449,7 +489,7 @@ int engine_breakpoint(struct pt_regs *regs) {
 			hwbp_clear_current(KT_HWBP_SLOT_MAIN);
 			slot->return_va = 0;
 			slot->return_sp = 0;
-			resume_after_skip(task, regs, slot, target, cfg, rec_flags, 1);
+			resume_after_skip(task, regs, slot, target, cfg, rec_flags, 1, st);
 			return 1;
 		}
 	}
@@ -479,9 +519,9 @@ int engine_breakpoint(struct pt_regs *regs) {
 		slot->same_window_steps = 0;
 		kapi_read_user_u32_nofault(pc, &insn);
 		__atomic_add_fetch(&g_total_steps, 1, __ATOMIC_RELAXED);
-		record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
-			regs, insn, KTRACE_REC_FULL_REGS, 1);
-		arm_after_record(task, regs, slot, cfg, insn, 1);
+		arm_after_record(task, regs, slot, cfg, insn, 1,
+			record_emit(&slot->history, slot->tid, slot->invocation_id, slot->step_count,
+				regs, insn, KTRACE_REC_FULL_REGS, 1) == 0);
 		return 1;
 	}
 

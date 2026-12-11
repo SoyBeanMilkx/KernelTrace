@@ -49,7 +49,9 @@ impl KtrWriter {
 			self.writer.write_all(&val.to_le_bytes())?;
 			self.bytes_written += 8;
 		}
-		self.record_count += 1;
+		if (rec.flags & crate::format::KTRACE_REC_MEM_SNAP) == 0 {
+			self.record_count += 1;
+		}
 		Ok(())
 	}
 
@@ -70,16 +72,16 @@ impl KtrWriter {
 		let meta_bytes = encode_meta(&meta);
 		write_tlv(&mut self.writer, KT_TLV_META, &meta_bytes, &mut trailer_bytes, &mut tlv_count)?;
 
-		if let Some(maps_raw) = &src_trailer.maps_raw {
-			if !maps_raw.is_empty() {
-				write_tlv(
-					&mut self.writer,
-					KT_TLV_MAPS,
-					maps_raw.as_bytes(),
-					&mut trailer_bytes,
-					&mut tlv_count,
-				)?;
-			}
+		if let Some(maps_raw) = &src_trailer.maps_raw
+			&& !maps_raw.is_empty()
+		{
+			write_tlv(
+				&mut self.writer,
+				KT_TLV_MAPS,
+				maps_raw.as_bytes(),
+				&mut trailer_bytes,
+				&mut tlv_count,
+			)?;
 		}
 
 		for blob in &src_trailer.raw_sym_blobs {

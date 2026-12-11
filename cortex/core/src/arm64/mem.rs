@@ -56,6 +56,34 @@ pub fn decode_mem_accesses(
 	out
 }
 
+pub(crate) fn single_address(insn: u32, pre_regs: &[u64; KTRACE_REG_COUNT], size_bits: u32) -> Option<u64> {
+	let rn = ((insn >> 5) & 0x1f) as usize;
+	let base = base_reg(pre_regs, rn);
+
+	Some(if (insn & 0x0100_0000) != 0 {
+		let imm12 = ((insn >> 10) & 0xfff) as u64;
+		base.wrapping_add(imm12 << size_bits)
+	} else if (insn & 0x0020_0c00) == 0x0020_0800 {
+		let rm = ((insn >> 16) & 0x1f) as usize;
+		let option = (insn >> 13) & 7;
+		let s = (insn >> 12) & 1;
+		let shift = if s != 0 { size_bits } else { 0 };
+		let idx = extend_reg(gp_reg(pre_regs, rm), option, shift);
+		base.wrapping_add(idx)
+	} else if (insn & 0x0020_0000) == 0 {
+		let mode = (insn >> 10) & 3;
+		let simm9 = sign_extend(((insn >> 12) & 0x1ff) as u64, 9) as u64;
+		match mode {
+			0b00 | 0b10 => base.wrapping_add(simm9),
+			0b01 => base,
+			0b11 => base.wrapping_add(simm9),
+			_ => return None,
+		}
+	} else {
+		return None;
+	})
+}
+
 fn decode_single_reg(
 	insn: u32,
 	pre_regs: &[u64; KTRACE_REG_COUNT],
@@ -79,32 +107,8 @@ fn decode_single_reg(
 	}
 
 	let access_size = 1u8 << size_bits;
-	let rn = ((insn >> 5) & 0x1f) as usize;
 	let rt = (insn & 0x1f) as usize;
-	let base = base_reg(pre_regs, rn);
-
-	let addr = if (insn & 0x0100_0000) != 0 {
-		let imm12 = ((insn >> 10) & 0xfff) as u64;
-		base.wrapping_add(imm12 << size_bits)
-	} else if (insn & 0x0020_0c00) == 0x0020_0800 {
-		let rm = ((insn >> 16) & 0x1f) as usize;
-		let option = (insn >> 13) & 7;
-		let s = (insn >> 12) & 1;
-		let shift = if s != 0 { size_bits } else { 0 };
-		let idx = extend_reg(gp_reg(pre_regs, rm), option, shift);
-		base.wrapping_add(idx)
-	} else if (insn & 0x0020_0000) == 0 {
-		let mode = (insn >> 10) & 3;
-		let simm9 = sign_extend(((insn >> 12) & 0x1ff) as u64, 9) as u64;
-		match mode {
-			0b00 | 0b10 => base.wrapping_add(simm9),
-			0b01 => base,
-			0b11 => base.wrapping_add(simm9),
-			_ => return false,
-		}
-	} else {
-		return false;
-	};
+	let Some(addr) = single_address(insn, pre_regs, size_bits) else { return false };
 
 	let value = if is_store {
 		mask_value(gp_reg(pre_regs, rt), access_size)
@@ -121,6 +125,13 @@ fn decode_single_reg(
 		value,
 	});
 	true
+}
+
+pub(crate) fn pair_address(insn: u32, regs: &[u64; KTRACE_REG_COUNT], scale: u32) -> u64 {
+	let base = base_reg(regs, ((insn >> 5) & 31) as usize);
+	if (insn >> 23) & 3 == 1 { return base; }
+	let offset = sign_extend(u64::from((insn >> 15) & 127), 7) << scale;
+	base.wrapping_add(offset as u64)
 }
 
 fn decode_pair(
@@ -145,22 +156,12 @@ fn decode_pair(
 	if opc == 1 && is_store {
 		return false;
 	}
-	let mode = (insn >> 23) & 3;
 	let access_size: u8 = if opc == 2 { 8 } else { 4 };
 	let scale: u32 = if opc == 2 { 3 } else { 2 };
 
-	let simm7 = sign_extend(((insn >> 15) & 0x7f) as u64, 7);
-	let offset = (simm7 << scale) as u64;
-	let rn = ((insn >> 5) & 0x1f) as usize;
 	let rt = (insn & 0x1f) as usize;
 	let rt2 = ((insn >> 10) & 0x1f) as usize;
-	let base = base_reg(pre_regs, rn);
-
-	let addr0 = match mode {
-		0b00 | 0b10 | 0b11 => base.wrapping_add(offset),
-		0b01 => base,
-		_ => return false,
-	};
+	let addr0 = pair_address(insn, pre_regs, scale);
 	let addr1 = addr0.wrapping_add(access_size as u64);
 
 	let (v0, v1) = if is_store {

@@ -20,6 +20,7 @@ set(KPM_SOURCES
 	src/trace/attach.c
 	src/trace/engine.c
 	src/trace/record.c
+	src/trace/snap.c
 	src/arch/hwbp.c
 	src/arch/insn.c
 	src/kapi/kapi.c

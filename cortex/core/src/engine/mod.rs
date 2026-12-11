@@ -1,11 +1,20 @@
+mod archive;
+mod backing;
+mod build;
+mod call_search;
 pub mod callgraph;
+mod folded_calls;
+pub mod index;
+pub mod inspection;
+mod jni;
+mod parsed;
+pub mod references;
+pub mod taint;
 pub mod reorder;
 pub mod replay;
 pub mod session;
-
-use std::collections::BTreeMap;
-
-use crate::model::{CallGraph, MapRegionInfo, TraceSessionInfo, TraceStep};
+pub mod strings;
+pub mod so_strings;
 
 #[derive(Debug, Clone)]
 pub struct DecodeOptions {
@@ -28,14 +37,6 @@ impl Default for DecodeOptions {
 			disassemble: true,
 		}
 	}
-}
-
-#[derive(Debug, Clone)]
-pub struct SessionAnalysis {
-	pub session: TraceSessionInfo,
-	pub steps_by_tid: BTreeMap<u32, Vec<TraceStep>>,
-	pub call_graphs_by_tid: BTreeMap<u32, CallGraph>,
-	pub maps: Vec<MapRegionInfo>,
 }
 
 #[derive(Debug, Clone)]

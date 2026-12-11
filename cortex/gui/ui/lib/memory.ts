@@ -6,10 +6,14 @@ import {
 	TraceStep,
 } from "./types";
 
+export const BYTES_PER_ROW = 16;
+export const MAX_MEMORY_ROWS = 65536 / BYTES_PER_ROW;
+export const ADDRESS_LIMIT = 1n << 64n;
+
 export interface MemorySnapshot {
-	bytes: Map<number, MemoryByte>;
-	touchedAtStep: Set<number>;
-	regionBases: number[];
+	bytes: Map<bigint, MemoryByte>;
+	touchedAtStep: Set<bigint>;
+	regionBases: bigint[];
 }
 
 export function buildMemorySnapshot(
@@ -17,12 +21,12 @@ export function buildMemorySnapshot(
 	steps: TraceStep[],
 	upToStep: number,
 ): MemorySnapshot {
-	const bytes = new Map<number, MemoryByte>();
-	const touchedAtStep = new Set<number>();
+	const bytes = new Map<bigint, MemoryByte>();
+	const touchedAtStep = new Set<bigint>();
 
 	for (const seg of segments) {
 		for (let i = 0; i < seg.bytes.length; i++) {
-			bytes.set(seg.base + i, {
+			bytes.set(seg.base + BigInt(i), {
 				value: seg.bytes[i] & 0xff,
 				lastStep: null,
 				isWrite: false,
@@ -35,9 +39,9 @@ export function buildMemorySnapshot(
 			break;
 		}
 		for (const m of row.mem) {
-			let v = BigInt.asUintN(64, BigInt(Math.trunc(m.value)));
+			let v = BigInt(m.value);
 			for (let b = 0; b < m.size; b++) {
-				const addr = m.addr + b;
+				const addr = BigInt(m.addr) + BigInt(b);
 				bytes.set(addr, {
 					value: Number(v & 0xffn),
 					lastStep: row.step,
@@ -51,27 +55,32 @@ export function buildMemorySnapshot(
 		}
 	}
 
-	const sortedAddrs = [...bytes.keys()].sort((a, b) => a - b);
-	const regionBases: number[] = [];
-	let prevEnd = -1;
+	const sortedAddrs = [...bytes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+	const regionBases: bigint[] = [];
+	let prevEnd = -1n;
 	for (const addr of sortedAddrs) {
-		const aligned = Math.floor(addr / 16) * 16;
-		if (regionBases.length === 0 || aligned > prevEnd + 64) {
+		const aligned = alignRow(addr);
+		if (regionBases.length === 0 || aligned > prevEnd + 64n) {
 			regionBases.push(aligned);
 		}
-		prevEnd = aligned + 16;
+		prevEnd = aligned + 16n;
 	}
 
 	return { bytes, touchedAtStep, regionBases };
 }
 
-export function parseHexAddress(input: string): number | null {
-	const clean = input.trim().replace(/^0x/i, "");
-	if (!clean || !/^[0-9a-fA-F]+$/.test(clean)) {
-		return null;
-	}
-	const val = Number.parseInt(clean, 16);
-	return Number.isSafeInteger(val) && val >= 0 ? val : null;
+export function alignRow(address: bigint): bigint {
+	return address - address % BigInt(BYTES_PER_ROW);
+}
+
+export function memoryPageRows(base: bigint, rows: number): number {
+	const remaining = (ADDRESS_LIMIT - base) / BigInt(BYTES_PER_ROW);
+	return remaining < BigInt(rows) ? Number(remaining) : rows;
+}
+
+export function parseAddress(input: string): bigint | null {
+	const hex = input.trim().replace(/^0x/i, "");
+	return /^[0-9a-f]{1,16}$/i.test(hex) ? BigInt("0x" + hex) : null;
 }
 
 function parseHexPattern(input: string): (number | null)[] | null {
@@ -98,11 +107,11 @@ function parseHexPattern(input: string): (number | null)[] | null {
 	return out;
 }
 
-function formatAsciiPreview(bytes: Map<number, MemoryByte>, addr: number, len: number): string {
+function formatAsciiPreview(bytes: Map<bigint, MemoryByte>, addr: bigint, len: number): string {
 	const total = Math.max(len, 16);
 	let out = "";
 	for (let i = 0; i < total; i++) {
-		const cell = bytes.get(addr + i);
+		const cell = bytes.get(addr + BigInt(i));
 		if (!cell) {
 			out += ".";
 		} else if (cell.value >= 0x20 && cell.value <= 0x7e) {
@@ -125,7 +134,7 @@ export function searchMemory(
 	}
 
 	if (mode === "addr") {
-		const addr = parseHexAddress(trimmed);
+		const addr = parseAddress(trimmed);
 		if (addr === null) {
 			return [];
 		}
@@ -153,14 +162,14 @@ export function searchMemory(
 		return [];
 	}
 
-	const sorted = [...snapshot.bytes.keys()].sort((a, b) => a - b);
+	const sorted = [...snapshot.bytes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
 	const hits: MemorySearchHit[] = [];
 
 	for (const startAddr of sorted) {
 		let matched = true;
 		let lastStep: number | null = null;
 		for (let i = 0; i < pattern.length; i++) {
-			const cell = snapshot.bytes.get(startAddr + i);
+			const cell = snapshot.bytes.get(startAddr + BigInt(i));
 			if (!cell) {
 				matched = false;
 				break;

@@ -114,13 +114,6 @@ pub struct TraceStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TraceSlice {
-	pub total: u64,
-	pub offset: u64,
-	pub rows: Vec<TraceStep>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallNode {
 	pub id: u32,
 	pub parent_id: Option<u32>,

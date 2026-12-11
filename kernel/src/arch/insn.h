@@ -27,6 +27,17 @@ static inline int arm64_is_call(uint32_t insn) {
 	return 0;
 }
 
+static inline uint64_t arm64_indirect_call_target(uint32_t insn,
+	const uint64_t regs[31]) {
+	if ((insn & 0xFFFFFC1Fu) == 0xD63F0000u ||
+	    (insn & 0xFFFFF81Fu) == 0xD63F081Fu ||
+	    (insn & 0xFFFFF800u) == 0xD73F0800u) {
+		uint32_t rn = (insn >> 5) & 0x1fu;
+		return rn < 31u ? regs[rn] : 0ULL;
+	}
+	return 0ULL;
+}
+
 int arm64_scan_atomic_exits(uint64_t pc, uint64_t *exit_a, uint64_t *exit_b);
 
 #endif

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::error::{CortexError, Result};
@@ -7,10 +7,10 @@ use crate::format::elf::MainSoSymbols;
 use crate::format::ksym::KsymTable;
 use crate::format::maps::ProcMaps;
 use crate::format::{
-	KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V1, KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE,
-	KTRACE_MAX_RANGES, KTRACE_RECORD_HDR_SIZE, KTRACE_REG_COUNT, KTRACE_TLV_HDR_SIZE,
-	KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC, KTRACE_TRAILER_VERSION, KT_TLV_MAPS,
-	KT_TLV_META, KT_TLV_SYMS, KtrHeader, KtrTrailer, KtrTrailerFooter, RawRecord, read_cstr,
+	KT_TLV_MAPS, KT_TLV_META, KT_TLV_SYMS, KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V1,
+	KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE, KTRACE_MAX_RANGES, KTRACE_RECORD_HDR_SIZE,
+	KTRACE_REG_COUNT, KTRACE_TLV_HDR_SIZE, KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC,
+	KTRACE_TRAILER_VERSION, KtrHeader, KtrTrailer, KtrTrailerFooter, RawRecord, read_cstr,
 	read_i32_le, read_u16_le, read_u32_le, read_u64_le,
 };
 use crate::model::{ResolvedAddr, SymbolLibInfo, TraceSessionInfo, TrailerMetaInfo, VaRange};
@@ -35,7 +35,9 @@ impl KtrFile {
 		let mut file = File::open(&path_buf)?;
 		let file_bytes = file.metadata()?.len();
 		if file_bytes < KTRACE_HEADER_SIZE as u64 {
-			return Err(CortexError::InvalidFormat("file smaller than ktr header".into()));
+			return Err(CortexError::InvalidFormat(
+				"file smaller than ktr header".into(),
+			));
 		}
 
 		let mut hdr_buf = [0u8; KTRACE_HEADER_SIZE];
@@ -195,52 +197,78 @@ pub struct RecordStream {
 
 impl RecordStream {
 	pub fn next_record(&mut self, out: &mut RawRecord) -> Result<bool> {
-		if self.pos + KTRACE_RECORD_HDR_SIZE as u64 > self.end {
-			return Ok(false);
-		}
-		let mut hdr = [0u8; KTRACE_RECORD_HDR_SIZE];
-		self.reader.read_exact(&mut hdr)?;
-		self.pos += KTRACE_RECORD_HDR_SIZE as u64;
+		Ok(self
+			.read_record(|bytes, mask| {
+				out.timestamp = read_u64_le(bytes, 0);
+				out.pc = read_u64_le(bytes, 8);
+				out.reg_mask = mask;
+				out.tid = read_u32_le(bytes, 0x18);
+				out.insn = read_u32_le(bytes, 0x1c);
+				out.cpu = read_u16_le(bytes, 0x20);
+				out.flags = read_u16_le(bytes, 0x22);
+				out.invocation_id = read_u32_le(bytes, 0x24);
+				out.reg_count = mask.count_ones() as u8;
+				for (slot, bytes) in out
+					.reg_vals
+					.iter_mut()
+					.zip(bytes[KTRACE_RECORD_HDR_SIZE..].chunks_exact(8))
+				{
+					*slot = u64::from_le_bytes(bytes.try_into().unwrap());
+				}
+			})?
+			.is_some())
+	}
 
-		let reg_mask = read_u64_le(&hdr, 0x10);
-		let reg_count = reg_mask.count_ones() as usize;
-		if reg_count > KTRACE_REG_COUNT {
-			return Err(CortexError::InvalidFormat(format!(
-				"corrupt reg_mask=0x{reg_mask:016x} at offset {}",
-				self.pos - KTRACE_RECORD_HDR_SIZE as u64
-			)));
+	pub(crate) fn read_record<T>(
+		&mut self,
+		decode: impl FnOnce(&[u8], u64) -> T,
+	) -> Result<Option<T>> {
+		let remaining = self.end - self.pos;
+		if remaining < KTRACE_RECORD_HDR_SIZE as u64 {
+			return Ok(None);
 		}
-		let payload_bytes = (reg_count * 8) as u64;
-		if self.pos + payload_bytes > self.end {
-			return Ok(false);
-		}
-
-		out.timestamp = read_u64_le(&hdr, 0x00);
-		out.pc = read_u64_le(&hdr, 0x08);
-		out.reg_mask = reg_mask;
-		out.tid = read_u32_le(&hdr, 0x18);
-		out.insn = read_u32_le(&hdr, 0x1C);
-		out.cpu = read_u16_le(&hdr, 0x20);
-		out.flags = read_u16_le(&hdr, 0x22);
-		out.invocation_id = read_u32_le(&hdr, 0x24);
-		out.reg_count = reg_count as u8;
-
-		if reg_count > 0 {
-			let mut raw_bytes = [0u8; KTRACE_REG_COUNT * 8];
-			let slice = &mut raw_bytes[..reg_count * 8];
-			self.reader.read_exact(slice)?;
-			self.pos += payload_bytes;
-			for i in 0..reg_count {
-				out.reg_vals[i] = read_u64_le(slice, i * 8);
+		let buf = self.reader.fill_buf()?;
+		if buf.len() >= KTRACE_RECORD_HDR_SIZE {
+			let mask = read_u64_le(buf, 0x10);
+			let size = record_size_at(mask, self.pos)?;
+			if size as u64 > remaining {
+				return Ok(None);
+			}
+			if buf.len() >= size {
+				let value = decode(&buf[..size], mask);
+				self.reader.consume(size);
+				self.pos += size as u64;
+				return Ok(Some(value));
 			}
 		}
-
-		Ok(true)
+		let mut bytes = [0; KTRACE_RECORD_HDR_SIZE + KTRACE_REG_COUNT * 8];
+		self.reader
+			.read_exact(&mut bytes[..KTRACE_RECORD_HDR_SIZE])?;
+		let mask = read_u64_le(&bytes, 0x10);
+		let size = record_size_at(mask, self.pos)?;
+		if size as u64 > remaining {
+			self.pos = self.end;
+			return Ok(None);
+		}
+		self.reader
+			.read_exact(&mut bytes[KTRACE_RECORD_HDR_SIZE..size])?;
+		self.pos += size as u64;
+		Ok(Some(decode(&bytes[..size], mask)))
 	}
 
 	pub fn position(&self) -> u64 {
 		self.pos
 	}
+}
+
+fn record_size_at(mask: u64, pos: u64) -> Result<usize> {
+	let count = mask.count_ones() as usize;
+	if count > KTRACE_REG_COUNT {
+		return Err(CortexError::InvalidFormat(format!(
+			"corrupt reg_mask=0x{mask:016x} at offset {pos}"
+		)));
+	}
+	Ok(KTRACE_RECORD_HDR_SIZE + count * 8)
 }
 
 fn parse_header(buf: &[u8; KTRACE_HEADER_SIZE]) -> Result<KtrHeader> {
@@ -282,7 +310,10 @@ fn parse_header(buf: &[u8; KTRACE_HEADER_SIZE]) -> Result<KtrHeader> {
 	})
 }
 
-fn parse_footer(buf: &[u8; KTRACE_TRAILER_FOOTER_SIZE], file_bytes: u64) -> Option<KtrTrailerFooter> {
+fn parse_footer(
+	buf: &[u8; KTRACE_TRAILER_FOOTER_SIZE],
+	file_bytes: u64,
+) -> Option<KtrTrailerFooter> {
 	let trailer_offset = read_u64_le(buf, 0x00);
 	let trailer_size = read_u64_le(buf, 0x08);
 	let tlv_count = read_u32_le(buf, 0x10);

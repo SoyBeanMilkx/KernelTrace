@@ -1,303 +1,184 @@
 import { LocateFixed, Minus, Plus } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
-import { hexCompact } from "../lib/format";
-import { PositionedNode, layoutCallGraph } from "../lib/graph";
-import { CallGraph } from "../lib/types";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CallCard, CallEdges } from "./graphDrawing";
+import { CARD_HEIGHT, CARD_TOP, CARD_WIDTH, graphHome, layoutTree, nodeX, ROW, TREE_LIMIT } from "./graphLayout";
+import { useCallRows } from "../state/callRows";
+import { useLibraryFolding } from "../state/libraryFolding";
+import { FoldLibrariesButton } from "../chrome/FoldLibrariesButton";
+import { CallNode } from "../lib/types";
+import { RowSource } from "../workbench/ContinuousList";
+import { useGraphViewport } from "./useGraphViewport";
 
-interface CallGraphPanelProps {
-	graph: CallGraph;
-	selectedCallId: number | null;
-	onSelectCall: (callId: number) => void;
+interface Props {
+	source: RowSource<CallNode>;
+	selectedCall: CallNode | null;
+	fileId?: number;
+	tid: number | null;
+	demoNodes?: CallNode[];
+	onSelectCall: (node: CallNode) => void;
 }
 
-export function CallGraphPanel({
-	graph,
-	selectedCallId,
-	onSelectCall,
-}: CallGraphPanelProps) {
-	const [zoom, setZoom] = useState<number>(1);
-	const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-	const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(
-		null,
-	);
-
-	const positioned = useMemo(() => layoutCallGraph(graph), [graph]);
-	const posMap = useMemo(() => {
-		const m = new Map<number, PositionedNode>();
-		for (const p of positioned) {
-			m.set(p.node.id, p);
-		}
-		return m;
-	}, [positioned]);
-
-	function handleWheel(e: React.WheelEvent<SVGSVGElement>) {
-		e.preventDefault();
-		const factor = e.deltaY < 0 ? 1.1 : 0.9;
-		setZoom((z) => Math.min(2.2, Math.max(0.45, Number((z * factor).toFixed(2)))));
-	}
-
-	function handleMouseDown(e: React.MouseEvent<SVGSVGElement>) {
-		if ((e.target as HTMLElement).closest("[data-call-node]")) {
+export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selectedCall, onSelectCall }: Props) {
+	const { folded, toggle } = useLibraryFolding(saveAnchor);
+	const [anchor, setAnchor] = useState<{ source: typeof expanded; node: CallNode; screenY: number }>();
+	const focus = selectedCall ?? (anchor?.source === expanded ? anchor.node : null);
+	const { source, location, pending, error: foldError } = useCallRows(expanded, fileId, tid, demoNodes, folded, focus);
+	const camera = useGraphViewport();
+	const { view, size, setView } = camera;
+	const { scale } = view;
+	const compact = source.count > 0 && source.count <= TREE_LIMIT;
+	const screenRow = ROW * scale;
+	const stride = compact ? 1 : Math.min(Math.max(1, source.count), Math.max(1, Math.ceil(Math.max(2, size.height / 400) / screenRow)));
+	const visible = Math.max(0, Math.floor(view.y / ROW));
+	const start = compact ? 0 : Math.floor(visible / (32 * stride)) * 32 * stride;
+	const count = compact ? source.count : size.height && view.y + size.height / scale > 0
+		? Math.max(0, Math.min(Math.ceil((source.count - start) / stride), 34 + Math.ceil(size.height / (screenRow * stride)))) : 0;
+	const [loaded, setLoaded] = useState<{ source: typeof source; start: number; stride: number; nodes: CallNode[] }>();
+	const [error, setError] = useState("");
+	useEffect(() => {
+		let active = true;
+		setError("");
+		if (count > 0) void source.load(start, count, stride).then(nodes => {
+			if (active) setLoaded({ source, start, stride, nodes });
+		}, err => { if (active) setError(String(err)); });
+		return () => { active = false; };
+	}, [source, start, count, stride]);
+	const page = loaded?.source === source && loaded.stride === stride ? loaded : undefined;
+	const tree = useMemo(() => compact && page?.nodes.length === source.count ? layoutTree(page.nodes) : undefined, [compact, page, source.count]);
+	const worldHeight = tree?.height ?? source.count * ROW;
+	const followRows = useRef(false);
+	const first = !compact && page ? Math.max(0, Math.floor((view.y / ROW - page.start) / stride)) : 0;
+	const end = page ? (compact ? page.nodes.length : Math.max(first, Math.ceil(((view.y + size.height / scale) / ROW - page.start) / stride))) : 0;
+	const visibleNodes = useMemo(() => page?.nodes.slice(first, end) ?? [], [page, first, end]);
+	const firstOrdinal = (page?.start ?? 0) + first * stride;
+	const screenY = ((compact ? 0 : firstOrdinal * ROW) - view.y) * scale;
+	const home = useMemo(() => graphHome(size.width, size.height, tree), [size, tree]);
+	const previousHome = useRef<{ source: typeof expanded; view: typeof home } | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (!size.width || !size.height || pending || (compact && !tree)) return;
+		const previous = previousHome.current;
+		previousHome.current = { source: expanded, view: home };
+		setView(v => !previous || previous.source !== expanded || previous.view === v ? home : v);
+	}, [expanded, home, size, compact, tree, pending, setView]);
+	useEffect(() => { if (selectedCall) setAnchor(undefined); }, [selectedCall]);
+	function saveAnchor() {
+		if (selectedCall || view === home) {
+			setAnchor(undefined);
 			return;
 		}
-		dragRef.current = {
-			startX: e.clientX,
-			startY: e.clientY,
-			panX: pan.x,
-			panY: pan.y,
-		};
-	}
-
-	function handleMouseMove(e: React.MouseEvent<SVGSVGElement>) {
-		if (!dragRef.current) {
-			return;
+		let i = Math.floor(visibleNodes.length / 2);
+		if (tree) {
+			const cx = view.x + size.width / (2 * scale) - CARD_WIDTH / 2;
+			const cy = view.y + size.height / (2 * scale) - CARD_HEIGHT / 2;
+			i = tree.points.reduce((best, p, n, points) =>
+				Math.hypot(p.x - cx, p.y - cy) < Math.hypot(points[best].x - cx, points[best].y - cy) ? n : best, 0);
 		}
-		setPan({
-			x: dragRef.current.panX + (e.clientX - dragRef.current.startX),
-			y: dragRef.current.panY + (e.clientY - dragRef.current.startY),
+		const node = visibleNodes[i];
+		setAnchor(node ? { source: expanded, node, screenY: screenY + (tree?.points[i].y ?? i * stride * ROW + CARD_TOP) * scale } : undefined);
+	}
+	const ordinal = location?.ordinal;
+	const depth = location?.depth;
+	const anchorY = !selectedCall && anchor?.source === expanded ? anchor.screenY : undefined;
+	useLayoutEffect(() => {
+		if (ordinal === undefined || depth === undefined || !size.height || !size.width || (compact && !tree)) return;
+		const point = tree ? tree.points[ordinal] : { x: nodeX(depth), y: ordinal * ROW + CARD_TOP };
+		if (!point) return;
+		setView(v => {
+			const w = size.width / v.scale, h = size.height / v.scale;
+			const x = point.x < v.x || point.x + CARD_WIDTH > v.x + w ? point.x - Math.max(12, (w - CARD_WIDTH) / 2) : v.x;
+			const y = anchorY !== undefined ? point.y - anchorY / v.scale :
+				point.y < v.y || point.y + CARD_HEIGHT > v.y + h ? point.y - Math.max(12, (h - CARD_HEIGHT) / 2) : v.y;
+			return x === v.x && y === v.y ? v : { ...v, x, y };
 		});
+	}, [ordinal, depth, anchorY, tree, compact, size.height, size.width, setView]);
+	useLayoutEffect(() => {
+		if (!followRows.current || !visibleNodes.length || page?.start !== start) return;
+		followRows.current = false;
+		if (compact) return;
+		setView(v => {
+			const width = size.width / v.scale;
+			const xs = visibleNodes.map(node => nodeX(node.depth));
+			const middle = xs[Math.floor(xs.length / 2)];
+			if (middle >= v.x && middle + CARD_WIDTH <= v.x + width) return v;
+			const left = Math.min(...xs), right = Math.max(...xs) + CARD_WIDTH;
+			return { ...v, x: right - left <= width ? (left + right - width) / 2 : middle - (width - CARD_WIDTH) / 2 };
+		});
+	}, [visibleNodes, start, page, compact, size.width, setView]);
+	const maxTop = Math.max(0, worldHeight - size.height / scale);
+	const thumb = Math.min(size.height, Math.max(24, size.height * (size.height / scale) / Math.max(1, worldHeight)));
+	const travel = size.height - thumb;
+	const thumbTop = maxTop ? Math.min(1, Math.max(0, view.y / maxTop)) * travel : 0;
+	const grip = useRef(0);
+	function scrub(y: number) {
+		followRows.current = true;
+		if (travel > 0) setView(v => ({ ...v, y: Math.min(1, Math.max(0, (y - grip.current) / travel)) * maxTop }));
 	}
-
-	function handleMouseUp() {
-		dragRef.current = null;
+	function key(e: React.KeyboardEvent) {
+		switch (e.key) {
+			case "Home": followRows.current = false; setView(home); break;
+			case "End": followRows.current = true; setView(v => maxTop ? { ...v, y: maxTop } : v); break;
+			case "+": case "=": camera.zoom(1.25); break;
+			case "-": camera.zoom(1 / 1.25); break;
+			case "ArrowLeft": camera.pan(-40, 0); break;
+			case "ArrowRight": camera.pan(40, 0); break;
+			case "ArrowUp": case "ArrowDown": case "PageUp": case "PageDown": {
+				followRows.current = true;
+				const dy = e.key.startsWith("Page") ? size.height : 40;
+				camera.pan(0, e.key.endsWith("Up") ? -dy : dy);
+				break;
+			}
+			default: return;
+		}
+		e.preventDefault();
 	}
-
-	function resetView() {
-		setZoom(1);
-		setPan({ x: 0, y: 0 });
-	}
-
-	return (
-		<section className="relative flex h-full w-full flex-col bg-[#fafafa]">
-			<div className="flex items-center justify-between border-b border-[#e5e7ec] bg-[#f8f9fa] px-3 py-1 text-xs">
-				<div className="flex items-center gap-3 text-[11px] text-[#737984]">
-					<span className="font-medium text-[#111214]">Call Graph</span>
-					<span className="flex items-center gap-1">
-						<span className="inline-block h-2 w-2 bg-[#27272a]" />
-						Internal
-					</span>
-					<span className="flex items-center gap-1">
-						<span className="inline-block h-2 w-2 bg-[#4d9a7a]" />
-						External
-					</span>
-				</div>
-
-				<div className="flex items-center gap-0.5">
-					<button
-						type="button"
-						onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))))}
-						className="rounded p-1 text-[#525866] hover:bg-[#e8eaee] hover:text-[#111214]"
-					>
-						<Minus className="h-3.5 w-3.5" />
-					</button>
-					<span className="w-10 text-center font-mono-code text-[11px] text-[#525866]">
-						{Math.round(zoom * 100)}%
-					</span>
-					<button
-						type="button"
-						onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
-						className="rounded p-1 text-[#525866] hover:bg-[#e8eaee] hover:text-[#111214]"
-					>
-						<Plus className="h-3.5 w-3.5" />
-					</button>
-					<button
-						type="button"
-						onClick={resetView}
-						className="rounded p-1 text-[#525866] hover:bg-[#e8eaee] hover:text-[#111214]"
-					>
-						<LocateFixed className="h-3.5 w-3.5" />
-					</button>
+	const pct = scale * 100;
+	const zoomLabel = pct < 1 ? Number(pct.toPrecision(2)).toString() : Math.round(pct).toLocaleString();
+	return <section className="graph-canvas flex h-full flex-col">
+		<header className="panel-tools graph-controls justify-between text-xs">
+			<span className="graph-count">{expanded.count.toLocaleString()} calls{folded && (source.count > 0 || expanded.count === 0) ? ` · ${(expanded.count - source.count).toLocaleString()} folded` : ""}{stride > 1 ? " · Overview" : ""}</span>
+			<div className="flex items-center gap-2">
+				<FoldLibrariesButton folded={folded} onToggle={toggle} />
+				<md-icon-button aria-label="Reset graph view" title="Reset graph view (Home)" onClick={() => setView(home)}><LocateFixed size={14} /></md-icon-button>
+				<div className="graph-zoom">
+					<md-icon-button aria-label="Zoom out" onClick={() => camera.zoom(1 / 1.25)}><Minus size={14} /></md-icon-button>
+					<button className="text-action font-mono-code" title="Reset zoom to 100%" onClick={() => camera.zoom(1 / scale)}>{zoomLabel}%</button>
+					<md-icon-button aria-label="Zoom in" onClick={() => camera.zoom(1.25)}><Plus size={14} /></md-icon-button>
 				</div>
 			</div>
-
-			{graph.nodes.length === 0 ? (
-				<div className="flex flex-1 items-center justify-center text-xs text-[#8b919d]">
-					暂无调用图数据
-				</div>
-			) : (
-				<svg
-					onWheel={handleWheel}
-					onMouseDown={handleMouseDown}
-					onMouseMove={handleMouseMove}
-					onMouseUp={handleMouseUp}
-					onMouseLeave={handleMouseUp}
-					className="h-full w-full cursor-grab select-none active:cursor-grabbing"
-				>
-					<defs>
-						<pattern
-							id="cortex-mono-grid"
-							width="20"
-							height="20"
-							patternUnits="userSpaceOnUse"
-						>
-							<path
-								d="M 20 0 L 0 0 0 20"
-								fill="none"
-								stroke="#eff0f3"
-								strokeWidth="1"
-							/>
-						</pattern>
-						<marker
-							id="arrow-int"
-							viewBox="0 0 10 10"
-							refX="9"
-							refY="5"
-							markerWidth="6"
-							markerHeight="6"
-							orient="auto"
-						>
-							<path d="M 0 1 L 10 5 L 0 9 z" fill="#9ca2ae" />
-						</marker>
-						<marker
-							id="arrow-int-active"
-							viewBox="0 0 10 10"
-							refX="9"
-							refY="5"
-							markerWidth="6"
-							markerHeight="6"
-							orient="auto"
-						>
-							<path d="M 0 1 L 10 5 L 0 9 z" fill="#18181b" />
-						</marker>
-						<marker
-							id="arrow-ext"
-							viewBox="0 0 10 10"
-							refX="9"
-							refY="5"
-							markerWidth="6"
-							markerHeight="6"
-							orient="auto"
-						>
-							<path d="M 0 1 L 10 5 L 0 9 z" fill="#4d9a7a" />
-						</marker>
-					</defs>
-
-					<rect width="100%" height="100%" fill="url(#cortex-mono-grid)" />
-
-					<g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-						{graph.edges.map((edge, idx) => {
-							const src = posMap.get(edge.from_id);
-							const dst = posMap.get(edge.to_id);
-							if (!src || !dst) {
-								return null;
-							}
-							const x1 = Math.round(src.x + src.w / 2);
-							const y1 = src.y + src.h;
-							const x2 = Math.round(dst.x + dst.w / 2);
-							const y2 = dst.y;
-							const midY = Math.round((y1 + y2) / 2);
-							const active =
-								selectedCallId === edge.from_id || selectedCallId === edge.to_id;
-							const d = `M ${x1} ${y1} L ${x1} ${midY} L ${x2} ${midY} L ${x2} ${y2 - 2}`;
-
-							const stroke = edge.is_external
-								? "#4d9a7a"
-								: active
-									? "#18181b"
-									: "#aeb4c0";
-							const marker = edge.is_external
-								? "url(#arrow-ext)"
-								: active
-									? "url(#arrow-int-active)"
-									: "url(#arrow-int)";
-
-							return (
-								<path
-									key={idx}
-									d={d}
-									fill="none"
-									stroke={stroke}
-									strokeWidth={active ? 1.6 : 1.15}
-									strokeDasharray={edge.is_external ? "4 3" : undefined}
-									markerEnd={marker}
-								/>
-							);
-						})}
-
-						{positioned.map(({ node, x, y, w, h }) => {
-							const selected = selectedCallId === node.id;
-							const borderColor = selected
-								? node.is_external
-									? "#3d8b6c"
-									: "#18181b"
-								: node.is_external
-									? "#bfe0d0"
-									: "#cfd3dc";
-							const fillColor = selected
-								? node.is_external
-									? "#edf7f2"
-									: "#f3f4f6"
-								: node.is_external
-									? "#f7fcf9"
-									: "#ffffff";
-
-							return (
-								<g
-									key={node.id}
-									data-call-node="true"
-									transform={`translate(${x}, ${y})`}
-									onClick={() => onSelectCall(node.id)}
-									className="cursor-pointer"
-								>
-									<rect
-										width={w}
-										height={h}
-										rx={3}
-										fill={fillColor}
-										stroke={borderColor}
-										strokeWidth={selected ? 1.5 : 1}
-									/>
-									<rect
-										x={0}
-										y={0}
-										width={3}
-										height={h}
-										rx={1}
-										fill={node.is_external ? "#4d9a7a" : "#27272a"}
-									/>
-									<text
-										x={11}
-										y={19}
-										fill={node.is_external ? "#26604a" : "#111214"}
-										fontSize={11.5}
-										fontFamily="JetBrains Mono, Consolas, monospace"
-										fontWeight={600}
-									>
-										{node.name.length > 23
-											? node.name.slice(0, 22) + "…"
-											: node.name}
-									</text>
-									<text
-										x={11}
-										y={34}
-										fill="#737984"
-										fontSize={10}
-										fontFamily="JetBrains Mono, Consolas, monospace"
-									>
-										{node.module}
-										{node.target_offset !== null
-											? ` +0x${node.target_offset.toString(16)}`
-											: ""}
-									</text>
-									<text
-										x={11}
-										y={47}
-										fill="#525866"
-										fontSize={10}
-										fontFamily="JetBrains Mono, Consolas, monospace"
-									>
-										{node.is_external
-											? `ret ${node.ret_val !== null ? hexCompact(node.ret_val) : "?"}`
-											: `${node.total_steps} steps  ret ${
-													node.ret_val !== null ? hexCompact(node.ret_val) : "?"
-												}`}
-									</text>
-								</g>
-							);
-						})}
+		</header>
+		<div className="select-none relative flex min-h-0 flex-1">
+			<div ref={camera.surface} tabIndex={0} role="region" aria-label="Call graph"
+				aria-description="Drag to pan. Scroll or pinch to zoom. Home resets the view."
+				style={{ backgroundPosition: `${(-view.x * scale) % 20}px ${(-view.y * scale) % 20}px` }}
+				className={`graph-paper relative min-w-0 flex-1 touch-none overflow-hidden outline-none ${camera.dragging ? "cursor-grabbing" : "cursor-grab"}`}
+				onPointerDown={e => { followRows.current = false; camera.pointerDown(e); }} onPointerMove={camera.pointerMove} onPointerUp={camera.pointerUp} onPointerCancel={camera.pointerUp}
+				onClickCapture={e => { if (camera.moved.current && e.detail) { e.preventDefault(); e.stopPropagation(); } }} onKeyDown={key}>
+				<svg className="block h-full w-full" aria-label="Function calls">
+					<g transform={`translate(${-view.x * scale},${screenY}) scale(${scale})`}>
+						{tree ? <path d={tree.edges} fill="none" stroke="var(--md-sys-color-outline)" /> : stride === 1 && <CallEdges nodes={visibleNodes} />}
+						{visibleNodes.map((node, i) => stride === 1
+							? <CallCard key={node.id} node={node} x={tree?.points[i].x ?? nodeX(node.depth)} y={tree?.points[i].y ?? i * ROW + CARD_TOP} selected={!!selectedCall && node.id === location?.id} onSelect={onSelectCall} />
+							: <rect key={node.id} x={nodeX(node.depth)} y={i * stride * ROW} width={Math.max(2 / scale, CARD_WIDTH)}
+								height={Math.max(1 / scale, ROW * stride)} fill={node.is_external ? "var(--color-external)" : "var(--color-call)"} />)}
 					</g>
 				</svg>
-			)}
-		</section>
-	);
+				{!source.count && !pending && !error && !foldError && <p className="graph-empty">No calls in this thread</p>}
+				{(error || foldError) && <div role="alert" className="absolute left-2 top-2 text-xs text-error">{error || foldError}</div>}
+			</div>
+			{maxTop > 0 && <div role="scrollbar" aria-label="Call graph position" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.ceil(maxTop)}
+				aria-valuenow={Math.round(Math.max(0, Math.min(maxTop, view.y)))} tabIndex={0} onKeyDown={key} className="relative w-3 shrink-0 touch-none scroll-rail"
+				onPointerDown={e => {
+					if (e.button !== 0 || !e.isPrimary) return;
+					e.preventDefault();
+					e.currentTarget.focus();
+					const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
+					grip.current = y >= thumbTop && y <= thumbTop + thumb ? y - thumbTop : thumb / 2;
+					e.currentTarget.setPointerCapture(e.pointerId);
+					scrub(y);
+				}}
+				onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) scrub(e.clientY - e.currentTarget.getBoundingClientRect().top); }}>
+				<div className="absolute inset-x-0.5 rounded" style={{ top: thumbTop, height: thumb }} />
+			</div>}
+		</div>
+	</section>;
 }

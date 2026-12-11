@@ -12,9 +12,11 @@ export const REG_NAMES: readonly string[] = [
 	"X24", "X25", "X26", "X27", "X28", "FP", "LR", "SP", "NZCV",
 ];
 
+export type HexWord = `0x${string}`;
+
 export interface VaRange {
-	start: number;
-	end: number;
+	start: HexWord;
+	end: HexWord;
 }
 
 export interface ThreadSummary {
@@ -33,14 +35,6 @@ export interface TrailerMetaInfo {
 	cfg_flags: number;
 }
 
-export interface MapRegionInfo {
-	start: number;
-	end: number;
-	perms: string;
-	file_offset: number;
-	path: string;
-}
-
 export interface SymbolLibInfo {
 	so_name: string;
 	sym_count: number;
@@ -52,8 +46,8 @@ export interface TraceSessionInfo {
 	version: number;
 	target_pid: number;
 	module_name: string;
-	module_base: number;
-	entry_pc: number;
+	module_base: HexWord;
+	entry_pc: HexWord;
 	total_steps: number;
 	file_bytes: number;
 	ranges: VaRange[];
@@ -69,39 +63,39 @@ export interface TraceSessionInfo {
 export interface RegDelta {
 	index: number;
 	name: string;
-	before: number;
-	after: number;
+	before: HexWord;
+	after: HexWord;
 }
 
 export interface MemAccess {
 	is_write: boolean;
-	addr: number;
+	addr: HexWord;
 	size: number;
-	value: number;
+	value: HexWord;
 }
 
 export interface SvcInfo {
 	number: number;
 	name: string;
-	args: number[];
-	ret: number | null;
+	args: HexWord[];
+	ret: HexWord | null;
 }
 
 export interface TraceStep {
 	step: number;
-	timestamp: number;
+	timestamp: string;
 	tid: number;
 	invocation_id?: number;
 	cpu: number;
-	pc: number;
-	offset: number;
+	pc: HexWord;
+	offset: HexWord;
 	insn: number;
 	mnemonic: string;
 	operands: string;
 	flags: number;
 	depth: number;
 	call_id: number;
-	regs: number[];
+	regs: HexWord[];
 	deltas: RegDelta[];
 	mem: MemAccess[];
 	svc: SvcInfo | null;
@@ -109,23 +103,31 @@ export interface TraceStep {
 	call_is_external: boolean;
 }
 
+export type CallSort = "call" | "name" | "steps";
+
+export interface CallLocation { ordinal: number; id: number; depth: number }
+
 export interface CallNode {
+	folded_library_calls?: number;
+	caller_name?: string | null;
+	has_children?: boolean;
+	continuing_depths?: number[];
 	id: number;
 	parent_id: number | null;
 	tid: number;
 	invocation_id?: number;
 	name: string;
 	module: string;
-	target_va: number;
-	target_offset: number | null;
+	target_va: HexWord;
+	target_offset: HexWord | null;
 	is_external: boolean;
 	depth: number;
 	start_step: number;
 	end_step: number;
 	self_steps: number;
 	total_steps: number;
-	args: number[];
-	ret_val: number | null;
+	args: HexWord[];
+	ret_val: HexWord | null;
 }
 
 export interface CallEdge {
@@ -140,10 +142,26 @@ export interface CallGraph {
 	edges: CallEdge[];
 }
 
+export type LoadPhase = "parsing" | "restoring";
+
+export interface IndexStatus {
+	phase: LoadPhase;
+	threads: ThreadSummary[];
+	indexed_bytes: number;
+	done: boolean;
+	error: string | null;
+}
+
+export type StringSource = "trace" | "so";
+export type TraceString = { address: string; text: string } & (
+	{ step: number; tid: number; offset: null } | { step: null; tid: null; offset: string }
+);
+
 export interface MemorySegment {
 	label: string;
-	base: number;
+	base: bigint;
 	bytes: number[];
+	soImage?: boolean;
 }
 
 export interface MemoryByte {
@@ -153,14 +171,14 @@ export interface MemoryByte {
 }
 
 export interface MemorySearchHit {
-	addr: number;
+	addr: bigint;
 	length: number;
 	preview: string;
 	lastStep: number | null;
 }
 
 export interface MemoryHighlight {
-	addr: number;
+	addr: bigint;
 	length: number;
 	kind: "cursor" | "match";
 }
@@ -170,8 +188,20 @@ export interface LoadedWorkspace {
 	stepsByTid: Record<number, TraceStep[]>;
 	callGraphsByTid: Record<number, CallGraph>;
 	memorySegments: MemorySegment[];
+	file?: { id: number };
 }
 
 export type FilterKind = "all" | "calls" | "mem" | "svc" | "events";
 export type MemorySearchMode = "addr" | "hex" | "ascii";
-export type PanelId = "calltree" | "trace" | "callgraph" | "registers" | "memory";
+export type PanelId = "calltree" | "trace" | "callgraph" | "registers" | "memory" | "strings";
+
+export type InspectionTarget = { call: number } | { svc: number };
+export interface InspectionValue { text: string; raw: string | null }
+export interface Inspection {
+	arguments: { name: string; value: InspectionValue }[];
+	result: InspectionValue;
+	typed: boolean;
+	variadic_registers: { name: string; value: InspectionValue }[];
+	method_count: number;
+	methods: { index: number; name: InspectionValue; signature: InspectionValue; function: InspectionValue }[];
+}

@@ -8,6 +8,8 @@
 
 #define KTRACE_FILE_MAGIC 0x4652544Bu
 #define KTRACE_FILE_VERSION 1u
+#define KT_WRITER_DROP_WINDOW (32u * 1024u * 1024u)
+#define KT_SYNC_RANGE_WRITE 2u
 
 struct kt_trace_file_header {
 	uint32_t magic;
@@ -31,8 +33,6 @@ struct kt_async_writer {
 	uint32_t chunk_count;
 	struct kt_writer_chunk *chunks;
 	uint32_t *free_q;
-	uint32_t free_head;
-	uint32_t free_tail;
 	uint32_t free_count;
 	uint32_t *ready_q;
 	uint32_t ready_head;
@@ -40,6 +40,9 @@ struct kt_async_writer {
 	uint32_t ready_count;
 	uint32_t peak_queued;
 	uint32_t allocated_chunks;
+	uint64_t written_bytes;
+	uint64_t synced_off;
+	uint64_t dropped_off;
 	int closing;
 	int io_err;
 	int thread_started;

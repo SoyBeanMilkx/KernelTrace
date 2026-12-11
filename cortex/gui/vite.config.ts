@@ -11,6 +11,9 @@ export default defineConfig({
 	},
 	build: {
 		outDir: "dist",
+		rollupOptions: {
+			output: { manualChunks: { dockview: ["dockview-react"], react: ["react", "react-dom/client"] } },
+		},
 		target: ["es2022", "chrome105", "safari15"],
 	},
 });

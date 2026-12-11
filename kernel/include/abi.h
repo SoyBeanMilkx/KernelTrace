@@ -9,7 +9,7 @@
 
 #define KTRACE_MAGIC 0x4B545243u
 #define KTRACE_ABI_MAJOR 2u
-#define KTRACE_ABI_MINOR 0u
+#define KTRACE_ABI_MINOR 1u
 #define KTRACE_PRCTL_RPC 0x54524301u
 
 #define KTRACE_MAX_RANGES 16u
@@ -37,6 +37,7 @@ enum ktrace_record_flags {
 	KTRACE_REC_LOOP_BREAK = 1u << 3,
 	KTRACE_REC_CALL_RETURN = 1u << 4,
 	KTRACE_REC_FUNC_RETURN = 1u << 5,
+	KTRACE_REC_MEM_SNAP = 1u << 6,
 };
 
 struct ktrace_va_range {
@@ -67,6 +68,8 @@ enum ktrace_cfg_flags {
 	KTRACE_CFG_ONCE = 1u << 2,
 	KTRACE_CFG_NO_FOLLOW = 1u << 3,
 	KTRACE_CFG_MODULE_MODE = 1u << 4,
+	KTRACE_CFG_NO_SNAP = 1u << 5,
+	KTRACE_CFG_SNAP_RAW = 1u << 6,
 };
 
 struct ktrace_config_req {
@@ -113,6 +116,7 @@ struct ktrace_status_rsp {
 	uint32_t waiting_mmap;
 	uint64_t resolved_base;
 	uint64_t resolved_entry_pc;
+	uint64_t dropped_snap;
 };
 
 struct ktrace_record_hdr {

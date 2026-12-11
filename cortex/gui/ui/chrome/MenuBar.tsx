@@ -1,13 +1,16 @@
-import { Check } from "lucide-react";
+import { Check, FileBox } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../lib/format";
+import { isTauriRuntime } from "../lib/client";
 import { PanelId, TraceSessionInfo } from "../lib/types";
 
 export interface MenuBarProps {
-	session: TraceSessionInfo;
+	session?: TraceSessionInfo;
 	openPanels: Record<PanelId, boolean>;
 	onOpenFile: () => void;
 	onLoadDemo: () => void;
+	onSaveAnalysis: () => void;
+	canSaveAnalysis: boolean;
 	onShowMeta: () => void;
 	onSaveLayout: () => void;
 	onTogglePanel: (id: PanelId) => void;
@@ -37,10 +40,15 @@ const PANEL_LABELS: { id: PanelId; label: string }[] = [
 	{ id: "callgraph", label: "Call Graph" },
 	{ id: "registers", label: "Registers" },
 	{ id: "memory", label: "Memory (Hex + ASCII)" },
+	{ id: "strings", label: "Strings" },
 ];
 
 export function MenuBar(props: MenuBarProps) {
+	const { session } = props;
+	const entryOffset = session ? BigInt(session.entry_pc) - BigInt(session.module_base) : 0n;
+	const macTitleBar = isTauriRuntime() && navigator.platform.startsWith("Mac");
 	const [openMenu, setOpenMenu] = useState<MenuKey | null>(null);
+	const [keyboardMenu, setKeyboardMenu] = useState(false);
 	const barRef = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
@@ -50,7 +58,9 @@ export function MenuBar(props: MenuBarProps) {
 			}
 		}
 		function handleKeyDown(e: KeyboardEvent) {
+			if (document.querySelector("dialog[open]")) return;
 			if (e.key === "Escape") {
+				barRef.current?.querySelector<HTMLButtonElement>(".menu-trigger[aria-expanded=true]")?.focus();
 				setOpenMenu(null);
 			} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
 				e.preventDefault();
@@ -59,7 +69,7 @@ export function MenuBar(props: MenuBarProps) {
 			} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
 				e.preventDefault();
 				setOpenMenu(null);
-				props.onSaveLayout();
+				if (props.canSaveAnalysis) props.onSaveAnalysis();
 			} else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
 				e.preventDefault();
 				setOpenMenu(null);
@@ -79,11 +89,12 @@ export function MenuBar(props: MenuBarProps) {
 			key: "file",
 			label: "File",
 			items: [
-				{ label: "Open .ktr...", shortcut: "Ctrl+O", onClick: props.onOpenFile },
+				{ label: "Open .ktr / .atr…", shortcut: "Ctrl+O", onClick: props.onOpenFile },
+				{ label: "Save Analysis As .atr…", shortcut: "Ctrl+S", onClick: props.onSaveAnalysis, disabled: !props.canSaveAnalysis },
 				{ label: "Load Demo Trace", onClick: props.onLoadDemo },
-				{ label: "Header Metadata...", onClick: props.onShowMeta },
+				{ label: "Header Metadata...", onClick: props.onShowMeta, disabled: !session },
 				{ label: "", divider: true },
-				{ label: "Save Layout", shortcut: "Ctrl+S", onClick: props.onSaveLayout },
+				{ label: "Save Layout", onClick: props.onSaveLayout, disabled: !session },
 				{ label: "Export Slice...", disabled: true },
 			],
 		},
@@ -121,101 +132,81 @@ export function MenuBar(props: MenuBarProps) {
 		},
 	];
 
-	const entryOff =
-		props.session.entry_pc >= props.session.module_base
-			? props.session.entry_pc - props.session.module_base
-			: 0;
-
 	return (
 		<header
 			ref={barRef}
-			className="relative z-40 flex h-9 shrink-0 select-none items-center justify-between border-b border-[#dcdfe6] bg-[#f3f4f6] px-2.5 text-xs"
+			data-tauri-drag-region={macTitleBar ? "true" : undefined}
+			className="app-bar relative z-40 flex shrink-0 items-center justify-between gap-4 px-4 text-xs"
 		>
-			<div className="flex items-center gap-1">
-				<span className="mr-2 font-semibold tracking-tight text-[#111214]">
-					Cortex
-				</span>
-
+			<div className="flex select-none items-center gap-1">
 				{menus.map((m) => {
 					const active = openMenu === m.key;
 					return (
 						<div key={m.key} className="relative">
 							<button
-								type="button"
-								onClick={() => setOpenMenu(active ? null : m.key)}
-								onMouseEnter={() => {
-									if (openMenu !== null) {
+								id={`menu-trigger-${m.key}`} type="button" aria-haspopup="menu"
+								disabled={!session && (m.key === "view" || m.key === "navigate")}
+								onClick={e => {
+									setKeyboardMenu(e.detail === 0);
+									setOpenMenu(active ? null : m.key);
+									if (active && e.detail > 0) e.currentTarget.blur();
+								}}
+								onMouseEnter={e => {
+									if (openMenu !== null && !e.currentTarget.disabled) {
+										setKeyboardMenu(false);
 										setOpenMenu(m.key);
 									}
 								}}
-								className={`rounded-xs px-2 py-1 text-[12px] transition ${
-									active
-										? "bg-[#e2e4e9] text-[#111214]"
-										: "text-[#3f434a] hover:bg-[#e8eaee] hover:text-[#111214]"
-								}`}
+								aria-expanded={active} className="menu-trigger"
+								onKeyDown={e => {
+									if (e.key !== "ArrowDown") return;
+									e.preventDefault();
+									setKeyboardMenu(true);
+									setOpenMenu(m.key);
+								}}
 							>
 								{m.label}
 							</button>
 
-							{active && (
-								<div className="absolute left-0 top-full mt-0.5 min-w-52 rounded border border-[#cfd3dc] bg-white py-1 shadow-md">
-									{m.items.map((item, idx) => {
-										if (item.divider) {
-											return (
-												<div
-													key={idx}
-													className="my-1 border-t border-[#eceef2]"
-												/>
-											);
-										}
-										return (
-											<button
-												key={item.label}
-												type="button"
-												disabled={item.disabled}
-												onClick={() => {
-													setOpenMenu(null);
-													item.onClick?.();
-												}}
-												className={`flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[12px] ${
-													item.disabled
-														? "cursor-default text-[#a3a9b5]"
-														: "text-[#1f2329] hover:bg-[#f0f1f4] hover:text-[#111214]"
-												}`}
-											>
-												<span className="flex items-center gap-2">
-													<span className="flex h-3.5 w-3.5 items-center justify-center">
-														{item.checked && (
-															<Check className="h-3.5 w-3.5 text-[#111214]" />
-														)}
-													</span>
-													<span>{item.label}</span>
-												</span>
-												{item.shortcut && (
-													<span className="ml-6 font-mono-code text-[10.5px] text-[#8b919d]">
-														{item.shortcut}
-													</span>
-												)}
-											</button>
-										);
-									})}
-								</div>
-							)}
+							<md-menu anchor={`menu-trigger-${m.key}`} open={active} yOffset={5}
+								aria-label={m.label} defaultFocus={keyboardMenu ? "first-item" : "none"}
+								skipRestoreFocus quick={window.matchMedia("(prefers-reduced-motion: reduce)").matches}
+								onclosed={event => {
+									if (!(event.currentTarget as HTMLElementTagNameMap["md-menu"]).open)
+										setOpenMenu(current => current === m.key ? null : current);
+								}}>
+								{m.items.map((item, idx) => item.divider
+									? <div key={idx} className="menu-divider" role="separator" />
+									: <md-menu-item key={item.label} disabled={item.disabled} onClick={e => {
+										if (item.disabled) return;
+										if (e.detail === 0) document.getElementById(`menu-trigger-${m.key}`)?.focus();
+										setOpenMenu(null);
+										item.onClick?.();
+									}}>
+										{item.checked !== undefined && <span slot="start" className="menu-check">
+											{item.checked && <Check size={16} />}
+										</span>}
+										<span slot="headline">{item.label}</span>
+										{item.shortcut && <span slot="end" className="menu-shortcut">
+											{navigator.platform.startsWith("Mac") ? item.shortcut.replace("Ctrl+", "⌘") : item.shortcut}
+										</span>}
+									</md-menu-item>)}
+							</md-menu>
 						</div>
 					);
 				})}
 			</div>
 
-			<div className="flex min-w-0 items-center gap-3 font-mono-code text-[11px] text-[#737984]">
-				<span className="truncate font-medium text-[#111214]">
-					{props.session.module_name || "unknown.so"}
+			{session && <div className="session-meta flex min-w-0 items-center gap-3 font-mono-code text-[11px]">
+				<FileBox size={14} aria-hidden="true" /><span className="session-module truncate font-medium">
+					{session.module_name || "unknown.so"}
 				</span>
-				<span>pid:{props.session.target_pid}</span>
-				<span className="hidden lg:inline">entry:+0x{entryOff.toString(16)}</span>
-				<span className="hidden md:inline text-[#9ca2ae]">
-					{formatBytes(props.session.file_bytes)}
+				<span>PID {session.target_pid}</span>
+				<span className="hidden lg:inline">entry +0x{(entryOffset > 0n ? entryOffset : 0n).toString(16)}</span>
+				<span className="hidden md:inline">
+					{formatBytes(session.file_bytes)}
 				</span>
-			</div>
+			</div>}
 		</header>
 	);
 }

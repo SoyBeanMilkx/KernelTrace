@@ -3,6 +3,7 @@
 
 #include "writer.h"
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -47,6 +48,13 @@ struct kt_maps_buf {
 	size_t len;
 };
 
+struct kt_maps_async {
+	pthread_t thread;
+	int32_t pid;
+	int started;
+	struct kt_maps_buf buf;
+};
+
 struct kt_trailer_stats {
 	size_t maps_bytes;
 	size_t syms_bytes;
@@ -58,6 +66,8 @@ struct kt_trailer_stats {
 uint64_t kt_read_cntfrq(void);
 int kt_capture_proc_maps(int32_t pid, struct kt_maps_buf *out);
 void kt_maps_buf_free(struct kt_maps_buf *buf);
+void kt_maps_async_start(struct kt_maps_async *async, int32_t pid);
+void kt_maps_async_join(struct kt_maps_async *async, struct kt_maps_buf *out);
 int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,
 	const struct kt_trailer_meta *meta, const struct kt_maps_buf *maps,
 	const char *sym_dir, int include_syms, struct kt_trailer_stats *stats_out);

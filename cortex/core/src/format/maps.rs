@@ -119,10 +119,10 @@ impl ProcMaps {
 
 	pub fn module_offset(&self, entry: &MapEntry, va: u64) -> u64 {
 		let clean = entry.path.strip_suffix(" (deleted)").unwrap_or(&entry.path);
-		if let Some(&base) = self.module_bases.get(clean) {
-			if va >= base {
-				return va - base;
-			}
+		if let Some(&base) = self.module_bases.get(clean)
+			&& va >= base
+		{
+			return va - base;
 		}
 		(va - entry.start) + entry.file_offset
 	}

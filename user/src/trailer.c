@@ -3,9 +3,11 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 static int write_all_fd(int fd, const void *buf, size_t len) {
@@ -140,6 +142,41 @@ void kt_maps_buf_free(struct kt_maps_buf *buf) {
 	free(buf->data);
 	buf->data = NULL;
 	buf->len = 0;
+}
+
+static void *maps_async_worker(void *arg) {
+	struct kt_maps_async *async = (struct kt_maps_async *)arg;
+	struct sched_param sp;
+
+	memset(&sp, 0, sizeof(sp));
+	sched_setscheduler(0, SCHED_OTHER, &sp);
+	setpriority(PRIO_PROCESS, 0, 5);
+	usleep(150000);
+	kt_capture_proc_maps(async->pid, &async->buf);
+	return NULL;
+}
+
+void kt_maps_async_start(struct kt_maps_async *async, int32_t pid) {
+	if (!async || pid <= 0 || async->started)
+		return;
+	memset(async, 0, sizeof(*async));
+	async->pid = pid;
+	if (pthread_create(&async->thread, NULL, maps_async_worker, async) == 0)
+		async->started = 1;
+}
+
+void kt_maps_async_join(struct kt_maps_async *async, struct kt_maps_buf *out) {
+	if (!async || !async->started)
+		return;
+	pthread_join(async->thread, NULL);
+	async->started = 0;
+	if (out && !out->data && async->buf.data) {
+		out->data = async->buf.data;
+		out->len = async->buf.len;
+		async->buf.data = NULL;
+		async->buf.len = 0;
+	}
+	kt_maps_buf_free(&async->buf);
 }
 
 int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,

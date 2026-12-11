@@ -1,20 +1,30 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { Search, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { ReferenceBackButton } from "../references/ReferenceWorkspace";
+import { RegisterOperands } from "../references/RegisterOperands";
+import { SearchField } from "../chrome/SearchField";
+import { SelectableAction, keepTextSelection } from "../workbench/SelectableAction";
+import { ContinuousList, ListHandle, RowSource } from "../workbench/ContinuousList";
+import { ArrowRight, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { eventBadges, hex32, hexCompact, mnemonicTone } from "../lib/format";
 import { CallNode, FilterKind, REC_FLAG_FUNC_RETURN, TraceStep } from "../lib/types";
 
 interface TracePanelProps {
-	rows: TraceStep[];
+	rows: RowSource<TraceStep>;
+	ordinal: number | undefined;
+	stepNavigation: number;
+	searching: boolean;
+	stepCount: number;
+	onJump: (step: number) => void;
 	selectedStep: number;
 	selectedCall: CallNode | null;
 	filterKind: FilterKind;
 	searchQuery: string;
-	onSelectStep: (step: number) => void;
+	onSelectRow: (row: TraceStep) => void;
+	onError: (message: string) => void;
 	onFilterChange: (kind: FilterKind) => void;
 	onSearchChange: (q: string) => void;
 	onClearCallScope: () => void;
-	onInspectMemory: (addr: number, size: number) => void;
+	onInspectMemory: (addr: bigint, size: number) => void;
 }
 
 const FILTERS: { id: FilterKind; label: string }[] = [
@@ -27,109 +37,98 @@ const FILTERS: { id: FilterKind; label: string }[] = [
 
 export function TracePanel({
 	rows,
+	ordinal, stepNavigation, searching, stepCount, onJump,
 	selectedStep,
 	selectedCall,
 	filterKind,
 	searchQuery,
-	onSelectStep,
+	onSelectRow, onError,
 	onFilterChange,
 	onSearchChange,
 	onClearCallScope,
 	onInspectMemory,
 }: TracePanelProps) {
-	const parentRef = useRef<HTMLDivElement>(null);
+	const [jump, setJump] = useState("");
+	const [cursor, setCursor] = useState<{ source: RowSource<TraceStep>; index: number }>();
+	const active = ordinal ?? (cursor?.source === rows ? cursor.index : -1);
 
-	const virtualizer = useVirtualizer({
-		count: rows.length,
-		getScrollElement: () => parentRef.current,
-		estimateSize: () => 25,
-		overscan: 20,
-	});
-
-	useEffect(() => {
-		const idx = rows.findIndex((r) => r.step === selectedStep);
-		if (idx >= 0) {
-			virtualizer.scrollToIndex(idx, { align: "auto" });
-		}
-	}, [selectedStep, rows, virtualizer]);
-
-	function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-		const idx = rows.findIndex((r) => r.step === selectedStep);
-		if (idx < 0) {
+	const list = useRef<ListHandle<TraceStep>>(null);
+	const requested = useRef<{ index: number } | null>(null);
+	useLayoutEffect(() => () => { requested.current = null; }, [rows, stepNavigation]);
+	function select(index: number, row: TraceStep) {
+		requested.current = null;
+		setCursor({ source: rows, index });
+		onSelectRow(row);
+	}
+	function move(delta: number) {
+		if (!rows.count) return;
+		const index = Math.min(rows.count - 1, Math.max(0, (requested.current?.index ?? active) + delta));
+		const cached = list.current?.rowAt(index);
+		if (cached) {
+			select(index, cached);
 			return;
 		}
-		if (e.key === "ArrowDown" && idx + 1 < rows.length) {
-			e.preventDefault();
-			onSelectStep(rows[idx + 1].step);
-		} else if (e.key === "ArrowUp" && idx > 0) {
-			e.preventDefault();
-			onSelectStep(rows[idx - 1].step);
-		}
+		const request = { index };
+		requested.current = request;
+		void rows.load(index, 1).then(([row]) => {
+			if (requested.current !== request) return;
+			requested.current = null;
+			if (row) select(index, row);
+		}, error => {
+			if (requested.current !== request) return;
+			requested.current = null;
+			onError(String(error));
+		});
 	}
 
 	return (
 		<section
 			style={{ fontSize: "var(--cortex-code-size)" }}
-			className="flex h-full w-full flex-col bg-white"
+			className="trace-panel flex h-full w-full flex-col bg-panel"
 		>
-			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e4e9] bg-[#f8f9fa] px-3 py-1.5">
-				<div className="flex min-w-0 flex-1 items-center gap-2">
-					<div className="relative flex w-60 max-w-full items-center">
-						<Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[#8b919d]" />
-						<input
-							type="text"
-							value={searchQuery}
-							onChange={(e) => onSearchChange(e.target.value)}
-							placeholder="Filter insn / +off / reg / addr"
-							className="w-full rounded bg-[#eceef2] py-1 pl-7 pr-6 font-mono-code text-[11.5px] text-[#111214] placeholder:text-[#9ca2ae] transition focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#c4c8d1]"
-						/>
-						{searchQuery && (
-							<button
-								type="button"
-								onClick={() => onSearchChange("")}
-								className="absolute right-1.5 text-[#8b919d] hover:text-[#111214]"
-							>
-								<X className="h-3.5 w-3.5" />
-							</button>
+			<header className="panel-tools trace-tools">
+				<SearchField label="Filter instructions" placeholder="Filter trace" hint="Filter by instruction, offset, register, or address"
+					value={searchQuery} onChange={onSearchChange} />
+				<md-chip-set aria-label="Trace filters">
+					{FILTERS.map(f => <md-filter-chip key={f.id} label={f.label} selected={filterKind === f.id}
+						onClick={event => {
+							if (filterKind === f.id) event.preventDefault();
+							else onFilterChange(f.id);
+						}} />)}
+				</md-chip-set>
+				<div className="trace-navigation">
+					<ReferenceBackButton />
+					<div className="trace-count flex min-w-0 items-center gap-2 text-[11px]">
+						{selectedCall && (
+							<span className="trace-scope flex min-w-0 items-center gap-1 rounded bg-tone px-2 font-mono-code text-ink">
+								<span className="truncate" title={selectedCall.name}>{selectedCall.name}</span>
+								<button
+									type="button"
+									aria-label="Clear call scope" onClick={onClearCallScope}
+									className="text-muted hover:text-ink"
+								>
+									<X className="h-3 w-3" />
+								</button>
+							</span>
 						)}
+						<span className="font-mono-code text-dim">{searching ? "Searching…" : `${rows.count.toLocaleString()} rows`}</span>
 					</div>
-
-					<div className="flex items-center gap-0.5">
-						{FILTERS.map((f) => (
-							<button
-								key={f.id}
-								type="button"
-								onClick={() => onFilterChange(f.id)}
-								className={`rounded-xs px-2 py-0.5 text-[11px] transition ${
-									filterKind === f.id
-										? "bg-[#e5e7ec] text-[#111214]"
-										: "text-[#6b707a] hover:bg-[#eff0f3] hover:text-[#111214]"
-								}`}
-							>
-								{f.label}
-							</button>
-						))}
-					</div>
+					<form className="search-field step-jump" onSubmit={event => {
+						event.preventDefault();
+						const step = Number(jump);
+						if (jump.trim() && Number.isSafeInteger(step) && step >= 0 && step < stepCount) onJump(step);
+					}}>
+						<input aria-label="Trace step number" placeholder="Go to step" type="number" inputMode="numeric" enterKeyHint="go"
+							min={0} max={Math.max(0, stepCount - 1)} disabled={!stepCount} required
+							value={jump} onChange={e => setJump(e.target.value)} />
+						<md-icon-button type="submit" title="Go to step" aria-label="Go to step" disabled={!stepCount || !jump}>
+							<ArrowRight size={15} aria-hidden="true" />
+						</md-icon-button>
+					</form>
 				</div>
+			</header>
 
-				<div className="flex items-center gap-2 text-[11px]">
-					{selectedCall && (
-						<span className="flex items-center gap-1 rounded bg-[#eceef2] px-2 py-0.5 font-mono-code text-[#111214]">
-							<span>{selectedCall.name}</span>
-							<button
-								type="button"
-								onClick={onClearCallScope}
-								className="text-[#737984] hover:text-[#111214]"
-							>
-								<X className="h-3 w-3" />
-							</button>
-						</span>
-					)}
-					<span className="font-mono-code text-[#8b919d]">{rows.length} rows</span>
-				</div>
-			</div>
-
-			<div className="grid grid-cols-[58px_86px_74px_220px_1fr] items-center border-b border-[#e5e7ec] bg-[#fafafa] px-3 py-1 font-mono-code text-[10px] font-semibold uppercase tracking-wider text-[#737984]">
+			<div className="table-heading trace-columns grid items-center px-3 py-1 font-mono-code text-[10px] font-semibold uppercase tracking-wider text-muted">
 				<span>Step</span>
 				<span>Offset</span>
 				<span>Insn</span>
@@ -137,143 +136,121 @@ export function TracePanel({
 				<span>State / Memory / Calls</span>
 			</div>
 
-			<div
-				ref={parentRef}
-				tabIndex={0}
-				onKeyDown={handleKeyDown}
-				className="min-h-0 flex-1 overflow-y-auto focus:outline-none"
-			>
-				{rows.length === 0 ? (
-					<div className="flex h-full items-center justify-center text-xs text-[#8b919d]">
-						无匹配指令记录
-					</div>
-				) : (
-					<div
-						style={{
-							height: `${virtualizer.getTotalSize()}px`,
-							position: "relative",
-							width: "100%",
-						}}
-					>
-						{virtualizer.getVirtualItems().map((vRow) => {
-							const row = rows[vRow.index];
-							const isSelected = row.step === selectedStep;
-							const labels = eventBadges(row.flags);
-							const isFuncRet = (row.flags & REC_FLAG_FUNC_RETURN) !== 0;
+			<ContinuousList ref={list} label="Trace instructions" source={rows} rowHeight={25} reveal={active} revealKey={stepNavigation}
+				onKey={(e) => {
+					if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+					e.preventDefault();
+					move(e.key === "ArrowDown" ? 1 : -1);
+				}}
+				render={(row, index) => {
+					const isSelected = row.step === selectedStep;
+					const labels = eventBadges(row.flags);
+					const isFuncRet = (row.flags & REC_FLAG_FUNC_RETURN) !== 0;
 
-							return (
-								<div
-									key={row.step}
-									onClick={() => onSelectStep(row.step)}
-									style={{
-										position: "absolute",
-										top: 0,
-										left: 0,
-										width: "100%",
-										height: `${vRow.size}px`,
-										transform: `translateY(${vRow.start}px)`,
-									}}
-									className={`grid cursor-pointer grid-cols-[58px_86px_74px_220px_1fr] items-center border-b border-[#f2f3f6] px-3 font-mono-code text-[11.5px] ${
-										isSelected
-											? "bg-[#ebedf1] shadow-[inset_2px_0_0_#18181b]"
-											: "hover:bg-[#f7f8fa]"
-									}`}
+					return (
+						<div
+							key={row.step}
+							onClickCapture={keepTextSelection}
+							onClick={() => select(index, row)}
+							data-selected={isSelected} className="data-row trace-row grid h-full cursor-text trace-columns items-center px-3 font-mono-code"
+						>
+							<span className="text-[11px] text-dim">#{row.step}</span>
+							<span
+								className={`text-[11px] ${
+									isFuncRet ? "text-branch" : "text-muted"
+								}`}
+							>
+								{isFuncRet ? "CALLER" : `+${row.offset}`}
+							</span>
+							<span className="text-[11px] text-dim">{hex32(row.insn)}</span>
+
+							<div
+								style={{
+									paddingLeft:
+										filterKind === "calls"
+											? `${Math.min(row.depth, 6) * 12}px`
+											: undefined,
+								}}
+								className="min-w-0 truncate pr-2"
+							>
+								<span
+									className={`mr-2 inline-block w-11 whitespace-pre ${mnemonicTone(
+										row.mnemonic,
+										row.call_is_external,
+									)}`}
 								>
-									<span className="text-[11px] text-[#9ca2ae]">#{row.step}</span>
+									{row.mnemonic}{row.operands && " "}
+								</span>
+								<span className="text-body"><RegisterOperands row={row} select={() => select(index, row)} /></span>
+							</div>
+
+							<div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px]">
+								{labels.map((b) => (
 									<span
-										className={`text-[11px] ${
-											isFuncRet ? "text-[#6d28d9]" : "text-[#737984]"
-										}`}
+										key={b.label}
+										className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${b.cls}`}
 									>
-										{isFuncRet ? "CALLER" : `+0x${row.offset.toString(16)}`}
+										{b.label}
 									</span>
-									<span className="text-[11px] text-[#a8aeb9]">{hex32(row.insn)}</span>
+								))}
 
-									<div
-										style={{
-											paddingLeft:
-												filterKind === "calls"
-													? `${Math.min(row.depth, 6) * 12}px`
-													: undefined,
-										}}
-										className="flex min-w-0 items-center gap-2 truncate pr-2"
-									>
+								{row.call_target && (
+									<span className="flex min-w-0 items-center gap-1">
+										<span className="shrink-0 text-muted">-&gt;</span>
 										<span
-											className={`w-11 shrink-0 ${mnemonicTone(
-												row.mnemonic,
-												row.call_is_external,
-											)}`}
+											title={row.call_target}
+											className={`truncate rounded px-1.5 leading-4 ${
+												row.call_is_external
+													? "bg-external-surface text-external"
+													: "bg-call-surface text-call"
+											}`}
 										>
-											{row.mnemonic}
+											{row.call_target}
 										</span>
-										<span className="truncate text-[#525866]">{row.operands}</span>
-									</div>
+									</span>
+								)}
 
-									<div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px]">
-										{labels.map((b) => (
-											<span
-												key={b.label}
-												className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${b.cls}`}
-											>
-												{b.label}
-											</span>
-										))}
+								{row.svc && (
+									<span className="shrink-0 text-event">
+										svc#{row.svc.number} {row.svc.name}
+										{row.svc.ret !== null ? ` = ${BigInt(row.svc.ret)}` : ""}
+									</span>
+								)}
 
-										{row.call_target && (
-											<span
-												className={`shrink-0 ${
-													row.call_is_external
-														? "text-[#26604a]"
-														: "text-[#1d4ed8]"
-												}`}
-											>
-												-&gt; {row.call_target}
-											</span>
-										)}
+								{row.mem.slice(0, 1).map((m, i) => (
+									<SelectableAction
+										key={i}
+										onClick={(e) => {
+											e.stopPropagation();
+											select(index, row);
+											onInspectMemory(BigInt(m.addr), 0);
+										}}
+										className="shrink-0 rounded text-[10.5px] text-body transition hover:text-ink"
+									>
+										[{hexCompact(m.addr)}]{" "}
+										<span
+											className={
+												m.is_write
+													? "text-(color:--cortex-memory-write-color)"
+													: "text-(color:--cortex-memory-read-color)"
+											}
+										>
+											{m.is_write ? "<=" : "=>"}
+										</span>{" "}
+										{hexCompact(m.value)}
+									</SelectableAction>
+								))}
 
-										{row.svc && (
-											<span className="shrink-0 text-[#c2254c]">
-												svc#{row.svc.number} {row.svc.name}
-												{row.svc.ret !== null ? ` = ${row.svc.ret}` : ""}
-											</span>
-										)}
-
-										{row.mem.slice(0, 1).map((m, i) => (
-											<button
-												key={i}
-												type="button"
-												onClick={(e) => {
-													e.stopPropagation();
-													onSelectStep(row.step);
-													onInspectMemory(m.addr, 0);
-												}}
-												className="shrink-0 rounded bg-[#f1f2f5] px-1.5 text-[10.5px] text-[#3f434a] transition hover:bg-[#e5e7ec] hover:text-[#111214]"
-											>
-												[{hexCompact(m.addr)}]{" "}
-												<span
-													className={
-														m.is_write ? "text-[#b45309]" : "text-[#737984]"
-													}
-												>
-													{m.is_write ? "<=" : "=>"}
-												</span>{" "}
-												{hexCompact(m.value)}
-											</button>
-										))}
-
-										{row.deltas.slice(0, 2).map((d) => (
-											<span key={d.index} className="truncate text-[#737984]">
-												<span className="text-[#2c3038]">{d.name}</span>=
-												{hexCompact(d.after)}
-											</span>
-										))}
-									</div>
-								</div>
-							);
-						})}
-					</div>
-				)}
-			</div>
+								{row.deltas.slice(0, 2).map((d) => (
+									<span key={d.index} className="truncate text-muted">
+										<span className="text-ink">{d.name}</span>=
+										{hexCompact(d.after)}
+									</span>
+								))}
+							</div>
+						</div>
+					);
+				}} />
 		</section>
 	);
 }

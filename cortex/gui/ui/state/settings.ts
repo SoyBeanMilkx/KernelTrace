@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauriRuntime } from "../lib/client";
+import { applyTheme, normalizeSeed, themePresets, type ThemeChoice } from "../lib/theme";
 
 export interface CortexSettings {
+	theme: ThemeChoice;
+	customSeed: string | null;
 	codeFontSize: 11 | 12 | 13;
 	rememberLayout: boolean;
 }
@@ -8,6 +13,8 @@ export interface CortexSettings {
 const SETTINGS_KEY = "cortex.gui.settings.v1";
 
 const DEFAULT_SETTINGS: CortexSettings = {
+	theme: "Jade",
+	customSeed: null,
 	codeFontSize: 12,
 	rememberLayout: true,
 };
@@ -20,7 +27,12 @@ function loadSettings(): CortexSettings {
 		}
 		const parsed = JSON.parse(raw) as Partial<CortexSettings>;
 		const size = parsed.codeFontSize;
+		const customSeed = normalizeSeed(parsed.customSeed);
+		const theme = parsed.theme;
+		const validTheme = typeof theme === "string" && (theme === "Custom" ? customSeed !== null : Object.hasOwn(themePresets, theme));
 		return {
+			theme: validTheme ? theme : DEFAULT_SETTINGS.theme,
+			customSeed,
 			codeFontSize: size === 11 || size === 12 || size === 13 ? size : 12,
 			rememberLayout: parsed.rememberLayout !== false,
 		};
@@ -31,6 +43,16 @@ function loadSettings(): CortexSettings {
 
 export function useSettings() {
 	const [settings, setSettings] = useState<CortexSettings>(loadSettings);
+
+	const seed = settings.theme === "Custom" ? settings.customSeed ?? themePresets.Jade : themePresets[settings.theme];
+	useLayoutEffect(() => {
+		const background = applyTheme(seed);
+		if (!isTauriRuntime()) return;
+		const frame = requestAnimationFrame(() => {
+			void getCurrentWindow().setBackgroundColor(background).catch(error => console.warn("Window background:", error));
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [seed]);
 
 	useEffect(() => {
 		document.documentElement.style.setProperty(

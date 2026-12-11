@@ -1,3 +1,4 @@
+pub(crate) mod registers;
 pub mod flow;
 pub mod mem;
 pub mod syscall;
@@ -16,7 +17,7 @@ pub fn reg_name(idx: usize) -> &'static str {
 	REG_NAMES.get(idx).copied().unwrap_or("?")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Disasm {
 	pub mnemonic: String,
 	pub operands: String,

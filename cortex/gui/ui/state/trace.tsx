@@ -1,9 +1,12 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
-import { loadDemoWorkspace, openKtrFile } from "../lib/client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { filteredPosition, getKtrSteps, getKtrCalls } from "../lib/client";
+import { demoCallView } from "../lib/demoCalls";
 import { hexCompact } from "../lib/format";
-import { MemorySnapshot, buildMemorySnapshot } from "../lib/memory";
+import { BYTES_PER_ROW, MAX_MEMORY_ROWS, alignRow } from "../lib/memory";
+import { useTraceFilter } from "./fileIndex";
+import { useSelectedInstruction } from "./useSelectedInstruction";
+import { useWorkspaceFiles } from "./useWorkspaceFiles";
 import {
-	CallGraph,
 	CallNode,
 	FilterKind,
 	LoadedWorkspace,
@@ -14,52 +17,12 @@ import {
 	REC_FLAG_FUNC_RETURN,
 	REC_FLAG_LOOP_BREAK,
 	TraceStep,
+	TraceString,
 } from "../lib/types";
 
-const EMPTY_GRAPH: CallGraph = { nodes: [], edges: [] };
-
-export interface TraceState {
-	workspace: LoadedWorkspace;
-	activeTid: number | null;
-	selectedStep: number;
-	selectedCallId: number | null;
-	filterKind: FilterKind;
-	searchQuery: string;
-	showMetaModal: boolean;
-	showSettingsModal: boolean;
-	memoryBase: number;
-	memoryHighlight: MemoryHighlight | null;
-	statusMessage: string | null;
-	steps: TraceStep[];
-	filteredSteps: TraceStep[];
-	selectedRow: TraceStep | null;
-	callGraph: CallGraph;
-	selectedCall: CallNode | null;
-	memorySnapshot: MemorySnapshot;
-	setActiveTid: (tid: number) => void;
-	setSelectedStep: (step: number) => void;
-	selectCall: (callId: number | null, jumpToStep?: boolean) => void;
-	setFilterKind: (kind: FilterKind) => void;
-	setSearchQuery: (q: string) => void;
-	setShowMetaModal: (open: boolean) => void;
-	setShowSettingsModal: (open: boolean) => void;
-	setStatusMessage: (msg: string | null) => void;
-	focusMemory: (addr: number, length?: number, kind?: "cursor" | "match") => void;
-	clearMemoryHighlight: () => void;
-	registerMemoryReveal: (fn: (() => void) | null) => void;
-	handleOpenFile: () => Promise<void>;
-	handleLoadDemo: () => void;
-}
-
-export const TraceContext = createContext<TraceState | null>(null);
-
-export function useTrace(): TraceState {
-	const ctx = useContext(TraceContext);
-	if (!ctx) {
-		throw new Error("useTrace must be used within TraceContext");
-	}
-	return ctx;
-}
+import { RowSource } from "../workbench/ContinuousList";
+const EMPTY_STEPS: TraceStep[] = [];
+const EMPTY_NODES: CallNode[] = [];
 
 function matchesFilter(row: TraceStep, kind: FilterKind): boolean {
 	if (kind === "all") {
@@ -110,100 +73,155 @@ function matchesSearch(row: TraceStep, rawQuery: string): boolean {
 	return false;
 }
 
-function alignRow(addr: number): number {
-	return Math.floor(addr / 16) * 16;
-}
-
-export function useTraceStore(): TraceState {
-	const [workspace, setWorkspace] = useState<LoadedWorkspace>(() => loadDemoWorkspace());
-	const [activeTid, setActiveTidState] = useState<number | null>(
-		() => workspace.session.threads[0]?.tid ?? null,
-	);
-	const [selectedStep, setSelectedStepState] = useState<number>(0);
-	const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
+export function useTraceStore() {
+	const [requestedTid, setRequestedTid] = useState<number | null>(null);
+	const [selectedStep, setSelectedStepState] = useState(0);
+	const [stepNavigation, setStepNavigation] = useState(0);
+	const [callSelection, setCallSelection] = useState<CallNode | null>(null);
 	const [filterKind, setFilterKind] = useState<FilterKind>("all");
-	const [searchQuery, setSearchQuery] = useState<string>("");
-	const [showMetaModal, setShowMetaModal] = useState<boolean>(false);
-	const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
-	const [memoryBase, setMemoryBase] = useState<number>(
-		() => workspace.memorySegments[2]?.base ?? workspace.session.module_base,
-	);
+	const [searchQuery, setSearchQuery] = useState("");
+	const [showMetaModal, setShowMetaModal] = useState(false);
+	const [showSettingsModal, setShowSettingsModal] = useState(false);
+	const [memoryBase, setMemoryBase] = useState(0n);
+	const [memoryImage, setMemoryImage] = useState(false);
+	const [soRevision, setSoRevision] = useState(0);
+	const [memoryRows, setMemoryRows] = useState(64);
 	const [memoryHighlight, setMemoryHighlight] = useState<MemoryHighlight | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const memoryRevealRef = useRef<(() => void) | null>(null);
-
-	const steps = useMemo(
-		() => (activeTid === null ? [] : workspace.stepsByTid[activeTid] ?? []),
-		[workspace, activeTid],
-	);
-
-	const callGraph = useMemo(
-		() => (activeTid === null ? EMPTY_GRAPH : workspace.callGraphsByTid[activeTid] ?? EMPTY_GRAPH),
-		[workspace, activeTid],
-	);
-
-	const filteredSteps = useMemo(() => {
-		const scoped =
-			selectedCallId !== null
-				? callGraph.nodes.find((n) => n.id === selectedCallId) ?? null
-				: null;
-		return steps.filter((row) => {
-			if (scoped && (row.step < scoped.start_step || row.step > scoped.end_step)) {
-				return false;
-			}
-			return matchesFilter(row, filterKind) && matchesSearch(row, searchQuery);
-		});
-	}, [steps, callGraph.nodes, selectedCallId, filterKind, searchQuery]);
-
-	const selectedRow = useMemo(
-		() => steps.find((r) => r.step === selectedStep) ?? filteredSteps[0] ?? null,
-		[steps, filteredSteps, selectedStep],
-	);
-
-	const selectedCall = useMemo(
-		() =>
-			selectedCallId === null
-				? null
-				: callGraph.nodes.find((n) => n.id === selectedCallId) ?? null,
-		[callGraph.nodes, selectedCallId],
-	);
-
-	const memorySnapshot = useMemo(
-		() => buildMemorySnapshot(workspace.memorySegments, steps, selectedStep),
-		[workspace.memorySegments, steps, selectedStep],
-	);
-
-	const setSelectedStep = useCallback((step: number) => {
-		setSelectedStepState(step);
-		setMemoryHighlight((prev) => (prev?.kind === "match" ? prev : null));
-	}, []);
-
-	const setActiveTid = useCallback((tid: number) => {
-		setActiveTidState(tid);
+	const resetSelection = useCallback((loaded: LoadedWorkspace | null) => {
+		setMemoryImage(false);
+		setRequestedTid(null);
 		setSelectedStepState(0);
-		setSelectedCallId(null);
+		setCallSelection(null);
+		setFilterKind("all");
+		setSearchQuery("");
+		setMemoryBase(alignRow(loaded?.memorySegments[2]?.base ?? BigInt(loaded?.session.module_base ?? 0)));
 		setMemoryHighlight(null);
 	}, []);
 
-	const selectCall = useCallback(
-		(callId: number | null, jumpToStep = true) => {
-			setSelectedCallId(callId);
-			if (callId !== null && jumpToStep) {
-				const node = callGraph.nodes.find((n) => n.id === callId);
-				if (node) {
-					setSelectedStep(node.start_step);
-				}
-			}
-		},
-		[callGraph.nodes, setSelectedStep],
-	);
+	const files = useWorkspaceFiles(resetSelection, setStatusMessage);
+	const { workspace, workspaceReady } = files;
+	const file = workspace?.file;
+	const activeTid = requestedTid ?? workspace?.session.threads[0]?.tid ?? null;
+	const activeThread = workspace?.session.threads.find((thread) => thread.tid === activeTid);
+	const stepCount = activeThread?.step_count ?? 0;
+	const selectedCall = callSelection;
+	const start = selectedCall?.start_step ?? 0;
+	const end = Math.min(stepCount, selectedCall ? selectedCall.end_step + 1 : stepCount);
+	const filter = useTraceFilter(file?.id, activeTid, filterKind, searchQuery, start, end, setStatusMessage);
+	const token = filter.result?.token;
+	const demoSteps = activeTid === null ? EMPTY_STEPS : workspace?.stepsByTid[activeTid] ?? EMPTY_STEPS;
+	const demoNodes = activeTid === null ? EMPTY_NODES : workspace?.callGraphsByTid[activeTid]?.nodes ?? EMPTY_NODES;
+	const demoFiltered = useMemo(() => demoSteps.filter(row => row.step >= start && row.step < end && matchesFilter(row, filterKind) && matchesSearch(row, searchQuery)), [demoSteps, start, end, filterKind, searchQuery]);
+	const traceRows = useMemo(() => {
+		let buffered: TraceStep[] = [];
+		return {
+			count: file ? filter.searching ? 0 : filter.result?.count ?? Math.max(0, end - start) : demoFiltered.length,
+			async load(offset: number, count: number) {
+				const rows = file && activeTid !== null
+					? await getKtrSteps(file.id, activeTid, token === undefined ? start + offset : offset, count, token ?? null)
+					: demoFiltered.slice(offset, offset + count);
+				if (count > 1) buffered = rows;
+				return rows;
+			},
+			findStep: (step: number) => buffered.find(row => row.step === step),
+		};
+	}, [file, activeTid, token, filter.searching, filter.result, start, end, demoFiltered]);
+	const demoCallRows = useMemo(() => demoCallView(demoNodes).rows, [demoNodes]);
+	const callRows = useMemo<RowSource<CallNode>>(() => ({
+		count: file ? activeThread?.call_count ?? 0 : demoCallRows.length,
+		load: (offset, count, stride = 1) => file && activeTid !== null
+			? getKtrCalls(file.id, activeTid, offset, count, stride)
+			: Promise.resolve(Array.from({ length: Math.min(count, Math.max(0, Math.ceil((demoCallRows.length - offset) / stride))) }, (_, i) => demoCallRows[offset + i * stride])),
+	}), [file, activeTid, activeThread?.call_count, demoCallRows]);
+	const { row: selectedRow, acceptRow, pending } = useSelectedInstruction(file?.id, activeTid, selectedStep, workspaceReady, demoSteps, setStatusMessage);
+	const currentRow = selectedRow?.step === selectedStep ? selectedRow : null;
+	const [restored, restoreStep] = useState<number | null>(null);
+	const [position, setPosition] = useState<{ token: number; step: number; ordinal: number }>();
+	useEffect(() => {
+		if (!file || token === undefined || restored === null || restored !== selectedStep) return;
+		let active = true;
+		void filteredPosition(file.id, token, restored).then(ordinal => {
+			if (active && ordinal !== null) setPosition({ token, step: restored, ordinal });
+		}, e => { if (active) setStatusMessage(String(e)); });
+		return () => { active = false; };
+	}, [file, token, restored, selectedStep]);
+	const filteredOrdinal = position && position.token === token && position.step === restored && restored === selectedStep ? position.ordinal : undefined;
+	const rowOrdinal = file
+		? !filter.searching && token === undefined ? selectedStep - start : filteredOrdinal
+		: demoFiltered.findIndex(row => row.step === selectedStep);
+
+	const setSelectedStep = useCallback((step: number, row = traceRows.findStep(step)) => {
+		restoreStep(null);
+		if (row) acceptRow(row);
+		setSelectedStepState(step);
+		setStepNavigation(n => n + 1);
+		setMemoryHighlight(prev => prev?.kind === "match" ? prev : null);
+	}, [traceRows, acceptRow]);
+	const selectRow = useCallback((row: TraceStep) => setSelectedStep(row.step, row), [setSelectedStep]);
+
+	const setActiveTid = useCallback((tid: number) => {
+		if (tid === activeTid) {
+			return;
+		}
+		setRequestedTid(tid);
+		setSelectedStep(0);
+		setCallSelection(null);
+		setMemoryHighlight(null);
+	}, [activeTid, setSelectedStep]);
+
+	const selectCall = useCallback((call: CallNode | null) => {
+		setCallSelection(call);
+		if (call) {
+			setSelectedStep(call.start_step);
+		}
+	}, [setSelectedStep]);
+
+	const jumpToStep = useCallback((step: number) => {
+		if (!Number.isSafeInteger(step) || step < 0 || step >= stepCount) {
+			return;
+		}
+		setCallSelection(null);
+		setFilterKind("all");
+		setSearchQuery("");
+		setSelectedStep(step);
+	}, [stepCount, setSelectedStep]);
+
+	function visitReference(tid: number, step: number) {
+		restoreStep(null);
+		setRequestedTid(tid);
+		setCallSelection(null);
+		setFilterKind("all");
+		setSearchQuery("");
+		setSelectedStepState(step);
+		setStepNavigation(n => n + 1);
+		setMemoryHighlight(null);
+	}
+
+	function captureLocation() {
+		return () => {
+			restoreStep(selectedStep);
+			setRequestedTid(activeTid);
+			setCallSelection(selectedCall);
+			setFilterKind(filterKind);
+			setSearchQuery(searchQuery);
+			setSelectedStepState(selectedStep);
+			setStepNavigation(n => n + 1);
+			setMemoryBase(memoryBase);
+			setMemoryRows(memoryRows);
+			setMemoryImage(memoryImage);
+			setMemoryHighlight(memoryHighlight);
+		};
+	}
 
 	const registerMemoryReveal = useCallback((fn: (() => void) | null) => {
 		memoryRevealRef.current = fn;
 	}, []);
 
 	const focusMemory = useCallback(
-		(addr: number, length = 1, kind: "cursor" | "match" = "cursor") => {
+		(addr: bigint, length = 1, kind: "cursor" | "match" = "cursor", image = false) => {
+			setMemoryImage(image);
 			setMemoryBase(alignRow(addr));
 			setMemoryHighlight(length > 0 ? { addr, length, kind } : null);
 			memoryRevealRef.current?.();
@@ -211,79 +229,42 @@ export function useTraceStore(): TraceState {
 		[],
 	);
 
+	const inspectString = useCallback((row: TraceString, byteOffset: number, byteLength: number) => {
+		if (row.step !== null) {
+			setRequestedTid(row.tid);
+			setCallSelection(null);
+			setFilterKind("all");
+			setSearchQuery("");
+			setSelectedStep(row.step);
+		}
+		const addr = BigInt(row.address) + BigInt(byteOffset);
+		const rows = Math.ceil((Number(addr - alignRow(addr)) + byteLength) / BYTES_PER_ROW);
+		setMemoryRows(current => Math.max(current, Math.min(rows, MAX_MEMORY_ROWS)));
+		focusMemory(addr, byteLength, "match", row.step === null);
+	}, [focusMemory, setSelectedStep]);
+
 	const clearMemoryHighlight = useCallback(() => {
 		setMemoryHighlight(null);
 	}, []);
 
-	const handleOpenFile = useCallback(async () => {
-		try {
-			const loaded = await openKtrFile();
-			if (!loaded) {
-				setStatusMessage("请在 Tauri 桌面窗口中打开本地 .ktr 文件");
-				return;
-			}
-			setWorkspace(loaded);
-			setActiveTidState(loaded.session.threads[0]?.tid ?? null);
-			setSelectedStepState(0);
-			setSelectedCallId(null);
-			setMemoryBase(alignRow(loaded.session.module_base));
-			setMemoryHighlight(null);
-			const loadedCount = loaded.session.loaded_steps ?? loaded.session.total_steps;
-			if (loaded.session.truncated) {
-				setStatusMessage(
-					`已加载前 ${loadedCount.toLocaleString()} 步（文件总计 ${loaded.session.total_steps.toLocaleString()} 步）`,
-				);
-			} else {
-				setStatusMessage(`已加载 ${loadedCount.toLocaleString()} 步`);
-			}
-		} catch (err) {
-			setStatusMessage(String(err));
-		}
-	}, []);
-
-	const handleLoadDemo = useCallback(() => {
-		const demo = loadDemoWorkspace();
-		setWorkspace(demo);
-		setActiveTidState(demo.session.threads[0]?.tid ?? null);
-		setSelectedStepState(0);
-		setSelectedCallId(null);
-		setFilterKind("all");
-		setSearchQuery("");
-		setMemoryBase(demo.memorySegments[2]?.base ?? demo.session.module_base);
-		setMemoryHighlight(null);
-		setStatusMessage(null);
-	}, []);
+	const refreshSoImage = useCallback(() => setSoRevision(n => n + 1), []);
+	const session = useMemo(() => workspace && ({
+		workspace, workspaceReady, soRevision, refreshSoImage, inspectString, focusMemory, setStatusMessage,
+	}), [workspace, workspaceReady, soRevision, refreshSoImage, inspectString, focusMemory]);
+	const calls = useMemo(() => ({
+		callRows, activeTid, selectedCall, selectCall, setActiveTid, setSelectedStep,
+	}), [callRows, activeTid, selectedCall, selectCall, setActiveTid, setSelectedStep]);
+	const memory = useMemo(() => ({
+		memoryBase, memoryRows, memoryImage, memoryHighlight, setMemoryImage, setMemoryRows, clearMemoryHighlight,
+	}), [memoryBase, memoryRows, memoryImage, memoryHighlight, clearMemoryHighlight]);
+	const traceView = useMemo(() => ({
+		traceRows, rowOrdinal, selectedStep, stepNavigation, stepCount, filterKind, searchQuery, searching: filter.searching,
+		jumpToStep, selectRow, setFilterKind, setSearchQuery,
+	}), [traceRows, rowOrdinal, selectedStep, stepNavigation, stepCount, filterKind, searchQuery, filter.searching, jumpToStep, selectRow]);
+	const instruction = useMemo(() => ({ selectedStep, selectedRow, currentRow, pending }), [selectedStep, selectedRow, currentRow, pending]);
 
 	return {
-		workspace,
-		activeTid,
-		selectedStep,
-		selectedCallId,
-		filterKind,
-		searchQuery,
-		showMetaModal,
-		showSettingsModal,
-		memoryBase,
-		memoryHighlight,
-		statusMessage,
-		steps,
-		filteredSteps,
-		selectedRow,
-		callGraph,
-		selectedCall,
-		memorySnapshot,
-		setActiveTid,
-		setSelectedStep,
-		selectCall,
-		setFilterKind,
-		setSearchQuery,
-		setShowMetaModal,
-		setShowSettingsModal,
-		setStatusMessage,
-		focusMemory,
-		clearMemoryHighlight,
-		registerMemoryReveal,
-		handleOpenFile,
-		handleLoadDemo,
+		...files, captureLocation, visitReference, session, calls, memory, traceView, instruction, registerMemoryReveal,
+		showMetaModal, setShowMetaModal, showSettingsModal, setShowSettingsModal, statusMessage, setStatusMessage,
 	};
 }

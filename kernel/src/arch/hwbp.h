@@ -15,7 +15,6 @@ enum kt_hwbp_slot {
 
 int hwbp_init(void);
 void hwbp_exit(void);
-uint32_t hwbp_slot_count(void);
 
 int hwbp_set_current(enum kt_hwbp_slot slot, uint64_t va);
 void hwbp_clear_current(enum kt_hwbp_slot slot);

@@ -4,6 +4,7 @@
 #include <ktypes.h>
 
 #include "record.h"
+#include "snap.h"
 
 #define DBG_SPSR_SS (1ULL << 21)
 #define KT_MAX_SIGNUM 64u
@@ -33,6 +34,7 @@ struct kt_thread_slot {
 	uint64_t step_count;
 	uint64_t last_pc;
 	struct kt_reg_history history;
+	struct kt_snap_state snap;
 };
 
 struct pt_regs;

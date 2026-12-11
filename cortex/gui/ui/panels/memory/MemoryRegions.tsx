@@ -1,11 +1,12 @@
+import { SelectableAction } from "../../workbench/SelectableAction";
 import { X } from "lucide-react";
 import { hexCompact } from "../../lib/format";
 import { MemorySegment } from "../../lib/types";
 
 interface MemoryRegionsProps {
 	segments: MemorySegment[];
-	regionBases: number[];
-	onSelect: (addr: number) => void;
+	regionBases: bigint[];
+	onSelect: (addr: bigint) => void;
 	onClose: () => void;
 }
 
@@ -16,47 +17,44 @@ export function MemoryRegions({
 	onClose,
 }: MemoryRegionsProps) {
 	const extraBases = regionBases.filter(
-		(b) => !segments.some((s) => Math.abs(s.base - b) < 256),
+		(b) => !segments.some((s) => s.base - b < 256n && b - s.base < 256n),
 	);
 
 	return (
-		<div className="absolute bottom-2 right-2 top-2 z-20 flex w-60 flex-col rounded-md bg-white shadow-lg ring-1 ring-black/10">
-			<div className="flex items-center justify-between border-b border-[#eceef2] px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#737984]">
+		<div className="memory-regions absolute bottom-2 right-2 top-2 z-20 flex w-60 flex-col overflow-hidden">
+			<div className="flex items-center justify-between border-b border-rule px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
 				<span>Regions</span>
-				<button
+				<md-icon-button
 					type="button"
-					onClick={onClose}
-					className="rounded p-0.5 text-[#737984] hover:bg-[#eff0f3] hover:text-[#111214]"
+					aria-label="Close regions" onClick={onClose}
 				>
 					<X className="h-3 w-3" />
-				</button>
+				</md-icon-button>
 			</div>
 
 			<div className="flex-1 overflow-y-auto p-1 font-mono-code text-[11px]">
 				{segments.map((seg, i) => (
-					<button
+					<SelectableAction
 						key={i}
-						type="button"
 						onClick={() => onSelect(seg.base)}
-						className="flex w-full flex-col rounded px-2 py-1 text-left hover:bg-[#f0f1f4]"
+						className="flex w-full flex-col rounded px-2 py-1 text-left hover:bg-hover"
 					>
-						<span className="truncate text-[#111214]">{seg.label}</span>
-						<span className="text-[10px] text-[#8b919d]">
+						<span className="truncate text-ink">{seg.label}</span>
+						<span className="text-[10px] text-dim">
 							{hexCompact(seg.base)} ({seg.bytes.length}B)
 						</span>
-					</button>
+					</SelectableAction>
 				))}
 
 				{extraBases.map((b) => (
-					<button
-						key={b}
-						type="button"
+					<SelectableAction
+						key={b.toString()}
 						onClick={() => onSelect(b)}
-						className="flex w-full flex-col rounded px-2 py-1 text-left hover:bg-[#f0f1f4]"
+						className="flex w-full flex-col rounded px-2 py-1 text-left hover:bg-hover"
 					>
-						<span className="text-[#2c3038]">trace observed</span>
-						<span className="text-[10px] text-[#8b919d]">{hexCompact(b)}</span>
-					</button>
+						<span className="text-ink">trace observed</span>
+						<span className="text-[10px] text-dim">{hexCompact(b)}</span>
+					</SelectableAction>
 				))}
 			</div>
 		</div>

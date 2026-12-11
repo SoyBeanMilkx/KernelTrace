@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
@@ -5,20 +6,14 @@ use std::path::Path;
 use crate::engine::callgraph::{CallGraphBuilder, StepCallMeta};
 use crate::engine::reorder::ReorderQueue;
 use crate::engine::replay::{ReplayEngine, ReplayedStep};
-use crate::engine::{DecodeOptions, SessionAnalysis, SplitEntry};
+use crate::engine::{DecodeOptions, SplitEntry};
 use crate::error::Result;
 use crate::format::reader::KtrFile;
 use crate::format::writer::KtrWriter;
-use crate::format::{KTRACE_REG_COUNT, RawRecord};
-use crate::model::{CallGraph, ThreadSummary, TraceSessionInfo, TraceStep};
-
-pub fn inspect_file<P: AsRef<Path>>(path: P, main_so: Option<&Path>) -> Result<TraceSessionInfo> {
-	let mut ktr = KtrFile::open(path)?;
-	if let Some(so) = main_so {
-		ktr.attach_main_so(so)?;
-	}
-	Ok(ktr.session_info())
-}
+use crate::format::{
+	KTRACE_REC_MEM_SNAP, KTRACE_REG_COUNT, RawRecord,
+};
+use crate::model::{CallGraph, TraceStep};
 
 fn run_pipeline<F>(
 	ktr: &KtrFile,
@@ -48,15 +43,15 @@ where
 		};
 
 		while stream.next_record(&mut raw)? {
-			if let Some(tid) = opts.tid {
-				if raw.tid != tid {
-					continue;
-				}
+			if let Some(tid) = opts.tid
+				&& raw.tid != tid
+			{
+				continue;
 			}
-			if let Some(inv) = opts.invocation_id {
-				if raw.invocation_id != inv {
-					continue;
-				}
+			if let Some(inv) = opts.invocation_id
+				&& raw.invocation_id != inv
+			{
+				continue;
 			}
 			if !reorder.push(raw.clone(), &mut on_ordered)? {
 				stopped_early = true;
@@ -101,70 +96,15 @@ where
 		if !on_step(trace_step)? {
 			return Ok(false);
 		}
-		if let Some(max) = opts.max_steps {
-			if emitted >= max {
-				return Ok(false);
-			}
+		if let Some(max) = opts.max_steps
+			&& emitted >= max
+		{
+			return Ok(false);
 		}
 		Ok(true)
 	})?;
 
 	Ok(emitted)
-}
-
-pub fn analyze_window(ktr: &KtrFile, opts: &DecodeOptions) -> Result<SessionAnalysis> {
-	let mut callgraph = CallGraphBuilder::new();
-	let mut steps_by_tid: BTreeMap<u32, Vec<TraceStep>> = BTreeMap::new();
-	let mut emitted = 0u64;
-	let mut seen_matching = 0u64;
-
-	let truncated = run_pipeline(ktr, opts, opts.disassemble, &mut callgraph, |rs, meta| {
-		if seen_matching < opts.start_step {
-			seen_matching += 1;
-			return Ok(true);
-		}
-		seen_matching += 1;
-		let tid = rs.tid;
-		let trace_step = to_trace_step(ktr, rs, meta);
-		steps_by_tid.entry(tid).or_default().push(trace_step);
-		emitted += 1;
-		if let Some(max) = opts.max_steps {
-			if emitted >= max {
-				return Ok(false);
-			}
-		}
-		Ok(true)
-	})?;
-
-	let finished_graphs = callgraph.finish();
-	let mut call_graphs_by_tid: BTreeMap<u32, CallGraph> = BTreeMap::new();
-	let mut threads = Vec::new();
-
-	for (tid, (graph, ext_count)) in finished_graphs {
-		let step_count = steps_by_tid.get(&tid).map(|v| v.len() as u64).unwrap_or(0);
-		threads.push(ThreadSummary {
-			tid,
-			step_count,
-			call_count: graph.nodes.len() as u32,
-			ext_call_count: ext_count,
-		});
-		call_graphs_by_tid.insert(tid, graph);
-	}
-
-	let mut session = ktr.session_info();
-	if session.total_steps == 0 {
-		session.total_steps = emitted;
-	}
-	session.loaded_steps = emitted;
-	session.truncated = truncated;
-	session.threads = threads;
-
-	Ok(SessionAnalysis {
-		session,
-		steps_by_tid,
-		call_graphs_by_tid,
-		maps: ktr.trailer.maps.to_region_infos(),
-	})
 }
 
 pub fn build_call_graphs(
@@ -176,10 +116,10 @@ pub fn build_call_graphs(
 
 	run_pipeline(ktr, opts, false, &mut callgraph, |_rs, _meta| {
 		processed += 1;
-		if let Some(max) = opts.max_steps {
-			if processed >= max {
-				return Ok(false);
-			}
+		if let Some(max) = opts.max_steps
+			&& processed >= max
+		{
+			return Ok(false);
 		}
 		Ok(true)
 	})?;
@@ -212,23 +152,31 @@ pub fn split_invocations<P: AsRef<Path>>(
 	let mut total = 0u64;
 
 	while stream.next_record(&mut raw)? {
+		let is_snap = (raw.flags & KTRACE_REC_MEM_SNAP) != 0;
 		let key = (raw.tid, raw.invocation_id);
-		if !writers.contains_key(&key) {
-			let fname = format!("{stem}_tid{}_inv{}.ktr", key.0, key.1);
-			let fpath = out_dir.join(&fname);
-			let fpath_str = fpath.to_string_lossy().into_owned();
-			let writer = KtrWriter::create(&fpath, &ktr.header)?;
-			writers.insert(key, (fpath_str, writer));
-		}
-		if let Some((_, writer)) = writers.get_mut(&key) {
-			writer.write_record(&raw)?;
-		}
-		total += 1;
-		if let Some(limit) = max_steps {
-			if total >= limit {
-				break;
+		if is_snap {
+			if let Some((_, writer)) = writers.get_mut(&key) {
+				writer.write_record(&raw)?;
 			}
+			continue;
 		}
+		if let Some(limit) = max_steps
+			&& total >= limit
+		{
+			break;
+		}
+		let (_, writer) = match writers.entry(key) {
+			Entry::Occupied(entry) => entry.into_mut(),
+			Entry::Vacant(entry) => {
+				let fname = format!("{stem}_tid{}_inv{}.ktr", key.0, key.1);
+				let fpath = out_dir.join(&fname);
+				let fpath_str = fpath.to_string_lossy().into_owned();
+				let writer = KtrWriter::create(&fpath, &ktr.header)?;
+				entry.insert((fpath_str, writer))
+			}
+		};
+		writer.write_record(&raw)?;
+		total += 1;
 	}
 
 	let mut results = Vec::with_capacity(writers.len());
@@ -249,7 +197,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 	Ok(results)
 }
 
-fn empty_raw_record() -> RawRecord {
+pub(crate) fn empty_raw_record() -> RawRecord {
 	RawRecord {
 		timestamp: 0,
 		pc: 0,

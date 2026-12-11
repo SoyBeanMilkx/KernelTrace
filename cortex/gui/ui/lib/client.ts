@@ -1,13 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { createDemoWorkspace } from "./demo";
-import { CallGraph, LoadedWorkspace, MapRegionInfo, TraceSessionInfo, TraceStep } from "./types";
+import { HexWord, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
 
 interface WorkspacePayload {
+	id: number;
 	session: TraceSessionInfo;
-	stepsByTid: Record<number, TraceStep[]>;
-	callGraphsByTid: Record<number, CallGraph>;
-	maps: MapRegionInfo[];
 }
 
 export function isTauriRuntime(): boolean {
@@ -18,27 +16,101 @@ export function loadDemoWorkspace(): LoadedWorkspace {
 	return createDemoWorkspace();
 }
 
-export async function openKtrFile(): Promise<LoadedWorkspace | null> {
-	if (!isTauriRuntime()) {
-		return null;
-	}
-	const selected = await open({
+export async function chooseTracePath() {
+	const path = await open({
 		multiple: false,
-		filters: [{ name: "ktrace binary", extensions: ["ktr"] }],
+		filters: [{ name: "Trace or saved analysis", extensions: ["ktr", "atr"] }],
 	});
-	if (!selected || Array.isArray(selected)) {
-		return null;
-	}
-	const payload = await invoke<WorkspacePayload>("open_ktr_workspace", {
-		path: selected,
-		mainSo: null,
-		startStep: 0,
-		maxSteps: 50000,
+	return typeof path === "string" ? path : null;
+}
+
+export function chooseIndexDirectory() {
+	return open({ directory: true, multiple: false, title: "选择存放临时索引的文件夹" });
+}
+
+export async function openTraceFile(path: string, tempDir?: string): Promise<LoadedWorkspace> {
+	const { session, ...file } = await invoke<WorkspacePayload>("open_ktr_workspace", { path, tempDir });
+	return { session, file, stepsByTid: {}, callGraphsByTid: {}, memorySegments: [] };
+}
+
+export async function chooseAnalysisPath(source: string) {
+	return save({ title: "Save Analysis As", defaultPath: source.replace(/\.[^./\\]+$/, "") + ".atr",
+		filters: [{ name: "Cortex analysis", extensions: ["atr"] }] });
+}
+
+export function saveAnalysis(id: number, path: string) {
+	return invoke<void>("save_atr_workspace", { id, path });
+}
+
+export function closeKtrFile(id: number) {
+	return invoke("close_ktr_workspace", { id });
+}
+
+export function getKtrStatus(id: number) {
+	return invoke<IndexStatus>("get_ktr_status", { id });
+}
+
+export function getKtrSteps(id: number, tid: number, start: number, count: number, query: number | null = null) {
+	return invoke<TraceStep[]>("get_ktr_steps", { id, tid, start, count, query });
+}
+
+export function getKtrCalls(id: number, tid: number, start: number, count: number, stride = 1, foldLibraries = false) {
+	return invoke<CallNode[]>("get_ktr_calls", { id, tid, start, count, stride, foldLibraries });
+}
+
+export function getFoldedCallPosition(id: number, tid: number, callId?: number) {
+	return invoke<{ count: number; location: CallLocation | null }>("get_folded_call_position", { id, tid, callId });
+}
+
+export function searchKtrCalls(id: number, tid: number, query: string, foldLibraries: boolean, start: number, count: number, callId?: number, sort: CallSort = "call") {
+	return invoke<{ count: number; location: CallLocation | null; rows: CallNode[] }>("search_ktr_calls", {
+		id, request: { tid, query, foldLibraries, start, count, callId, sort },
 	});
-	return {
-		session: payload.session,
-		stepsByTid: payload.stepsByTid,
-		callGraphsByTid: payload.callGraphsByTid,
-		memorySegments: [],
-	};
+}
+
+export function filterKtrSteps(id: number, tid: number, token: number, kind: FilterKind, text: string, start: number, end: number) {
+	return invoke<number>("filter_ktr_steps", { id, token, request: { tid, kind, text, start, end } });
+}
+
+export function filteredPosition(id: number, token: number, step: number) {
+	return invoke<number | null>("filtered_position", { id, token, step });
+}
+
+export function cancelFilter(token: number) {
+	return invoke("cancel_ktr_filter", { token });
+}
+
+export function getTraceStrings(id: number, source: StringSource, query: string, start: number, count: number) {
+	return invoke<{ total: number; rows: TraceString[]; available: boolean }>("get_trace_strings", { id, source, query, start, count });
+}
+
+export async function chooseSoImage(id: number, moduleName: string) {
+	const path = await open({ multiple: false, title: `Select ${moduleName}`, filters: [{ name: "Shared library", extensions: ["so"] }] });
+	if (!path) return false;
+	await invoke("attach_so_image", { id, path });
+	return true;
+}
+
+export function getSoMemory(id: number, address: bigint, size: number) {
+	return invoke<(number | null)[]>("get_so_memory", { id, address: address.toString(16), size });
+}
+
+export interface HistoryByte {
+	offset: number;
+	address: HexWord;
+	step: number;
+	value: number;
+	write: boolean;
+}
+
+export function getKtrMemory(id: number, tid: number, step: number, base: bigint, size: number) {
+	return invoke<HistoryByte[]>("get_ktr_memory", { id, tid, step, size, baseHex: base.toString(16) });
+}
+
+export function inspectKtrEvent(id: number, tid: number, target: InspectionTarget, methodStart: number) {
+	return invoke<Inspection>("inspect_ktr_event", { id, tid, target, methodStart });
+}
+
+export function getCallAtStep(id: number, tid: number, step: number, active: number) {
+	return invoke<CallNode | null>("get_call_at_step", { id, tid, step, active });
 }

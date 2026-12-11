@@ -1,11 +1,16 @@
 #include "resolve.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/syscall.h>
+#endif
 
 static uint16_t rd_u16(const uint8_t *p) {
 	return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -341,4 +346,115 @@ int kt_launch_pkg(const char *pkg) {
 		"monkey -p %s -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 &",
 		pkg);
 	return system(cmd) == 0 ? 0 : -EIO;
+}
+
+static int read_sysfs_u64(const char *path, uint64_t *out) {
+	FILE *fp = fopen(path, "r");
+	unsigned long long v = 0;
+	int ok;
+
+	if (!fp)
+		return -errno;
+	ok = fscanf(fp, "%llu", &v) == 1;
+	fclose(fp);
+	if (!ok)
+		return -EINVAL;
+	*out = (uint64_t)v;
+	return 0;
+}
+
+int kt_detect_cpu_topo(struct kt_cpu_topo *out) {
+	uint64_t freqs[KT_MAX_SYS_CPUS];
+	uint64_t min_freq = 0;
+	uint64_t max_freq = 0;
+	uint32_t count = 0;
+	uint32_t i;
+
+	if (!out)
+		return -EINVAL;
+	memset(out, 0, sizeof(*out));
+	memset(freqs, 0, sizeof(freqs));
+
+	for (i = 0; i < KT_MAX_SYS_CPUS; i++) {
+		char path[128];
+		uint64_t online = 1;
+		uint64_t freq = 0;
+
+		if (i > 0) {
+			snprintf(path, sizeof(path),
+				"/sys/devices/system/cpu/cpu%u/online", i);
+			if (read_sysfs_u64(path, &online) == 0 && online == 0)
+				continue;
+		}
+		snprintf(path, sizeof(path),
+			"/sys/devices/system/cpu/cpu%u/cpufreq/cpuinfo_max_freq", i);
+		if (read_sysfs_u64(path, &freq) != 0 || freq == 0)
+			continue;
+		freqs[i] = freq;
+		count++;
+		if (min_freq == 0 || freq < min_freq)
+			min_freq = freq;
+		if (freq > max_freq)
+			max_freq = freq;
+	}
+
+	out->cpu_count = count;
+	if (count < 2u || min_freq == 0 || max_freq <= min_freq)
+		return -ENOENT;
+
+	for (i = 0; i < KT_MAX_SYS_CPUS; i++) {
+		if (!freqs[i])
+			continue;
+		if (freqs[i] == min_freq)
+			out->little_mask |= (1ULL << i);
+		else
+			out->big_mask |= (1ULL << i);
+	}
+	return (out->little_mask && out->big_mask) ? 0 : -ENOENT;
+}
+
+int kt_pin_tid_mask(int32_t tid, uint64_t mask) {
+#if (defined(__linux__) || defined(__ANDROID__)) && defined(SYS_sched_setaffinity)
+	unsigned long set = (unsigned long)mask;
+
+	if (!mask)
+		return -EINVAL;
+	if (syscall(SYS_sched_setaffinity, (long)tid, (long)sizeof(set), &set) != 0)
+		return -errno;
+	return 0;
+#else
+	(void)tid;
+	(void)mask;
+	return -ENOSYS;
+#endif
+}
+
+int kt_pin_pid_threads_mask(int32_t pid, uint64_t mask) {
+	char dir_path[64];
+	DIR *dir;
+	struct dirent *ent;
+	int pinned = 0;
+
+	if (pid <= 0 || !mask)
+		return -EINVAL;
+
+	snprintf(dir_path, sizeof(dir_path), "/proc/%d/task", pid);
+	dir = opendir(dir_path);
+	if (!dir)
+		return kt_pin_tid_mask(pid, mask);
+
+	while ((ent = readdir(dir)) != NULL) {
+		char *endp = NULL;
+		long tid;
+
+		if (ent->d_name[0] < '0' || ent->d_name[0] > '9')
+			continue;
+		tid = strtol(ent->d_name, &endp, 10);
+		if (!endp || *endp != '\0' || tid <= 0)
+			continue;
+		if (kt_pin_tid_mask((int32_t)tid, mask) == 0)
+			pinned++;
+	}
+	closedir(dir);
+	return pinned > 0 ? 0 : kt_pin_tid_mask(pid, mask);
 }

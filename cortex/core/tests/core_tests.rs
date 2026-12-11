@@ -14,22 +14,22 @@ fn make_regs() -> [u64; KTRACE_REG_COUNT] {
 fn mem_decode_unsigned_offset_ldr_and_str() {
 	let mut pre = make_regs();
 	let mut post = make_regs();
-	pre[28] = 0x7692_4b78_80;
+	pre[28] = 0x0076_924b_7880;
 	post[8] = 0x35ff_bd8b_47b2_9a4f;
 
 	let accesses = decode_mem_accesses(0x1000, 0xf940_1788, &pre, Some(&post));
 	assert_eq!(accesses.len(), 1);
 	assert!(!accesses[0].is_write);
 	assert_eq!(accesses[0].size, 8);
-	assert_eq!(accesses[0].addr, 0x7692_4b78_a8);
+	assert_eq!(accesses[0].addr, 0x0076_924b_78a8);
 	assert_eq!(accesses[0].value, 0x35ff_bd8b_47b2_9a4f);
 
-	pre[31] = 0x7fc7_01b7_40;
+	pre[31] = 0x007f_c701_b740;
 	let st = decode_mem_accesses(0x1004, 0xf900_53ff, &pre, Some(&pre));
 	assert_eq!(st.len(), 1);
 	assert!(st[0].is_write);
 	assert_eq!(st[0].size, 8);
-	assert_eq!(st[0].addr, 0x7fc7_01b7_e0);
+	assert_eq!(st[0].addr, 0x007f_c701_b7e0);
 	assert_eq!(st[0].value, 0);
 }
 
@@ -38,13 +38,13 @@ fn mem_decode_pair_and_reg_offset() {
 	let mut pre = make_regs();
 	pre[28] = 0x1111;
 	pre[27] = 0x2222;
-	pre[31] = 0x7fc7_01c4_c0;
+	pre[31] = 0x007f_c701_c4c0;
 	let stp = decode_mem_accesses(0x1000, 0xa9ba_6ffc, &pre, Some(&pre));
 	assert_eq!(stp.len(), 2);
 	assert!(stp[0].is_write);
-	assert_eq!(stp[0].addr, 0x7fc7_01c4_60);
+	assert_eq!(stp[0].addr, 0x007f_c701_c460);
 	assert_eq!(stp[0].value, 0x1111);
-	assert_eq!(stp[1].addr, 0x7fc7_01c4_68);
+	assert_eq!(stp[1].addr, 0x007f_c701_c468);
 	assert_eq!(stp[1].value, 0x2222);
 
 	let mut post = pre;

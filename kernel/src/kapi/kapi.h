@@ -6,8 +6,10 @@
 #include "btf.h"
 
 #define KT_MAX_CPU_MAP 16u
+#define KT_MPIDR_FAST_SIZE 256u
 #define KT_PIDTYPE_PID 0
 #define KT_PIDTYPE_TGID 1
+#define KT_DAIF_IRQ_MASK (1ULL << 7)
 
 struct task_struct;
 struct pt_regs;
@@ -64,24 +66,25 @@ struct kt_kapi_ctx {
 	int32_t tgid_offset;
 	int32_t file_fpath_offset;
 	struct kt_kapi_syms syms;
+	uint32_t cpu_count;
 	int ready;
 };
 
 int kapi_init(void);
 void kapi_exit(void);
 const struct kt_kapi_ctx *kapi_get(void);
+uint32_t kapi_cpu_count(void);
 
 int32_t kapi_task_pid(const struct task_struct *task);
 int32_t kapi_task_tgid(const struct task_struct *task);
 int kapi_read_user_u32_nofault(uint64_t uaddr, uint32_t *out_val);
 int kapi_read_user_u64_nofault(uint64_t uaddr, uint64_t *out_val);
+int kapi_read_user_nofault(uint64_t uaddr, void *dst, size_t len);
 void kapi_enable_single_step(struct task_struct *task);
 void kapi_disable_single_step(struct task_struct *task);
 
 void *kapi_vzalloc(unsigned long size);
 void kapi_vfree(const void *addr);
-void *kapi_memdup_user(const void *src, size_t len);
-void kapi_kvfree(const void *addr);
 int kapi_copy_from_user_bytes(void *dst, const void *src, size_t len);
 int kapi_copy_to_user_bytes(void *dst, const void *src, int len);
 
@@ -98,6 +101,13 @@ static inline void kapi_irq_restore(uint64_t flags) {
 
 static inline void kapi_cpu_relax(void) {
 	asm volatile("yield" ::: "memory");
+}
+
+static inline uint64_t kapi_cntfrq(void) {
+	uint64_t freq;
+
+	asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+	return freq;
 }
 
 void kapi_spin_init(struct kt_spinlock *lock);

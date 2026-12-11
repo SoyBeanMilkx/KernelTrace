@@ -4,7 +4,10 @@ use crate::arm64::flow::{FlowKind, classify_flow};
 use crate::arm64::mem::decode_mem_accesses;
 use crate::arm64::syscall::syscall_name;
 use crate::arm64::{disassemble, reg_name};
-use crate::format::{KTRACE_REC_FULL_REGS, KTRACE_REG_COUNT, RawRecord};
+use crate::format::{
+	KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FULL_REGS, KTRACE_REC_FUNC_RETURN,
+	KTRACE_REC_MEM_SNAP, KTRACE_REG_COUNT, RawRecord, decode_snap_accesses,
+};
 use crate::model::{MemAccess, RegDelta, SvcInfo};
 
 #[derive(Debug, Clone)]
@@ -33,6 +36,8 @@ struct PendingRecord {
 	step: u64,
 	raw: RawRecord,
 	regs: [u64; KTRACE_REG_COUNT],
+	snaps: Vec<MemAccess>,
+	after_svc: bool,
 }
 
 struct ThreadReplay {
@@ -60,6 +65,27 @@ pub struct ReplayEngine {
 	threads: HashMap<u32, ThreadReplay>,
 }
 
+fn can_attach_snap(prev: &PendingRecord, snap: &RawRecord) -> bool {
+	if prev.raw.invocation_id != snap.invocation_id {
+		return false;
+	}
+	if prev.after_svc
+		|| (prev.raw.flags
+			& (KTRACE_REC_EXT_RETURN | KTRACE_REC_CALL_RETURN | KTRACE_REC_FUNC_RETURN))
+			!= 0
+	{
+		return true;
+	}
+	matches!(
+		classify_flow(prev.raw.pc, prev.raw.insn),
+		FlowKind::CallDirect(_)
+			| FlowKind::CallIndirect(_)
+			| FlowKind::BranchDirect(_)
+			| FlowKind::BranchIndirect(_)
+			| FlowKind::Svc(_)
+	)
+}
+
 impl ReplayEngine {
 	pub fn new(disassemble: bool) -> Self {
 		Self {
@@ -70,6 +96,18 @@ impl ReplayEngine {
 
 	pub fn push(&mut self, raw: RawRecord) -> Option<ReplayedStep> {
 		let state = self.threads.entry(raw.tid).or_default();
+		if (raw.flags & KTRACE_REC_MEM_SNAP) != 0 {
+			if let Some(prev) = state.pending.as_mut()
+				&& can_attach_snap(prev, &raw)
+			{
+				prev.snaps.extend(decode_snap_accesses(
+					raw.pc,
+					(raw.insn & 0xffff) as usize,
+					raw.reg_slice(),
+				));
+			}
+			return None;
+		}
 
 		let mut cur_regs = if !state.has_regs
 			|| (raw.flags & KTRACE_REC_FULL_REGS) != 0
@@ -87,12 +125,22 @@ impl ReplayEngine {
 		state.has_regs = true;
 		state.last_inv = raw.invocation_id;
 
+		let mut after_svc = false;
 		let finished = if let Some(prev) = state.pending.take() {
 			let same_inv = prev.raw.invocation_id == raw.invocation_id;
 			let post = if same_inv { Some(&cur_regs) } else { None };
 			let next_pc = if same_inv { Some(raw.pc) } else { None };
 			let next_flags = if same_inv { raw.flags } else { 0 };
-			Some(finalize_step(prev, post, next_pc, next_flags, self.disassemble))
+			after_svc = same_inv
+				&& matches!(classify_flow(prev.raw.pc, prev.raw.insn), FlowKind::Svc(_))
+				&& raw.pc == prev.raw.pc.wrapping_add(4);
+			Some(finalize_step(
+				prev,
+				post,
+				next_pc,
+				next_flags,
+				self.disassemble,
+			))
 		} else {
 			None
 		};
@@ -101,6 +149,8 @@ impl ReplayEngine {
 			step: cur_step,
 			raw,
 			regs: cur_regs,
+			snaps: Vec::new(),
+			after_svc,
 		});
 
 		finished
@@ -111,10 +161,10 @@ impl ReplayEngine {
 		tids.sort_unstable();
 		let mut out = Vec::new();
 		for tid in tids {
-			if let Some(mut st) = self.threads.remove(&tid) {
-				if let Some(prev) = st.pending.take() {
-					out.push(finalize_step(prev, None, None, 0, self.disassemble));
-				}
+			if let Some(mut st) = self.threads.remove(&tid)
+				&& let Some(prev) = st.pending.take()
+			{
+				out.push(finalize_step(prev, None, None, 0, self.disassemble));
 			}
 		}
 		out
@@ -133,10 +183,7 @@ fn apply_reg_mask(regs: &mut [u64; KTRACE_REG_COUNT], mut mask: u64, vals: &[u64
 	}
 }
 
-fn compute_deltas(
-	pre: &[u64; KTRACE_REG_COUNT],
-	post: &[u64; KTRACE_REG_COUNT],
-) -> Vec<RegDelta> {
+fn compute_deltas(pre: &[u64; KTRACE_REG_COUNT], post: &[u64; KTRACE_REG_COUNT]) -> Vec<RegDelta> {
 	let mut deltas = Vec::new();
 	for i in 0..KTRACE_REG_COUNT {
 		if pre[i] != post[i] {
@@ -166,27 +213,12 @@ fn finalize_step(
 		(String::new(), String::new())
 	};
 
-	let deltas = post.map(|p| compute_deltas(&prev.regs, p)).unwrap_or_default();
-	let mem = decode_mem_accesses(prev.raw.pc, prev.raw.insn, &prev.regs, post);
-	let svc = match flow {
-		FlowKind::Svc(_) => {
-			let nr = prev.regs[8] as u32;
-			Some(SvcInfo {
-				number: nr,
-				name: syscall_name(nr).to_string(),
-				args: [
-					prev.regs[0],
-					prev.regs[1],
-					prev.regs[2],
-					prev.regs[3],
-					prev.regs[4],
-					prev.regs[5],
-				],
-				ret: post.map(|p| p[0]),
-			})
-		}
-		_ => None,
-	};
+	let deltas = post
+		.map(|p| compute_deltas(&prev.regs, p))
+		.unwrap_or_default();
+	let mut mem = prev.snaps;
+	mem.extend(decode_mem_accesses(prev.raw.pc, prev.raw.insn, &prev.regs, post));
+	let svc = decode_svc(flow, &prev.regs, post);
 
 	ReplayedStep {
 		step: prev.step,
@@ -207,5 +239,24 @@ fn finalize_step(
 		deltas,
 		mem,
 		svc,
+	}
+}
+
+pub(super) fn decode_svc(
+	flow: FlowKind,
+	regs: &[u64; KTRACE_REG_COUNT],
+	post: Option<&[u64; KTRACE_REG_COUNT]>,
+) -> Option<SvcInfo> {
+	match flow {
+		FlowKind::Svc(_) => {
+			let nr = regs[8] as u32;
+			Some(SvcInfo {
+				number: nr,
+				name: syscall_name(nr).to_string(),
+				args: [regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]],
+				ret: post.map(|p| p[0]),
+			})
+		}
+		_ => None,
 	}
 }

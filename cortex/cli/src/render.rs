@@ -180,10 +180,10 @@ fn render_node<W: Write>(
 	indent: u16,
 	max_depth: Option<u16>,
 ) -> io::Result<()> {
-	if let Some(limit) = max_depth {
-		if indent > limit {
-			return Ok(());
-		}
+	if let Some(limit) = max_depth
+		&& indent > limit
+	{
+		return Ok(());
 	}
 	for _ in 0..indent {
 		write!(w, "  ")?;

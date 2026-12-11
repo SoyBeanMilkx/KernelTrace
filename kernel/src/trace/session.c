@@ -235,6 +235,7 @@ void tracer_get_status(struct ktrace_status_rsp *out) {
 	out->resolved_entry_pc = g_target.entry_pc;
 	engine_get_status(out);
 	out->dropped_records = ring_dropped_total();
+	out->dropped_snap = ring_dropped_snap_total();
 	kapi_spin_unlock_irqrestore(&g_session_lock, flags);
 	out->kernel_version = kapi ? kapi->kernel_version : 0;
 	out->btf_ready = (kapi && kapi->btf.ready) ? 1u : 0u;
