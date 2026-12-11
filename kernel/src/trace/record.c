@@ -89,6 +89,7 @@ int record_emit(struct kt_reg_history *history, uint32_t tid,
 		}
 		flags |= KTRACE_REC_FULL_REGS;
 	} else {
+#pragma clang loop unroll(full)
 		for (i = 0; i < KTRACE_REG_COUNT; i++) {
 			uint64_t value = input_word(cur, i);
 			if (value != history->prev_regs[i]) {
