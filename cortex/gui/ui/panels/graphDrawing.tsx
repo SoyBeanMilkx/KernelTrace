@@ -1,5 +1,7 @@
+import { useFunctionMenu } from "../analysis/useFunctionMenu";
+import { useNotebook } from "../analysis/Notebook";
 import { useMemo } from "react";
-import type { CallNode } from "../lib/types";
+import { callDepth, callParent, type CallNode } from "../lib/types";
 
 import { CARD_HEIGHT, CARD_TOP, CARD_WIDTH, COLUMN_GAP, nodeX, ROW } from "./graphLayout";
 
@@ -21,13 +23,13 @@ function edgePath(nodes: CallNode[]) {
 		const top = i * ROW;
 		const mid = top + CARD_TOP + CARD_HEIGHT / 2;
 		for (const depth of node.continuing_depths ?? []) vertical(depth, top, top + ROW);
-		if (node.parent_id !== null) {
-			vertical(node.depth - 1, top, mid);
-			path.push(`M${railX(node.depth - 1)} ${mid}H${nodeX(node.depth)}`);
+		if (callParent(node) !== null) {
+			vertical(callDepth(node) - 1, top, mid);
+			path.push(`M${railX(callDepth(node) - 1)} ${mid}H${nodeX(callDepth(node))}`);
 		}
 		if (node.has_children) {
-			path.push(`M${nodeX(node.depth) + CARD_WIDTH} ${mid}H${railX(node.depth)}`);
-			vertical(node.depth, mid, top + ROW);
+			path.push(`M${nodeX(callDepth(node)) + CARD_WIDTH} ${mid}H${railX(callDepth(node))}`);
+			vertical(callDepth(node), mid, top + ROW);
 		}
 	});
 	for (const [depth, spans] of lanes) {
@@ -41,18 +43,20 @@ export function CallEdges({ nodes }: { nodes: CallNode[] }) {
 	return <path d={d} fill="none" stroke="var(--md-sys-color-outline)" pointerEvents="none" aria-hidden="true" />;
 }
 
-export function CallCard({ node, x, y, selected, onSelect }: { node: CallNode; x: number; y: number; selected: boolean; onSelect: (node: CallNode) => void }) {
+export function CallCard({ node, x, y, selected, onSelect, onFlow }: { node: CallNode; x: number; y: number; selected: boolean; onSelect: (node: CallNode) => void; onFlow: (node: CallNode) => void }) {
+	const handlers = useFunctionMenu(onFlow)(node);
 	const external = node.is_external;
-	const name = external && node.module && !node.name.startsWith(node.module + "!") ? `${node.module}!${node.name}` : node.name;
-	const caption = node.name.startsWith("JNIEnv::") || node.name.startsWith("JavaVM::") ? node.name : name;
-	const caller = node.caller_name ?? (node.parent_id === null ? "Root" : "#" + node.parent_id);
+	const display = useNotebook().name(node);
+	const name = external && node.module && !display.startsWith(node.module + "!") ? `${node.module}!${display}` : display;
+	const caption = display.startsWith("JNIEnv::") || display.startsWith("JavaVM::") ? display : name;
+	const caller = node.caller_name ?? (callParent(node) === null ? "Root" : "#" + callParent(node));
 	const steps = node.total_steps.toLocaleString() + (node.total_steps === 1 ? " step" : " steps");
 	const hidden = node.folded_library_calls ?? 0;
 	const detail = hidden ? `${hidden.toLocaleString()} library ${hidden === 1 ? "call" : "calls"} folded` : "";
 	const badge = hidden ? `${hidden.toLocaleString()} lib ${hidden === 1 ? "call" : "calls"}` : "";
-	return <g transform={`translate(${x},${y})`} className="graph-card cursor-pointer" role="button" tabIndex={0}
-		aria-pressed={selected} aria-label={`Call ${node.id}, ${name}, caller ${caller} (${node.parent_id ?? "root"})${detail ? ", " + detail : ""}`}
-		onClick={() => onSelect(node)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(node); } }}>
+	return <g {...handlers} transform={`translate(${x},${y})`} className="graph-card cursor-pointer" role="button" tabIndex={0}
+		aria-pressed={selected} aria-label={`Call ${node.id}, ${name}, caller ${caller} (${callParent(node) ?? "root"})${detail ? ", " + detail : ""}`}
+		onClick={() => onSelect(node)} onKeyDown={e => { handlers.onKeyDown(e); if (e.defaultPrevented) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(node); } }}>
 		<title>{caller} → {name} · #{node.start_step}–#{node.end_step} · {node.total_steps.toLocaleString()} steps{detail && " · " + detail}</title>
 		<rect width={CARD_WIDTH} height={CARD_HEIGHT} rx="8" stroke="var(--color-divider)"
 			fill={selected ? "var(--color-chosen)" : external ? "var(--color-external-surface)" : "var(--color-panel)"} />

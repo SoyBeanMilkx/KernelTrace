@@ -7,12 +7,14 @@ edition.workspace = true
 capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_arm64"] }
 bincode = "1.3.3"
 cesu8 = "1.1"
+same-file = "1"
 fs2 = "0.4"
 lz4_flex = "0.14.2"
 rayon = "1.10"
 smallvec = { version = "1", features = ["serde"] }
 rustc-hash = "2"
 serde.workspace = true
+serde_json.workspace = true
 tempfile = "3.27.0"
 yaxpeax-arch.workspace = true
 yaxpeax-arm.workspace = true

@@ -1,3 +1,5 @@
+import { ChoiceField } from "../chrome/ChoiceField";
+import { FitButton } from "../chrome/FitText";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
@@ -56,19 +58,19 @@ export function ReferenceDialog({ id, origin, threads, onClose, onJump, onTaint 
 			{"register" in origin ? <>
 				<span className="font-mono-code">T{origin.tid} · #{origin.step}</span>
 				<div className="segments" aria-label="Register value at">
-					{["Before step", "After step"].map((v, i) => <button key={v} aria-pressed={after === !!i} onClick={() => { setAfter(!!i); setPages([]); }}>{v}</button>)}
+					{["Before step", "After step"].map((v, i) => <FitButton key={v} aria-pressed={after === !!i} onClick={() => { setAfter(!!i); setPages([]); }}>{v}</FitButton>)}
 				</div>
 				<div className="segments" aria-label="Register query">
-					{["Source", "Uses"].map((v, i) => <button key={v} aria-pressed={source === !i} onClick={() => { setSource(!i); setPages([]); }}>{v}</button>)}
+					{["Source", "Uses"].map((v, i) => <FitButton key={v} aria-pressed={source === !i} onClick={() => { setSource(!i); setPages([]); }}>{v}</FitButton>)}
 				</div>
 			</> : <>
 				<span className="font-mono-code">{origin.address} · {origin.length.toLocaleString()} B</span>
 				<div className="segments" aria-label="Memory access type">
-					{(["all", "read", "write", "snapshot"] as const).map(v => <button key={v} aria-pressed={access === v} onClick={() => { setAccess(v); setPages([]); }}>{v}</button>)}
+					{(["all", "read", "write", "snapshot"] as const).map(v => <FitButton key={v} aria-pressed={access === v} onClick={() => { setAccess(v); setPages([]); }}>{v}</FitButton>)}
 				</div>
-				{threads.length > 1 && <select aria-label="Thread scope" value={scope} onChange={e => { setScope(e.target.value); setPages([]); }}>
-					<option value="all">All threads</option>{threads.map(t => <option value={t.tid} key={t.tid}>T{t.tid}</option>)}
-				</select>}
+				{threads.length > 1 && <ChoiceField label="Thread scope" hideLabel value={scope}
+					options={[{ value: "all", label: "All threads" }, ...threads.map(t => ({ value: String(t.tid), label: `T${t.tid}` }))]}
+					onChange={value => { setScope(value); setPages([]); }} />}
 			</>}
 		</div>
 		<div ref={list} className="reference-results" aria-busy={!result && !error}>
@@ -81,8 +83,8 @@ export function ReferenceDialog({ id, origin, threads, onClose, onJump, onTaint 
 		<footer className="reference-tools">
 			<span className="mr-auto text-muted">{result?.page.reason ?? (origin.panel === "strings" ? "References to this byte range across the recording." : "")}</span>
 			{onTaint && <div className="segments" aria-label="Taint analysis">
-				<button onClick={() => onTaint(false, "register" in origin ? after : true)}>Backward taint</button>
-				<button onClick={() => onTaint(true, "register" in origin ? after : true)}>Forward taint</button>
+				<FitButton onClick={() => onTaint(false, "register" in origin ? after : true)}>Backward taint</FitButton>
+				<FitButton onClick={() => onTaint(true, "register" in origin ? after : true)}>Forward taint</FitButton>
 			</div>}
 			{result && result.page.stop !== null && <button className="text-action font-mono-code" title="Go to this step"
 				onClick={() => onJump(result.tid, result.page.stop!)}>#{result.page.stop}</button>}

@@ -1,3 +1,4 @@
+import { keyboardContextMenu, useContextMenu } from "../chrome/ContextMenu";
 import { useOpenReferences } from "../references/ReferenceWorkspace";
 import type { HexWord } from "../lib/types";
 import { SelectableAction } from "../workbench/SelectableAction";
@@ -23,6 +24,7 @@ function isInspectableAddr(index: number, val: HexWord): boolean {
 
 export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMemory }: RegisterPanelProps) {
 	const openReferences = useOpenReferences();
+	const menu = useContextMenu();
 	const [copiedReg, setCopiedReg] = useState<number | null>(null);
 
 	const changesRef = useRef<HTMLElement>(null);
@@ -119,7 +121,7 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 
 				<div className="table-heading flex shrink-0 flex-wrap items-center justify-between gap-x-2 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
 					<span>Registers (33)</span>
-					<span>{openReferences ? "Name · refs / Value · memory" : "Click Mem · R-Click Copy"}</span>
+					<span>{openReferences ? "Name · refs / Value · memory" : "Value · memory"}</span>
 				</div>
 
 				<section aria-label="Register values" tabIndex={0} className="register-values min-h-0 flex-1 overflow-y-auto overscroll-contain bg-panel p-1.5 font-mono-code text-[10.5px]">
@@ -131,7 +133,11 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 							const canInspect = !!onInspectMemory && isInspectableAddr(idx, val);
 
 							return (
-								<div key={name} className={`flex min-w-0 items-center justify-between rounded-xs px-1.5 py-0.5 text-left transition ${
+								<div key={name} onKeyDown={keyboardContextMenu} onContextMenu={e => menu(e, [
+									{ label: "Copy value", run: () => copyValue(idx, val) },
+									canInspect && { label: "Show in Memory", run: () => onInspectMemory?.(BigInt(val), 1) },
+									openReferences && { label: "Register references…", run: () => openReferences({ panel: "registers", tid: row.tid, step: row.step, register: idx }) },
+								])} className={`flex min-w-0 items-center justify-between rounded-xs px-1.5 py-0.5 text-left transition ${
 										changed
 											? "bg-chosen text-accent hover:bg-hover"
 											: "text-ink hover:bg-hover"
@@ -139,7 +145,6 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 								>
 									<button type="button" className="register-operand w-8 shrink-0 text-left"
 										title={openReferences ? name + " · source / uses / taint" : "Copy register value"}
-										onContextMenu={e => { e.preventDefault(); copyValue(idx, val); }}
 										onClick={() => openReferences ? openReferences({ panel: "registers", tid: row.tid, step: row.step, register: idx }) : copyValue(idx, val)}>
 										{copied ? <Check className="inline h-3 w-3" /> : name}
 									</button>
@@ -151,13 +156,9 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 										}
 									}}
 									onDoubleClick={() => copyValue(idx, val)}
-									onContextMenu={(e) => {
-										e.preventDefault();
-										copyValue(idx, val);
-									}}
 									title={
 										canInspect
-											? `${name} = ${hex64(val)} (Click: Memory · Right-click: Copy)`
+											? `${name} = ${hex64(val)} · Show in Memory`
 											: `${name} = ${hex64(val)} (Click: Copy)`
 									}>
 										{rawHex12(val)}

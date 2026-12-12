@@ -94,5 +94,20 @@ export function useGraphViewport() {
 		drag.current = null;
 		setDragging(false);
 	}
-	return { surface, size, view, setView, zoom, pan, dragging, moved, pointerDown, pointerMove, pointerUp };
+	function navigate(e: React.KeyboardEvent, home: View) {
+		switch (e.key) {
+			case "Home": setView(home); break;
+			case "+": case "=": zoom(1.25); break;
+			case "-": zoom(1 / 1.25); break;
+			case "ArrowLeft": pan(-40, 0); break;
+			case "ArrowRight": pan(40, 0); break;
+			case "ArrowUp": pan(0, -40); break;
+			case "ArrowDown": pan(0, 40); break;
+			case "PageUp": pan(0, -size.height); break;
+			case "PageDown": pan(0, size.height); break;
+			default: return;
+		}
+		e.preventDefault();
+	}
+	return { surface, size, view, setView, zoom, navigate, dragging, moved, pointerDown, pointerMove, pointerUp };
 }

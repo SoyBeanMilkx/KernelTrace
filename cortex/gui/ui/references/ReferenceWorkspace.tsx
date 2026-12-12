@@ -1,3 +1,4 @@
+import { AnalysisWorkspace } from "../analysis/Workspace";
 import { TaintExplorer } from "../taint/TaintExplorer";
 import type { Start } from "../taint/useTaintScan";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
@@ -43,8 +44,11 @@ export function ReferenceWorkspace({ store, reveal, children }: {
 		const start: Start = { forward, after, tid, step: register ? origin.step : store.instruction.selectedStep,
 			seed: register ? { kind: "register", register: origin.register, width: origin.width ?? 8 }
 				: { kind: "memory", address: origin.address, length: origin.length } };
+		launchTaint(start,origin.panel);
+	}
+	function launchTaint(start: Start, panel: PanelId) {
 		const key = ++serial.current;
-		setExplorers(items => [...items, { key, panel: origin.panel, start }]);
+		setExplorers(items => [...items, { key, panel, start }]);
 		open(null);
 		setActive(key);
 	}
@@ -67,7 +71,7 @@ export function ReferenceWorkspace({ store, reveal, children }: {
 		return () => window.removeEventListener("keydown", onKey);
 	}, [last, origin]);
 	return <Open.Provider value={file ? open : null}><Back.Provider value={last ? back : null}>
-		{children}
+		<AnalysisWorkspace store={store} jump={(tid,step)=>{store.visitReference(tid,step);reveal("trace");}} taint={s=>launchTaint(s,"trace")}>{children}</AnalysisWorkspace>
 		{origin && file && <ReferenceDialog id={file.id} origin={origin} threads={store.workspace!.session.threads}
 			onTaint={origin.panel !== "strings" ? startTaint : undefined}
 			onClose={() => open(null)} onJump={(tid, step) => visit(origin.panel, tid, step)} />}

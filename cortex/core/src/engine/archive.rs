@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use tempfile::NamedTempFile;
 
 use super::backing::Backing;
+use super::flow_archive::FlowStore;
 use super::callgraph::CallGraphBuilder;
 use super::index::{Thread, Workspace};
 use crate::format::elf::StaticImage;
@@ -32,11 +33,11 @@ pub(super) struct Archive {
 }
 
 impl Archive {
-	pub fn open(path: &Path) -> io::Result<(Self, TraceSessionInfo, Vec<MapRegionInfo>)> {
+	pub fn open(path: &Path) -> io::Result<(Self, TraceSessionInfo, Vec<MapRegionInfo>, FlowStore)> {
 		let mut file = File::open(path)?;
-		let end = file
-			.seek(SeekFrom::End(-FOOTER_LEN))
-			.map_err(|_| invalid("invalid ATR footer"))?;
+		let (flows, base_end) = FlowStore::open(path, &file)?;
+		let end = base_end.checked_sub(FOOTER_LEN as u64).ok_or_else(|| invalid("invalid ATR footer"))?;
+		file.seek(SeekFrom::Start(end))?;
 		let mut footer = [0u8; FOOTER_LEN as usize];
 		file.read_exact(&mut footer)?;
 		let version = match &footer[16..] {
@@ -73,6 +74,7 @@ impl Archive {
 			},
 			session,
 			maps,
+			flows,
 		))
 	}
 
@@ -146,7 +148,7 @@ pub(super) fn save(
 	workspace: &Workspace,
 	strings: &[TraceString],
 	cancelled: &AtomicBool,
-) -> io::Result<()> {
+) -> io::Result<NamedTempFile> {
 	if !path
 		.extension()
 		.is_some_and(|ext| ext.eq_ignore_ascii_case("atr"))
@@ -216,12 +218,7 @@ pub(super) fn save(
 	file.write_all(&data_len.to_le_bytes())?;
 	file.write_all(&directory.to_le_bytes())?;
 	file.write_all(magic)?;
-	file.sync_all()?;
-	if cancelled.load(Ordering::Relaxed) {
-		return Err(io::Error::other("save cancelled"));
-	}
-	tmp.persist(path)?;
-	Ok(())
+	Ok(tmp)
 }
 
 struct Checked<'a, T> {

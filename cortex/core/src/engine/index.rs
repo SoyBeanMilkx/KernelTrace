@@ -1,8 +1,9 @@
 use super::archive::{self, Archive};
 use super::backing::Backing;
+use super::flow_archive::FlowStore;
 use super::call_search::CallSearch;
 pub use super::call_search::{CallSearchPage, CallSort};
-use super::folded_calls::FoldedCalls;
+use super::folded_calls::{FoldedBranch, FoldedCalls};
 pub use super::folded_calls::FoldedCallPosition;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -53,13 +54,14 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
-	fn call_row(&self, node: CallNode, folded: Option<&FoldedCalls>) -> CallRow {
-		let caller_name = node
-			.parent_id
-			.and_then(|id| self.calls.name(node.tid, id))
-			.map(str::to_owned);
+	fn call_row(&self, node: CallNode, folded: Option<&FoldedCalls>, names: &super::annotations::Names) -> CallRow {
+		let branch = folded.map(|f| FoldedBranch { parent_id: f.parent(node.id), depth: f.depths[node.id as usize] });
+		let caller_name = branch.as_ref().map_or(node.parent_id, |b| b.parent_id)
+			.and_then(|id| self.calls.nodes(node.tid).get(id as usize))
+			.map(|caller| names.name(caller).to_owned());
 		let (has_children, continuing_depths) = self.calls.branches(&node, folded);
 		CallRow {
+			folded_branch: branch,
 			folded_library_calls: folded.map_or(0, |f| f.hidden[node.id as usize]),
 			node,
 			caller_name,
@@ -105,6 +107,8 @@ pub struct CallRow {
 	pub has_children: bool,
 	pub continuing_depths: Vec<u16>,
 	pub folded_library_calls: u32,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub folded_branch: Option<FoldedBranch>,
 }
 
 enum Source {
@@ -114,11 +118,13 @@ enum Source {
 
 pub struct TraceIndex {
 	source: Source,
+	pub(super) flows: Mutex<FlowStore>,
+	pub(super) names: std::sync::RwLock<super::annotations::Names>,
 	session: TraceSessionInfo,
 	maps: Vec<MapRegionInfo>,
 	data: OnceLock<std::result::Result<Workspace, String>>,
 	progress: AtomicU64,
-	cancelled: AtomicBool,
+	pub(super) cancelled: AtomicBool,
 	string_filter: StringFilter,
 	call_search: Mutex<CallSearch>,
 }
@@ -127,17 +133,21 @@ impl TraceIndex {
 	pub fn new(ktr: KtrFile) -> Self {
 		let session = ktr.session_info();
 		let maps = ktr.trailer.maps.to_region_infos();
-		Self::from_source(Source::Ktr(Box::new(ktr)), session, maps)
+		Self::from_source(Source::Ktr(Box::new(ktr)), session, maps, FlowStore::default())
 	}
 
 	pub fn open_atr(path: &Path) -> Result<Self> {
-		let (archive, session, maps) = Archive::open(path)?;
-		Ok(Self::from_source(Source::Atr(archive), session, maps))
+		let (archive, session, maps, flows) = Archive::open(path)?;
+		let index = Self::from_source(Source::Atr(archive), session, maps, flows);
+		index.notebook()?;
+		Ok(index)
 	}
 
-	fn from_source(source: Source, session: TraceSessionInfo, maps: Vec<MapRegionInfo>) -> Self {
+	fn from_source(source: Source, session: TraceSessionInfo, maps: Vec<MapRegionInfo>, flows: FlowStore) -> Self {
 		Self {
 			source,
+			flows: Mutex::new(flows),
+			names: Default::default(),
 			session,
 			maps,
 			data: OnceLock::new(),
@@ -186,7 +196,7 @@ impl TraceIndex {
 	pub fn save_atr(&self, path: &Path) -> Result<()> {
 		let data = self.workspace()?;
 		let size = data.backing.lock().unwrap().len();
-		Ok(archive::save(
+		let tmp = archive::save(
 			path,
 			size,
 			&self.session,
@@ -194,7 +204,20 @@ impl TraceIndex {
 			data,
 			self.strings()?,
 			&self.cancelled,
-		)?)
+		)?;
+		Ok(self.flows.lock().unwrap().finish_save(tmp, path, &self.cancelled)?)
+	}
+
+	pub fn saved_control_flow(&self, tid: u32, call: u32, version: u32) -> Result<Option<String>> {
+		if (tid, call, version) == super::annotations::DOCUMENT { return Ok(None); }
+		Ok(self.flows.lock().unwrap().get((tid, call, version))?)
+	}
+
+	pub fn store_control_flow(&self, tid: u32, call: u32, version: u32, graph: String) -> Result<()> {
+		if self.workspace()?.calls.node(tid, call).is_none() {
+			return Err(CortexError::InvalidArg("Unknown function invocation".into()));
+		}
+		Ok(self.flows.lock().unwrap().put((tid, call, version), graph)?)
 	}
 
 	pub fn cancel(&self) {
@@ -283,7 +306,7 @@ impl TraceIndex {
 	) -> Result<CallSearchPage> {
 		let calls = &self.workspace()?.calls;
 		let mut search = self.call_search.lock().unwrap();
-		search.update(calls, tid, folded, text, CallSort::Call);
+		search.update(calls, tid, folded, text, CallSort::Call, &self.names.read().unwrap());
 		Ok(search.page(calls, start, count, call_id, |node| node))
 	}
 
@@ -294,8 +317,9 @@ impl TraceIndex {
 		let data = self.workspace()?;
 		let view = folded.then(|| data.calls.folded(tid)).flatten();
 		let mut search = self.call_search.lock().unwrap();
-		search.update(&data.calls, tid, folded, text, sort);
-		Ok(search.page(&data.calls, start, count, call_id, |node| data.call_row(node, view)))
+		let names = self.names.read().unwrap();
+		search.update(&data.calls, tid, folded, text, sort, &names);
+		Ok(search.page(&data.calls, start, count, call_id, |node| data.call_row(node, view, &names)))
 	}
 
 	pub fn call_samples(
@@ -327,6 +351,7 @@ impl TraceIndex {
 			None
 		};
 		let total = folded.map_or_else(|| data.calls.counts(tid).0, |f| f.ids.len() as u32);
+		let names = self.names.read().unwrap();
 		Ok((start..total)
 			.step_by(stride.max(1) as usize)
 			.take(count as usize)
@@ -334,7 +359,7 @@ impl TraceIndex {
 				data.calls
 					.node(tid, folded.map_or(i, |f| f.ids[i as usize]))
 			})
-			.map(|node| data.call_row(node, folded))
+			.map(|node| data.call_row(node, folded, &names))
 			.collect())
 	}
 }

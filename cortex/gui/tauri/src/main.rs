@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analysis;
 mod commands;
+mod diff;
 mod taint;
+mod slice;
 mod wire;
 
 use commands::{
@@ -14,6 +17,8 @@ fn main() {
 	tauri::Builder::default()
 		.manage(AppState::default())
 		.manage(taint::Jobs::default())
+		.manage(slice::Export::default())
+		.manage(diff::Job::default())
 		.plugin(tauri_plugin_dialog::init())
 		.setup(|_app| {
 			#[cfg(target_os = "windows")]
@@ -27,6 +32,9 @@ fn main() {
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
+			analysis::condition_page,
+			analysis::get_notebook,
+			analysis::edit_notebook,
 			inspect_ktr_event,
 			attach_so_image,
 			get_so_memory,
@@ -44,9 +52,18 @@ fn main() {
 			get_ktr_memory,
 			get_trace_strings,
 			commands::filtered_position,
+			diff::compare_traces,
+			diff::compare_functions,
+			diff::cancel_trace_diff,
+			slice::export_slice,
+			slice::cancel_slice_export,
 			taint::start_taint,
 			taint::advance_taint,
 			taint::close_taint,
+			commands::get_control_flow,
+			commands::get_saved_control_flow,
+			commands::store_control_flow,
+			commands::cancel_control_flow,
 			commands::trace_references
 		])
 		.run(tauri::generate_context!())

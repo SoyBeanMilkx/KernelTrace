@@ -17,6 +17,6 @@ export function RegisterOperands({ row, select }: { row: TraceStep; select: () =
 		};
 		return <SelectableAction key={i} className="register-operand" title={text + " · source / uses / taint"}
 			onClick={e => { e.stopPropagation(); inspect(); }}
-			onContextMenu={e => { e.preventDefault(); inspect(); }}>{text}</SelectableAction>;
+			data-register={register} data-width={text.toLowerCase().startsWith("w") ? 4 : 8}>{text}</SelectableAction>;
 	});
 }

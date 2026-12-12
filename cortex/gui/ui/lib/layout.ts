@@ -8,6 +8,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
 	calltree: "Functions",
 	trace: "Trace View",
 	callgraph: "Call Graph",
+	controlflow: "Control Flow",
 	registers: "Registers",
 	memory: "Memory",
 	strings: "Strings",
@@ -17,6 +18,7 @@ export const INITIAL_OPEN_PANELS: Record<PanelId, boolean> = {
 	calltree: true,
 	trace: true,
 	callgraph: true,
+	controlflow: true,
 	registers: true,
 	memory: true,
 	strings: true,
@@ -66,6 +68,7 @@ export function applyDefaultLayout(api: DockviewApi) {
 		position: { referencePanel: "trace", direction: "below" },
 	});
 	addPanelAtDefaultSlot(api, "strings");
+	addPanelAtDefaultSlot(api, "controlflow");
 	tracePanel.api.setActive();
 }
 
@@ -106,7 +109,7 @@ export function addPanelAtDefaultSlot(api: DockviewApi, id: PanelId) {
 			initialHeight: memoryPanelHeight(api),
 			position: { referencePanel: "trace", direction: "below" },
 		});
-	} else if (id === "callgraph" && hasTrace) {
+	} else if ((id === "callgraph" || id === "controlflow") && hasTrace) {
 		api.addPanel({
 			id,
 			component: id,
@@ -127,6 +130,7 @@ export function readOpenPanels(api: DockviewApi): Record<PanelId, boolean> {
 		calltree: api.getPanel("calltree") !== undefined,
 		trace: api.getPanel("trace") !== undefined,
 		callgraph: api.getPanel("callgraph") !== undefined,
+		controlflow: api.getPanel("controlflow") !== undefined,
 		registers: api.getPanel("registers") !== undefined,
 		memory: api.getPanel("memory") !== undefined,
 		strings: api.getPanel("strings") !== undefined,

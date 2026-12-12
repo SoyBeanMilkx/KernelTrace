@@ -1,6 +1,5 @@
 import { useOpenReferences } from "../references/ReferenceWorkspace";
 import { SurfaceDialog } from "../chrome/SurfaceDialog";
-import { SurfacePresence } from "../chrome/SurfacePresence";
 import { CaseSensitive, ChevronLeft, ChevronRight, Copy, LocateFixed, Maximize2, X } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SelectableAction } from "../workbench/SelectableAction";
@@ -51,16 +50,19 @@ export function StringReader({ row, query, onClose }: ReaderProps) {
 	const at = matches[occurrence] ?? -1;
 	const byteLength = useMemo(() => utf8.encode(row.text).length, [row.text]);
 	useLayoutEffect(() => {
-		if (!expanded && restoreFocus.current) {
-			restoreFocus.current = false;
-			expandButton.current?.focus({ preventScroll: true });
-		}
-		const pane = body.current;
-		const hit = mark.current;
-		if (pane && hit) {
-			const first = hit.getClientRects()[0];
-			if (first) pane.scrollTop += first.top - pane.getBoundingClientRect().top - (pane.clientHeight - first.height) / 2;
-		}
+		const frame = requestAnimationFrame(() => {
+			if (!expanded && restoreFocus.current) {
+				restoreFocus.current = false;
+				expandButton.current?.focus({ preventScroll: true });
+			}
+			const pane = body.current;
+			const hit = mark.current;
+			if (pane && hit) {
+				const first = hit.getClientRects()[0];
+				if (first) pane.scrollTop += first.top - pane.getBoundingClientRect().top - (pane.clientHeight - first.height) / 2;
+			}
+		});
+		return () => cancelAnimationFrame(frame);
 	}, [at, expanded]);
 
 	function showMemory(fullString: boolean) {
@@ -102,7 +104,7 @@ export function StringReader({ row, query, onClose }: ReaderProps) {
 					<button aria-label="Next match" onClick={() => setOccurrence(i => (i + 1) % matches.length)}><ChevronRight /></button>
 				</>}
 				{openReferences && <button title="Find references to these string bytes" onClick={() => {
-					if (expanded) setViewer("closed");
+					if (expanded) setViewer("closing");
 					openReferences({ panel: "strings", address: row.address, length: byteLength });
 				}}>Xrefs</button>}
 				<button title="Copy full string" onClick={copy}><Copy />{copyStatus || "Copy"}</button>
@@ -124,8 +126,8 @@ export function StringReader({ row, query, onClose }: ReaderProps) {
 	</>;
 	return <aside className="reader-pane flex min-h-0 min-w-0 basis-[57%] flex-col border-t bg-panel @min-[600px]:border-t-0 @min-[600px]:border-l" aria-label="String preview">
 		{!expanded && content}
-		<SurfacePresence onExited={() => setViewer("closed")}>{viewer === "open" && <SurfaceDialog label="Full string viewer" className="reader-dialog" initialFocus={body} onDismiss={closeExpanded}>
+		{viewer === "open" && <SurfaceDialog onExited={() => setViewer("closed")} label="Full string viewer" className="reader-dialog" initialFocus={body} onDismiss={closeExpanded}>
 			<div className="flex h-full flex-col">{content}</div>
-		</SurfaceDialog>}</SurfacePresence>
+		</SurfaceDialog>}
 	</aside>;
 }

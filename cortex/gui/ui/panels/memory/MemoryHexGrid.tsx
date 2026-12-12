@@ -1,3 +1,4 @@
+import { keyboardContextMenu, useContextMenu } from "../../chrome/ContextMenu";
 import { byteAt, rangeBetween, type ByteRange } from "../../references/byteRange";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { type CSSProperties, useLayoutEffect, useRef } from "react";
@@ -7,6 +8,7 @@ import { MemoryHighlight } from "../../lib/types";
 
 interface Props {
 	onSelect: (range: ByteRange) => void;
+	onSearch?: (range: ByteRange) => void;
 	onHistory?: (range: ByteRange) => void;
 	selection: ByteRange | null;
 	snapshot: MemorySnapshot;
@@ -20,7 +22,8 @@ const groups = [cols.slice(0, 8), cols.slice(8)];
 const MEMORY_ROW_HEIGHT = 20;
 const MEMORY_HEADER_HEIGHT = 24;
 
-export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, onHistory, selection }: Props) {
+export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, onHistory, onSearch, selection }: Props) {
+	const menu = useContextMenu();
 	const viewport = useRef<HTMLDivElement>(null);
 	const anchor = useRef<bigint | null>(null);
 	const virtual = useVirtualizer({
@@ -43,22 +46,25 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 		return cell.lastStep === null && !ascii ? "text-muted" : "text-ink";
 	}
 	return <div ref={viewport}
-		onPointerDown={e => { if (e.button === 0) anchor.current = byteAt(e.target); }}
+		onPointerDown={e => { if (e.button === 0 && !e.ctrlKey) anchor.current = byteAt(e.target); }}
 		onPointerCancel={() => { anchor.current = null; }}
 		onPointerUp={e => {
-			if (e.button !== 0) return;
+			if (e.button !== 0 || e.ctrlKey) return;
 			const end = byteAt(e.target);
 			if (onHistory && anchor.current !== null && end !== null) onSelect(rangeBetween(anchor.current, end));
 			anchor.current = null;
 		}}
+		onKeyDown={keyboardContextMenu}
 		onContextMenu={e => {
-			const address = byteAt(e.target);
-			if (!onHistory || address === null) return;
-			e.preventDefault();
+			const address = byteAt(e.target) ?? (e.target === e.currentTarget ? selection?.address ?? highlight?.addr ?? baseAddr : null);
+			if ((!onHistory && !onSearch) || address === null) return;
 			const range = selection && address >= selection.address && address < selection.address + BigInt(selection.length)
 				? selection : { address, length: 1 };
 			onSelect(range);
-			onHistory(range);
+			menu(e, [
+				onHistory && { label: "Access history…", run: () => onHistory(range) },
+				onSearch && { label: "Search accesses…", run: () => onSearch(range) },
+			]);
 		}} role="region" aria-label="Memory bytes" tabIndex={0} className="hex-viewport min-w-0 flex-1 cursor-text overflow-auto overscroll-contain px-2.5 font-mono-code select-text">
 		<div className="hex-dump" style={{ "--address-width": `${addressWidth}ch` } as CSSProperties}>
 			<div className="hex-line sticky top-0 z-10 border-b border-rule bg-panel text-dim" style={{ height: MEMORY_HEADER_HEIGHT }}>

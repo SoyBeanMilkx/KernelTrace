@@ -1,9 +1,14 @@
+pub mod annotations;
 mod archive;
 mod backing;
 mod build;
 mod call_search;
 pub mod callgraph;
+pub mod control_flow;
+pub mod conditions;
+pub mod diff;
 mod folded_calls;
+mod flow_archive;
 pub mod index;
 pub mod inspection;
 mod jni;

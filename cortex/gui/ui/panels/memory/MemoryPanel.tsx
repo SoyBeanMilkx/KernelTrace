@@ -1,3 +1,5 @@
+import { useConditionSearch } from "../../analysis/Workspace";
+import { FitButton, FitInput, FitLabel } from "../../chrome/FitText";
 import { useOpenReferences } from "../../references/ReferenceWorkspace";
 import type { ByteRange } from "../../references/byteRange";
 import { SearchField } from "../../chrome/SearchField";
@@ -48,6 +50,7 @@ export function MemoryPanel({
 	const openReferences = useOpenReferences();
 	const [picked, setPicked] = useState<{ base: bigint; range: ByteRange } | null>(null);
 	const selection = picked?.base === baseAddr ? picked.range : null;
+	const openSearch = useConditionSearch();
 	const showHistory = (range: ByteRange) => openReferences?.({ panel: "memory", address: hex64(range.address), length: range.length });
 	const [mode, setMode] = useState<MemorySearchMode>("addr");
 	const [query, setQuery] = useState<string>("");
@@ -94,17 +97,17 @@ export function MemoryPanel({
 			className="relative flex h-full w-full flex-col bg-panel"
 		>
 			<div className="panel-tools memory-tools flex-wrap justify-between text-xs">
-				<form onSubmit={handleSubmit} className="flex min-w-[12rem] flex-1 items-center gap-1.5">
-					<div className="segments shrink-0 uppercase">
+				<form onSubmit={handleSubmit} className="memory-query">
+					<div className="segments uppercase">
 						{(["addr", "hex", "ascii"] as const).map((m) => (
-							<button
+							<FitButton
 								key={m}
 								type="button"
 								onClick={() => setMode(m)}
 								aria-pressed={mode === m} className="uppercase"
 							>
 								{m}
-							</button>
+							</FitButton>
 						))}
 					</div>
 
@@ -136,11 +139,9 @@ export function MemoryPanel({
 						</div>
 					)}
 
-					{openReferences && <button type="button" className="text-action" title="Access history · click a byte or drag a range"
-						onClick={() => showHistory(selection ?? { address: highlight?.addr ?? baseAddr, length: highlight?.length || 1 })}>History</button>}
 					<label className="search-field memory-rows" title={`Rows per page (1–${MAX_MEMORY_ROWS.toLocaleString()})`}>
 						Rows
-						<input aria-label="Memory rows per page" type="text" inputMode="numeric"
+						<FitInput aria-label="Memory rows per page" type="text" inputMode="numeric"
 							key={rows} defaultValue={rows} onFocus={e => e.currentTarget.select()}
 							onBlur={e => {
 								const text = e.currentTarget.value.trim();
@@ -165,7 +166,7 @@ export function MemoryPanel({
 						title="Observed memory regions"
 					>
 						<Layers className="h-3 w-3" />
-						<span className="hidden sm:inline">Regions</span>
+						<FitLabel>Regions</FitLabel>
 					</button>}
 
 					<md-icon-button
@@ -221,6 +222,7 @@ export function MemoryPanel({
 
 			<div className="relative flex min-h-0 flex-1 overflow-hidden">
 				<MemoryHexGrid
+					onSearch={!image && openSearch ? range => openSearch({ address: hex64(range.address), length: range.length }) : undefined}
 					selection={selection} onSelect={range => setPicked({ base: baseAddr, range })} onHistory={openReferences ? showHistory : undefined}
 					snapshot={snapshot}
 					baseAddr={baseAddr}

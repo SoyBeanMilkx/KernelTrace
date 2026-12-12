@@ -1,3 +1,4 @@
+import { FitButton } from "./FitText";
 import { DialogHeader, SurfaceDialog } from "./SurfaceDialog";
 import { ThemeControl } from "./ThemeControl";
 import type { CortexSettings } from "../state/settings";
@@ -24,14 +25,14 @@ export function SettingsModal({
 					<span>Code Font Size</span>
 					<div className="segments">
 						{([11, 12, 13] as const).map((sz) => (
-							<button
+							<FitButton
 								key={sz}
 								type="button"
 								onClick={() => onUpdate({ codeFontSize: sz })}
 								aria-pressed={settings.codeFontSize === sz}
 							>
-								{sz}px
-							</button>
+								{`${sz}px`}
+							</FitButton>
 						))}
 					</div>
 				</div>

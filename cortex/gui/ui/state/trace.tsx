@@ -178,11 +178,11 @@ export function useTraceStore() {
 		}
 	}, [setSelectedStep]);
 
-	const jumpToStep = useCallback((step: number) => {
+	const jumpToStep = useCallback((step: number, keepCall = false) => {
 		if (!Number.isSafeInteger(step) || step < 0 || step >= stepCount) {
 			return;
 		}
-		setCallSelection(null);
+		if (!keepCall) setCallSelection(null);
 		setFilterKind("all");
 		setSearchQuery("");
 		setSelectedStep(step);

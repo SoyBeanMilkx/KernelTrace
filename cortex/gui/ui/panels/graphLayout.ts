@@ -1,4 +1,4 @@
-import type { CallNode } from "../lib/types";
+import { callDepth, callParent, type CallNode } from "../lib/types";
 
 export const CARD_WIDTH = 218;
 export const CARD_HEIGHT = 46;
@@ -12,12 +12,13 @@ export function layoutTree(nodes: CallNode[]) {
 	const indices = new Map(nodes.map((node, i) => [node.id, i]));
 	const children = nodes.map((): number[] => []);
 	nodes.forEach((node, i) => {
-		const parent = node.parent_id === null ? undefined : indices.get(node.parent_id);
+		const caller = callParent(node);
+		const parent = caller === null ? undefined : indices.get(caller);
 		if (parent !== undefined) children[parent].push(i);
 	});
 	let leaves = 0;
 	const points = nodes.map((node, i) => ({
-		x: nodeX(node.depth),
+		x: nodeX(callDepth(node)),
 		y: children[i].length ? 0 : leaves++ * ROW,
 	}));
 	const edges: string[] = [];
@@ -39,7 +40,7 @@ export function layoutTree(nodes: CallNode[]) {
 		height: Math.max(0, leaves - 1) * ROW + CARD_HEIGHT };
 }
 
-export function graphHome(width: number, height: number, tree?: ReturnType<typeof layoutTree>) {
+export function graphHome(width: number, height: number, tree?: { width: number; height: number }) {
 	if (!tree) return { x: -Math.max(16, (width - nodeX(2) - CARD_WIDTH) / 2), y: -12, scale: 1 };
 	const scale = Math.max(.75, Math.min(1.12, (width - 40) / tree.width, (height - 32) / tree.height));
 	return { x: -Math.max(16 / scale, (width / scale - tree.width) / 2),

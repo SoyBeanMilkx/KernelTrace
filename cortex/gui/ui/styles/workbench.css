@@ -48,8 +48,8 @@
 	background: var(--md-sys-color-primary-container);
 	color: var(--md-sys-color-on-primary-container);
 }
-.app-bar md-menu, .call-list-tools md-menu {
-	min-width: 220px;
+.app-bar md-menu { min-width: 220px; }
+md-menu {
 	--md-menu-container-color: var(--md-sys-color-surface-container-low);
 	--md-menu-container-shape: 12px;
 	--md-menu-item-one-line-container-height: 36px;
@@ -57,7 +57,27 @@
 }
 .call-list-tools md-menu { min-width: 176px; }
 .call-list-tools button { width: 30px; height: 30px; color: var(--color-muted); }
-.call-list-tools button[aria-pressed="true"] { background: var(--color-chosen); color: var(--color-accent); }
+.call-list-tools button[aria-expanded="true"] { background: var(--color-chosen); color: var(--color-accent); }
+.functions-panel { container: functions / inline-size; min-width: 0; }
+.functions-panel .thread-choices > [role="button"] { max-width: 100%; }
+.function-search-tools { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+.function-search-tools > .search-field { flex: 1 1 0; min-width: 0; }
+.function-search-tools .call-list-tools { margin-inline-start: auto; }
+.call-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 4px 12px; }
+.call-fold { white-space: nowrap; }
+.call-fold[aria-pressed="true"] { color: var(--color-accent); background: var(--color-chosen); }
+@container functions (max-width: 335px) {
+	.call-heading { padding-inline: 7px; }
+	.call-fold > span, .call-count-unit { display: none; }
+	.call-fold { width: 28px; padding: 0; }
+}
+@container functions (max-width: 250px) {
+	.function-search-tools .search-field { gap: 4px; padding-inline: 8px 4px; }
+}
+@container functions (max-width: 205px) {
+	.call-fold-count { display: none; }
+	.call-heading, .call-heading > div { gap: 1px; }
+}
 .call-indent { flex: none; align-self: stretch; max-width: 20%; pointer-events: none; }
 .call-indent[data-guides="true"] {
 	background-image: linear-gradient(to right, color-mix(in srgb, var(--color-divider) 65%, transparent) 1px, transparent 1px);
@@ -140,10 +160,11 @@
 .table-heading.trace-columns { white-space: nowrap; overflow: hidden; }
 .trace-tools { flex-wrap: wrap; }
 .trace-tools > .search-field { flex: 1 1 155px; min-width: min(100%, 9rem); max-width: 320px; }
-.trace-navigation { display: flex; min-width: 0; max-width: 100%; margin-inline-start: auto; align-items: center; gap: 10px; }
-.trace-tools md-chip-set { gap: 4px; }
+.trace-navigation { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; margin-inline-start: auto; align-items: center; gap: 10px; }
+.trace-tools md-chip-set { gap: 4px; min-width: 0; max-width: 100%; }
 .trace-count { max-width: 260px; }
 .trace-scope { min-height: var(--cortex-compact-control-height); }
+.trace-scope .scope-name { max-height: 2.5em; }
 .trace-count > :last-child { flex: none; white-space: nowrap; }
 .step-jump {
 	flex: none;
@@ -155,7 +176,6 @@
 }
 .step-jump input::-webkit-inner-spin-button { appearance: none; }
 .trace-row { font-size: var(--cortex-code-size); border-bottom: 1px solid var(--color-rule); }
-.scroll-rail { background: var(--color-panel); }
 .scroll-rail > div { background: var(--color-divider); }
 .scroll-rail:is(:hover, :focus-visible) > div, :focus-visible + .scroll-rail > div { background: var(--md-sys-color-outline); }
 
@@ -167,6 +187,7 @@
 .graph-card:hover > rect { stroke: var(--md-sys-color-outline); }
 .graph-card:focus-visible > rect { fill: var(--color-chosen); }
 .graph-card[aria-pressed="true"] > text { font-weight: 650; }
+.graph-controls, .graph-controls > div { flex-wrap: wrap; }
 .graph-controls { background: var(--color-panel); border-bottom: 1px solid var(--color-rule); }
 .graph-count { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .graph-zoom { display: inline-flex; align-items: center; border-radius: 20px; background: var(--color-subtle); }

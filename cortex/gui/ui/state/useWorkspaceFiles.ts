@@ -4,7 +4,9 @@ import { type LoadedWorkspace, type LoadPhase } from "../lib/types";
 import { useIndexStatus } from "./fileIndex";
 
 export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | null) => void, report: (message: string | null) => void) {
-	const [source, setSource] = useState<LoadedWorkspace | null>(null);
+	const [primary, setPrimary] = useState<LoadedWorkspace | null>(null);
+	const [alternate, setAlternate] = useState<LoadedWorkspace | null>(null);
+	const source = alternate ?? primary;
 	const saveRequest = useRef(false);
 	const [saving, setSaving] = useState(false);
 	const openRequest = useRef<{ cancelled: boolean } | null>(null);
@@ -36,7 +38,8 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 
 	const showWorkspace = useCallback((loaded: LoadedWorkspace | null) => {
 		setOpenError(null);
-		setSource(loaded);
+		setPrimary(loaded);
+		setAlternate(null);
 		resetSelection(loaded);
 	}, [resetSelection]);
 
@@ -103,8 +106,8 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 		if (openRequest.current) {
 			openRequest.current.cancelled = true;
 		}
-		if (file) {
-			void closeKtrFile(file.id).catch((err) => report(String(err)));
+		if (primary?.file) {
+			void closeKtrFile(primary.file.id).catch((err) => report(String(err)));
 		}
 		showWorkspace(next);
 		report(null);
@@ -128,6 +131,12 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 	}, [index?.done, index?.error, index?.phase, workspace?.session.loaded_steps, path, report]);
 
 	return {
+		primary, selectDiffFile: (loaded: LoadedWorkspace) => {
+			if (source?.file?.id !== loaded.file?.id) {
+				setAlternate(loaded.file?.id === primary?.file?.id ? null : loaded);
+				resetSelection(loaded);
+			}
+		},
 		workspace, workspaceReady: !!workspace && (!file || fileReady), loadProgress,
 		loadError, dismissLoadError, handleOpenFile, handleSaveAnalysis, canSaveAnalysis,
 		handleLoadDemo: () => leaveFile(loadDemoWorkspace()), cancelLoad: () => leaveFile(null),

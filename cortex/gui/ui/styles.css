@@ -1,6 +1,11 @@
 @import "tailwindcss";
 @import "dockview-react/dist/styles/dockview.css";
 @import "./styles/theme.css";
+@import "./styles/fitText.css";
+@import "./styles/fields.css";
 @import "./styles/workbench.css";
 @import "./styles/inspectors.css";
+@import "./styles/controlFlow.css";
+@import "./styles/diff.css";
 @import "./styles/motion.css";
+@import "./styles/analysis.css";

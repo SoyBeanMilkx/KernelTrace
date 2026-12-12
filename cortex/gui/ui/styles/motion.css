@@ -34,26 +34,31 @@
 	.list-content { animation: results-in var(--motion-state) var(--ease-standard); }
 	@keyframes results-in { from { opacity: .8; } }
 
-	.surface-dialog { --surface-offset: translateY(8px) scale(.98); }
+	.dialog-layer { transition: background-color var(--motion-exit) var(--ease-standard); }
+	.dialog-layer[data-visible] { transition-duration: var(--motion-enter); }
+	.surface-dialog { transition: opacity var(--motion-exit) var(--ease-standard); }
+	.surface-dialog[data-active] {
+		transition: opacity var(--motion-enter) var(--ease-enter);
+	}
+	@starting-style {
+		.dialog-layer[open][data-visible] { background-color: transparent; }
+		.dialog-layer[open] .surface-dialog[data-active] { opacity: 0; }
+	}
 	.memory-regions { --surface-offset: translateX(12px); }
 	.reader-pane { --surface-offset: translateY(6px); }
 	@container (min-width: 600px) {
 		.reader-pane { --surface-offset: translateX(8px); }
 	}
-	.surface-dialog[open], .surface-dialog[open]::backdrop, .memory-regions, .reader-pane {
+	.memory-regions, .reader-pane {
 		transition: opacity var(--motion-enter) var(--ease-enter), transform var(--motion-enter) var(--ease-enter);
 	}
 	@starting-style {
-		.surface-dialog[open], .memory-regions, .reader-pane { opacity: 0; transform: var(--surface-offset); }
-		.surface-dialog[open]::backdrop { opacity: 0; }
+		.memory-regions, .reader-pane { opacity: 0; transform: var(--surface-offset); }
 	}
-	.surface-slot[data-exiting] > :is(.surface-dialog[open], .memory-regions, .reader-pane),
-	.surface-slot[data-exiting] > .surface-dialog[open]::backdrop {
+	.surface-slot[data-exiting] > :is(.memory-regions, .reader-pane) {
 		opacity: 0;
 		transition-duration: var(--motion-exit);
 		transition-timing-function: var(--ease-exit);
-	}
-	.surface-slot[data-exiting] > :is(.surface-dialog[open], .memory-regions, .reader-pane) {
 		transform: var(--surface-offset);
 	}
 }

@@ -1,5 +1,8 @@
+import { useNotebook } from "../analysis/Notebook";
+import { useFunctionMenu } from "../analysis/useFunctionMenu";
+import { FitLabel } from "../chrome/FitText";
+import { ListCollapse, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { FoldLibrariesButton } from "../chrome/FoldLibrariesButton";
 import { SearchField } from "../chrome/SearchField";
 import { useCallRows } from "../state/callRows";
 import { useLibraryFolding } from "../state/libraryFolding";
@@ -7,7 +10,7 @@ import { SelectableAction } from "../workbench/SelectableAction";
 import { ContinuousList, ListHandle, RowSource } from "../workbench/ContinuousList";
 import { CallListTools, useCallListPreferences } from "./CallListTools";
 import { SelectedCallDetails } from "./SelectedCallDetails";
-import { CallNode, ThreadSummary } from "../lib/types";
+import { callDepth, type CallNode, type ThreadSummary } from "../lib/types";
 
 
 interface CallTreePanelProps {
@@ -20,10 +23,13 @@ interface CallTreePanelProps {
 	onSelectTid: (tid: number) => void;
 	onSelectCall: (call: CallNode | null) => void;
 	onJumpStep: (step: number) => void;
+	onControlFlow: () => void;
 }
 
 export function CallTreePanel(props: CallTreePanelProps) {
 	const { threads, activeTid, source: expanded, fileId, demoNodes, selectedCall, onSelectTid, onSelectCall, onJumpStep } = props;
+	const notebook = useNotebook();
+	const functionMenu = useFunctionMenu(node => { onSelectCall(node); props.onControlFlow(); });
 	const list = useRef<ListHandle<CallNode>>(null);
 	const { folded, toggle } = useLibraryFolding(saveAnchor);
 	const [input, setInput] = useState("");
@@ -39,8 +45,10 @@ export function CallTreePanel(props: CallTreePanelProps) {
 		setAnchor(!selectedCall && node ? { source: expanded, node } : undefined);
 	}
 
+	const countLabel = pending ? (query ? "Searching…" : "Updating…") : `${query ? "Matches" : "Calls"} (${source.count.toLocaleString()})`;
+
 	return (
-		<aside className="flex h-full w-full flex-col bg-panel">
+		<aside className="functions-panel flex h-full w-full flex-col bg-panel">
 			<div className="px-3 pb-2 pt-3">
 				<div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
 					Thread
@@ -54,7 +62,7 @@ export function CallTreePanel(props: CallTreePanelProps) {
 								onClick={() => onSelectTid(t.tid)}
 								className="font-mono-code" aria-pressed={active}
 							>
-								{t.tid} · {t.step_count.toLocaleString()}
+								<FitLabel>{`${t.tid} · ${t.step_count.toLocaleString()}`}</FitLabel>
 							</SelectableAction>
 						);
 					})}
@@ -62,7 +70,7 @@ export function CallTreePanel(props: CallTreePanelProps) {
 						<span className="px-1.5 text-[11px] text-dim">无线程数据</span>
 					)}
 				</div>
-				<div className="mt-2 flex items-center gap-1.5">
+				<div className="function-search-tools">
 					<SearchField label="Search functions" value={input} className="min-w-0 flex-1" onChange={value => {
 						if (!query && value.trim()) saveAnchor();
 						setInput(value);
@@ -76,21 +84,16 @@ export function CallTreePanel(props: CallTreePanelProps) {
 				</div>
 			</div>
 
-			<div className="table-heading flex flex-wrap items-center justify-between gap-x-2 px-3 py-1">
-				<span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
-					{pending ? (query ? "Searching…" : "Updating…") : `${query ? "Matches" : "Calls"} (${source.count.toLocaleString()})`}
-				</span>
-				<div className="ml-auto flex items-center gap-1">
-					<FoldLibrariesButton folded={folded} onToggle={toggle} />
-					{selectedCall && (
-						<button
-							type="button"
-							onClick={() => onSelectCall(null)}
-							className="text-[11px] text-body underline hover:text-ink"
-						>
-							Clear
-						</button>
-					)}
+			<div className="table-heading call-heading">
+				<span className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted" title={countLabel}>{countLabel}</span>
+				<div className="flex shrink-0 items-center gap-1">
+					<button type="button" className="call-fold text-action" aria-pressed={folded} aria-label="Fold libraries"
+						title={folded ? "Show library calls" : "Fold library calls"} onClick={toggle}>
+						<ListCollapse size={16} aria-hidden="true"/><FitLabel>Fold libraries</FitLabel>
+					</button>
+					{selectedCall && <md-icon-button touch-target="none" aria-label="Clear call selection" title="Clear call selection" onClick={() => onSelectCall(null)}>
+						<X size={15} aria-hidden="true" />
+					</md-icon-button>}
 				</div>
 			</div>
 
@@ -99,14 +102,14 @@ export function CallTreePanel(props: CallTreePanelProps) {
 				{folded ? "No matches with libraries folded." : "No matching functions."}
 			</p>}
 			<ContinuousList ref={list} label="Function calls" fitWidth source={source} rowHeight={24} reveal={location?.ordinal} alignRevealToTop={!selectedCall}
-				render={node => <SelectableAction title={`${node.caller_name ? node.caller_name + " → " : ""}${node.name} · #${node.start_step}${indent ? ` · Depth ${node.depth}` : ""}`}
+				render={node => <SelectableAction {...functionMenu(node)} title={`${node.caller_name ? node.caller_name + " → " : ""}${notebook.name(node)} · #${node.start_step}${node.folded_library_calls ? " · " + node.folded_library_calls.toLocaleString() + " folded library calls" : ""}${indent ? ` · Depth ${callDepth(node)}` : ""}`}
 					onClick={() => onSelectCall(node)}
 					data-selected={!!selectedCall && (selectedCall.id === node.id || location?.id === node.id)} className="data-row flex h-6 w-full items-center px-2 text-left font-mono-code text-xs">
-					{indent && node.depth > 0 && <span aria-hidden="true" className="call-indent" data-guides={!query && sort === "call"}
-						style={{ width: `${Math.min(node.depth, 7)}ch` }} />}
-					<span className={`min-w-0 truncate ${node.is_external ? "text-external" : ""}`}>{node.name}</span>
-					{!!node.folded_library_calls && <span className="ml-1.5 shrink-0 text-[10px] text-external" title={`${node.folded_library_calls.toLocaleString()} folded library calls`}>
-						{node.folded_library_calls.toLocaleString()} lib {node.folded_library_calls === 1 ? "call" : "calls"}
+					{indent && callDepth(node) > 0 && <span aria-hidden="true" className="call-indent" data-guides={!query && sort === "call"}
+						style={{ width: `${Math.min(callDepth(node), 7)}ch` }} />}
+					<span className={`min-w-0 truncate ${node.is_external ? "text-external" : ""}`}>{notebook.name(node)}</span>
+					{!!node.folded_library_calls && <span className="call-fold-count ml-1.5 truncate text-[10px] text-external" title={`${node.folded_library_calls.toLocaleString()} folded library calls`}>
+						{node.folded_library_calls.toLocaleString()} lib<span className="call-count-unit"> {node.folded_library_calls === 1 ? "call" : "calls"}</span>
 					</span>}
 					<span className="ml-auto shrink-0 pl-1.5 text-[10px] text-muted" title={query && sort !== "steps" ? "Entry step" : "Executed steps, including callees"}>{query && sort !== "steps" ? `#${node.start_step}` : node.total_steps.toLocaleString()}</span>
 				</SelectableAction>} />

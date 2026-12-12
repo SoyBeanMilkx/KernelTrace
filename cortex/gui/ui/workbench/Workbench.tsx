@@ -8,7 +8,7 @@ import {
 	IDockviewPanelProps,
 	themeLight,
 } from "dockview-react";
-import { Binary, Braces, CaseSensitive, Cpu, GitFork, ListTree, PictureInPicture2 } from "lucide-react";
+import { Binary, Workflow, Braces, CaseSensitive, Cpu, GitFork, ListTree, PictureInPicture2 } from "lucide-react";
 import { memo, useCallback, useEffect, useImperativeHandle, useRef, useSyncExternalStore } from "react";
 import {
 	addPanelAtDefaultSlot,
@@ -19,6 +19,8 @@ import {
 	saveStoredLayout,
 } from "../lib/layout";
 import { PanelId } from "../lib/types";
+import { ControlFlowWorkspace } from "../controlFlow/workspace";
+import { ControlFlowPanel } from "../controlFlow/ControlFlowPanel";
 import { CallGraphPanel } from "../panels/CallGraphPanel";
 import { CallTreePanel } from "../panels/CallTreePanel";
 import { RegisterPanel } from "../panels/RegisterPanel";
@@ -46,7 +48,12 @@ interface WorkbenchProps {
 	onNotify: (msg: string) => void;
 }
 
-function CallTreeDockPanel(_props: IDockviewPanelProps) {
+function showPanel(api: DockviewApi, id: PanelId) {
+	if (!api.getPanel(id)) addPanelAtDefaultSlot(api, id);
+	api.getPanel(id)?.api.setActive();
+}
+
+function CallTreeDockPanel({ containerApi }: IDockviewPanelProps) {
 	const store = useCallPanels();
 	const { workspace } = useSessionPanel();
 	return (
@@ -61,6 +68,7 @@ function CallTreeDockPanel(_props: IDockviewPanelProps) {
 			onSelectTid={store.setActiveTid}
 			onSelectCall={store.selectCall}
 			onJumpStep={store.setSelectedStep}
+			onControlFlow={() => showPanel(containerApi, "controlflow")}
 		/>
 	);
 }
@@ -91,7 +99,7 @@ function TraceDockPanel(_props: IDockviewPanelProps) {
 	);
 }
 
-function CallGraphDockPanel(_props: IDockviewPanelProps) {
+function CallGraphDockPanel({ containerApi }: IDockviewPanelProps) {
 	const store = useCallPanels();
 	const { workspace } = useSessionPanel();
 	return (
@@ -101,9 +109,27 @@ function CallGraphDockPanel(_props: IDockviewPanelProps) {
 			fileId={workspace.file?.id}
 			tid={store.activeTid}
 			demoNodes={store.activeTid === null ? undefined : workspace.callGraphsByTid[store.activeTid]?.nodes}
+			onControlFlow={node => { store.selectCall(node); showPanel(containerApi, "controlflow"); }}
 			onSelectCall={store.selectCall}
 		/>
 	);
+}
+
+function ControlFlowDockPanel({ api, containerApi }: IDockviewPanelProps) {
+	const subscribe = useCallback((notify: () => void) => {
+		const sub = api.onDidVisibilityChange(notify);
+		return () => sub.dispose();
+	}, [api]);
+	const visible = useSyncExternalStore(subscribe, () => api.isVisible);
+	const { workspace } = useSessionPanel();
+	const { selectedCall } = useCallPanels();
+	const { jumpToStep } = useTraceView();
+	if (!selectedCall) return <p className="cfg-empty">Select a function invocation in Functions to view its control flow.</p>;
+	return <ControlFlowPanel key={`${workspace.file?.id ?? "demo"}/${selectedCall.tid}/${selectedCall.id}`}
+		call={selectedCall}
+		base={workspace.session.module_base} hz={workspace.session.meta?.cntfrq}
+		lost={Boolean(workspace.session.meta?.dropped_records)} visible={visible}
+		onJump={step => { jumpToStep(step, true); showPanel(containerApi, "trace"); }}/>;
 }
 
 function RegistersDockPanel(_props: IDockviewPanelProps) {
@@ -147,7 +173,7 @@ function MemoryDockPanel({ api }: IDockviewPanelProps) {
 }
 
 const workbenchTheme = { ...themeLight, gap: 6 };
-const tabIcons = { calltree: ListTree, trace: Braces, callgraph: GitFork, registers: Cpu, memory: Binary, strings: CaseSensitive };
+const tabIcons = { calltree: ListTree, trace: Braces, callgraph: GitFork, controlflow: Workflow, registers: Cpu, memory: Binary, strings: CaseSensitive };
 
 function PanelTab(props: IDockviewPanelHeaderProps) {
 	const Icon = tabIcons[props.api.id as PanelId];
@@ -195,6 +221,7 @@ const DOCK_COMPONENTS: Record<string, React.FunctionComponent<IDockviewPanelProp
 	calltree: CallTreeDockPanel,
 	trace: TraceDockPanel,
 	callgraph: CallGraphDockPanel,
+	controlflow: ControlFlowDockPanel,
 	registers: RegistersDockPanel,
 	memory: MemoryDockPanel,
 	strings: StringsPanel,
@@ -209,6 +236,7 @@ export const Workbench = memo(function Workbench({
 }: WorkbenchProps) {
 	const apiRef = useRef<DockviewApi | null>(null);
 	const rememberRef = useRef<boolean>(rememberLayout);
+	const { workspace } = useSessionPanel();
 
 	useEffect(() => {
 		rememberRef.current = rememberLayout;
@@ -242,13 +270,7 @@ export const Workbench = memo(function Workbench({
 				if (!api) {
 					return;
 				}
-				const existing = api.getPanel(id);
-				if (existing) {
-					existing.api.setActive();
-				} else {
-					addPanelAtDefaultSlot(api, id);
-					api.getPanel(id)?.api.setActive();
-				}
+				showPanel(api, id);
 				syncPanels();
 			},
 			floatActivePanel() {
@@ -296,7 +318,7 @@ export const Workbench = memo(function Workbench({
 
 	return (
 		<div data-ready={ready} className="cortex-dockview min-h-0 flex-1 overflow-hidden">
-			<LibraryFoldingProvider>
+			<ControlFlowWorkspace workspace={workspace} report={onNotify}><LibraryFoldingProvider>
 				<DockviewReact
 					theme={workbenchTheme}
 					defaultTabComponent={PanelTab}
@@ -306,7 +328,7 @@ export const Workbench = memo(function Workbench({
 					floatingGroupBounds="boundedWithinViewport"
 					onReady={handleReady}
 				/>
-			</LibraryFoldingProvider>
+			</LibraryFoldingProvider></ControlFlowWorkspace>
 		</div>
 	);
 });

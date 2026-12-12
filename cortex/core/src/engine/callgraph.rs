@@ -498,7 +498,7 @@ impl CallGraphBuilder {
 			CallLocation {
 				ordinal,
 				id: node.id,
-				depth: node.depth,
+				depth: folded.depths[node.id as usize],
 			}
 		});
 		FoldedCallPosition {
@@ -515,13 +515,13 @@ impl CallGraphBuilder {
 		let tracker = &self.threads[&node.tid];
 		let last_child = folded.map_or(&tracker.last_child, |f| &f.last_child);
 		let mut lanes = Vec::new();
-		let mut caller = node.parent_id;
+		let mut caller = folded.map_or(node.parent_id, |f| f.parent(node.id));
 		while let Some(id) = caller {
 			let parent = &tracker.nodes[id as usize];
 			if last_child[id as usize] > node.id {
-				lanes.push(parent.depth);
+				lanes.push(folded.map_or(parent.depth, |f| f.depths[id as usize]));
 			}
-			caller = parent.parent_id;
+			caller = folded.map_or(parent.parent_id, |f| f.parent(id));
 		}
 		(last_child[node.id as usize] > node.id, lanes)
 	}

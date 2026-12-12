@@ -9,10 +9,12 @@ export function keepTextSelection(event: MouseEvent<HTMLElement>) {
 	}
 }
 
-export function SelectableAction({ className = "", ...props }: ComponentPropsWithoutRef<"span">) {
+export function SelectableAction({ className = "", onKeyDown, ...props }: ComponentPropsWithoutRef<"span">) {
 	return <span {...props} role="button" tabIndex={0} className={`cursor-text select-text ${className}`}
 		onClickCapture={keepTextSelection}
 		onKeyDown={event => {
+			onKeyDown?.(event);
+			if (event.defaultPrevented) return;
 			if (event.key !== "Enter" && event.key !== " ") return;
 			event.preventDefault();
 			if (event.key === "Enter") event.currentTarget.click();

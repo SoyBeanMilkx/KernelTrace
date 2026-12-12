@@ -1,6 +1,8 @@
+import { FitButton } from "../chrome/FitText";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
+import { useOpenSlice } from "./SliceDialog";
 import { REG_NAMES } from "../lib/types";
 import { useTaintScan, type Start } from "./useTaintScan";
 
@@ -19,13 +21,18 @@ function Run({ id, start, visible, onJump, onClose, setForward, setAfter }: Prop
 	setForward: (forward: boolean) => void; setAfter: (after: boolean) => void;
 }) {
 	const scan = useTaintScan(id, start);
+	const exportSlice = useOpenSlice();
 	const list = useRef<HTMLDivElement>(null);
 	const scroll = useRef(0);
 	const [links, setLinks] = useState({ edge: "", offset: 0 });
 	const seed = start.seed;
 	const name = seed.kind === "memory" ? `${seed.address} · ${seed.length} B`
 		: seed.width === 4 && seed.register < 31 ? "W" + seed.register : REG_NAMES[seed.register];
-	useLayoutEffect(() => { if (visible && list.current) list.current.scrollTop = scroll.current; }, [visible, scan.page]);
+	useLayoutEffect(() => {
+		if (!visible) return;
+		const frame = requestAnimationFrame(() => { if (list.current) list.current.scrollTop = scroll.current; });
+		return () => cancelAnimationFrame(frame);
+	}, [visible, scan.page]);
 	function go(step: number) {
 		scroll.current = list.current?.scrollTop ?? 0;
 		scan.pause();
@@ -38,12 +45,12 @@ function Run({ id, start, visible, onJump, onClose, setForward, setAfter }: Prop
 		<div className="reference-tools">
 			<strong className="font-mono-code">{name}</strong><span className="font-mono-code text-muted">T{start.tid} · #{start.step}</span>
 			<div className="segments" aria-label="Propagation direction">
-				<button aria-pressed={!start.forward} onClick={() => setForward(false)}>Backward</button>
-				<button aria-pressed={start.forward} onClick={() => setForward(true)}>Forward</button>
+				<FitButton aria-pressed={!start.forward} onClick={() => setForward(false)}>Backward</FitButton>
+				<FitButton aria-pressed={start.forward} onClick={() => setForward(true)}>Forward</FitButton>
 			</div>
 			<div className="segments" aria-label="Seed value at">
-				<button aria-pressed={!start.after} onClick={() => setAfter(false)}>Before step</button>
-				<button aria-pressed={start.after} onClick={() => setAfter(true)}>After step</button>
+				<FitButton aria-pressed={!start.after} onClick={() => setAfter(false)}>Before step</FitButton>
+				<FitButton aria-pressed={start.after} onClick={() => setAfter(true)}>After step</FitButton>
 			</div>
 		</div>
 		<p className="taint-scope text-muted">Current thread · value dependencies. Address uses end at the access. Arithmetic may depend on the whole operand.</p>
@@ -73,6 +80,7 @@ function Run({ id, start, visible, onJump, onClose, setForward, setAfter }: Prop
 				{scan.error || scan.stop?.reason || (scan.busy ? "Scanning" : "Scanned")} · {scan.scanned.toLocaleString()} steps
 				{scan.stop?.step != null && <button className="text-action" onClick={() => go(scan.stop!.step!)}>#{scan.stop.step}</button>}
 			</div>
+			{exportSlice && <button className="text-action" onClick={() => { scan.pause(); exportSlice(start); }}>Export slice…</button>}
 			{scan.pages.length > 0 && <span>{scan.page + 1} / {scan.pages.length}</span>}
 			{scan.page > 0 && <button className="text-action" aria-label="Previous dependencies" onClick={() => show(scan.page - 1)}><ChevronLeft size={15} /></button>}
 			{scan.page + 1 < scan.pages.length ? <button className="text-action" aria-label="Next dependencies" onClick={() => show(scan.page + 1)}><ChevronRight size={15} /></button>

@@ -109,6 +109,7 @@ export interface CallLocation { ordinal: number; id: number; depth: number }
 
 export interface CallNode {
 	folded_library_calls?: number;
+	folded_branch?: { parent_id: number | null; depth: number };
 	caller_name?: string | null;
 	has_children?: boolean;
 	continuing_depths?: number[];
@@ -128,6 +129,14 @@ export interface CallNode {
 	total_steps: number;
 	args: HexWord[];
 	ret_val: HexWord | null;
+}
+
+export function callDepth(node: CallNode) {
+	return node.folded_branch?.depth ?? node.depth;
+}
+
+export function callParent(node: CallNode) {
+	return node.folded_branch ? node.folded_branch.parent_id : node.parent_id;
 }
 
 export interface CallEdge {
@@ -193,7 +202,7 @@ export interface LoadedWorkspace {
 
 export type FilterKind = "all" | "calls" | "mem" | "svc" | "events";
 export type MemorySearchMode = "addr" | "hex" | "ascii";
-export type PanelId = "calltree" | "trace" | "callgraph" | "registers" | "memory" | "strings";
+export type PanelId = "calltree" | "trace" | "callgraph" | "controlflow" | "registers" | "memory" | "strings";
 
 export type InspectionTarget = { call: number } | { svc: number };
 export interface InspectionValue { text: string; raw: string | null }

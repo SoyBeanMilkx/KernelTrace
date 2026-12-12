@@ -16,6 +16,7 @@ pub enum CallSort {
 
 #[derive(Default)]
 pub(super) struct CallSearch {
+	revision: u64,
 	tid: u32,
 	folded: bool,
 	query: Option<String>,
@@ -32,9 +33,9 @@ pub struct CallSearchPage<T = CallNode> {
 }
 
 impl CallSearch {
-	pub fn update(&mut self, calls: &CallGraphBuilder, tid: u32, folded: bool, text: &str, sort: CallSort) {
+	pub fn update(&mut self, calls: &CallGraphBuilder, tid: u32, folded: bool, text: &str, sort: CallSort, names: &super::annotations::Names) {
 		let query = text.trim().to_lowercase();
-		if self.tid == tid && self.folded == folded && self.sort == sort && self.query.as_ref() == Some(&query) {
+		if self.revision == names.revision && self.tid == tid && self.folded == folded && self.sort == sort && self.query.as_ref() == Some(&query) {
 			return;
 		}
 		let nodes = calls.nodes(tid);
@@ -47,7 +48,7 @@ impl CallSearch {
 			}
 			let node = &nodes[id as usize];
 			let module = node.module.as_str();
-			let name = node.name.as_str();
+			let name = names.name(node);
 			let matches = symbols.entry((module, name)).or_insert_with(|| {
 				if module.is_empty()
 					|| name
@@ -75,14 +76,14 @@ impl CallSearch {
 			CallSort::Name => {
 				let mut ranks = FxHashMap::default();
 				for &id in &ids {
-					ranks.entry(nodes[id as usize].name.as_str()).or_insert(0u32);
+					ranks.entry(names.name(&nodes[id as usize])).or_insert(0u32);
 				}
-				let mut names: Vec<_> = ranks.keys().map(|&name| (name.to_lowercase(), name)).collect();
-				names.sort_unstable();
-				for (rank, (_, name)) in names.into_iter().enumerate() {
+				let mut ordered: Vec<_> = ranks.keys().map(|&name| (name.to_lowercase(), name)).collect();
+				ordered.sort_unstable();
+				for (rank, (_, name)) in ordered.into_iter().enumerate() {
 					ranks.insert(name, rank as u32);
 				}
-				ids.sort_by_cached_key(|&id| ranks[nodes[id as usize].name.as_str()]);
+				ids.sort_by_cached_key(|&id| ranks[names.name(&nodes[id as usize])]);
 			}
 			CallSort::Steps => {
 				ids.sort_by_cached_key(|&id| Reverse(calls.total_steps(tid, &nodes[id as usize])));
@@ -96,6 +97,7 @@ impl CallSearch {
 			}
 		}
 		*self = Self {
+			revision: names.revision,
 			tid,
 			folded,
 			query: Some(query),
@@ -130,7 +132,7 @@ impl CallSearch {
 			Some(CallLocation {
 				ordinal,
 				id,
-				depth: calls.nodes(self.tid)[id as usize].depth,
+				depth: if self.folded { calls.folded(self.tid)?.depths[id as usize] } else { calls.nodes(self.tid)[id as usize].depth },
 			})
 		});
 		let rows = self

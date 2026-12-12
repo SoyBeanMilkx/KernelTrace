@@ -1,3 +1,6 @@
+import { useNotebook } from "../analysis/Notebook";
+import { useConditionSearch } from "../analysis/Workspace";
+import type { Motion } from "../analysis/navigation";
 import { Check, FileBox } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../lib/format";
@@ -7,11 +10,16 @@ import { WindowControls } from "./WindowControls";
 
 export interface MenuBarProps {
 	session?: TraceSessionInfo;
+	onCallStep?: (mode: Motion) => void;
 	openPanels: Record<PanelId, boolean>;
 	onOpenFile: () => void;
 	onLoadDemo: () => void;
 	onSaveAnalysis: () => void;
 	canSaveAnalysis: boolean;
+	canCompare: boolean;
+	onCompare: () => void;
+	canExportSlice: boolean;
+	onExportSlice: () => void;
 	onShowMeta: () => void;
 	onSaveLayout: () => void;
 	onTogglePanel: (id: PanelId) => void;
@@ -39,6 +47,7 @@ const PANEL_LABELS: { id: PanelId; label: string }[] = [
 	{ id: "calltree", label: "Functions / Call Tree" },
 	{ id: "trace", label: "Trace View" },
 	{ id: "callgraph", label: "Call Graph" },
+	{ id: "controlflow", label: "Control Flow / Loops / Hotspots" },
 	{ id: "registers", label: "Registers" },
 	{ id: "memory", label: "Memory (Hex + ASCII)" },
 	{ id: "strings", label: "Strings" },
@@ -46,6 +55,8 @@ const PANEL_LABELS: { id: PanelId; label: string }[] = [
 
 export function MenuBar(props: MenuBarProps) {
 	const { session } = props;
+	const notebook = useNotebook().actions;
+	const search = useConditionSearch();
 	const entryOffset = session ? BigInt(session.entry_pc) - BigInt(session.module_base) : 0n;
 	const isTauri = isTauriRuntime();
 	const macTitleBar = isTauri && navigator.platform.startsWith("Mac");
@@ -95,11 +106,12 @@ export function MenuBar(props: MenuBarProps) {
 			items: [
 				{ label: "Open .ktr / .atr…", shortcut: "Ctrl+O", onClick: props.onOpenFile },
 				{ label: "Save Analysis As .atr…", shortcut: "Ctrl+S", onClick: props.onSaveAnalysis, disabled: !props.canSaveAnalysis },
+				{ label: "Trace Diff…", disabled: !props.canCompare, onClick: props.onCompare },
 				{ label: "Load Demo Trace", onClick: props.onLoadDemo },
 				{ label: "Header Metadata...", onClick: props.onShowMeta, disabled: !session },
 				{ label: "", divider: true },
 				{ label: "Save Layout", onClick: props.onSaveLayout, disabled: !session },
-				{ label: "Export Slice...", disabled: true },
+				{ label: "Export Slice…", disabled: !props.canExportSlice, onClick: props.onExportSlice },
 			],
 		},
 		{
@@ -120,6 +132,12 @@ export function MenuBar(props: MenuBarProps) {
 			key: "navigate",
 			label: "Navigate",
 			items: [
+				{ label: "Condition search…", disabled: !search, onClick: () => search?.() },
+				{ label: "Bookmarks and notes…", disabled: !notebook, onClick: notebook?.list },
+				{ label: "", divider: true },
+				...([["Step over","over"],["Reverse step over","reverse"],["Step out","out"],["Back to call site","caller"]] as const)
+					.map(([label, mode]) => ({ label, disabled: !props.onCallStep, onClick: () => props.onCallStep?.(mode) })),
+				{ label: "", divider: true },
 				{ label: "Jump to Entry", onClick: props.onJumpEntry },
 				{ label: "Jump to Last Step", onClick: props.onJumpEnd },
 				{ label: "Clear Call Scope", onClick: props.onClearScope },

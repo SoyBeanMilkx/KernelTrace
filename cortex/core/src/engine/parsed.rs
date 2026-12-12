@@ -21,7 +21,7 @@ pub(super) struct ParsedRow {
 	#[serde(skip)]
 	pub insn: u32,
 	#[serde(skip)]
-	timestamp: u64,
+	pub(super) timestamp: u64,
 	pub(super) invocation: u32,
 	cpu: u16,
 	pub flags: u16,

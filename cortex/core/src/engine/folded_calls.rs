@@ -14,44 +14,52 @@ pub struct CallLocation {
 	pub depth: u16,
 }
 
+#[derive(Serialize)]
+pub struct FoldedBranch {
+	pub parent_id: Option<u32>,
+	pub depth: u16,
+}
+
 pub(super) struct FoldedCalls {
 	pub ids: Vec<u32>,
 	pub last_child: Vec<u32>,
 	pub hidden: Vec<u32>,
+	parents: Vec<u32>,
+	pub depths: Vec<u16>,
 }
 
 impl FoldedCalls {
 	pub fn new(nodes: &[CallNode]) -> Self {
-		let mut last_child: Vec<_> = (0..nodes.len() as u32).collect();
-		let mut hidden = vec![0; nodes.len()];
-		let mut ids = Vec::new();
-		for node in nodes.iter().rev() {
-			let i = node.id as usize;
-			if let Some(parent) = node.parent_id {
-				let p = parent as usize;
-				if node.is_external && last_child[i] == node.id {
-					hidden[p] += 1 + hidden[i];
-					continue;
-				}
-				last_child[p] = last_child[p].max(node.id);
+		let mut view = Self {
+			ids: Vec::new(),
+			last_child: (0..nodes.len() as u32).collect(),
+			hidden: vec![0; nodes.len()],
+			parents: Vec::with_capacity(nodes.len()),
+			depths: Vec::with_capacity(nodes.len()),
+		};
+		for node in nodes {
+			let parent = node.parent_id.and_then(|id| {
+				if nodes[id as usize].is_external { view.parent(id) } else { Some(id) }
+			});
+			view.parents.push(parent.unwrap_or(u32::MAX));
+			view.depths.push(parent.map_or(0, |p| view.depths[p as usize].saturating_add(1)));
+			if node.is_external {
+				if let Some(p) = parent { view.hidden[p as usize] += 1; }
+			} else {
+				if let Some(p) = parent { view.last_child[p as usize] = node.id; }
+				view.ids.push(node.id);
 			}
-			ids.push(node.id);
 		}
-		ids.reverse();
-		Self {
-			ids,
-			last_child,
-			hidden,
-		}
+		view
 	}
 
-	pub fn locate(&self, nodes: &[CallNode], mut id: u32) -> Option<usize> {
-		loop {
-			match self.ids.binary_search(&id) {
-				Ok(index) => return Some(index),
-				Err(_) => id = nodes.get(id as usize)?.parent_id?,
-			}
-		}
+	pub fn parent(&self, id: u32) -> Option<u32> {
+		self.parents.get(id as usize).copied().filter(|&p| p != u32::MAX)
+	}
+
+	pub fn locate(&self, nodes: &[CallNode], id: u32) -> Option<usize> {
+		let id = if nodes.get(id as usize)?.is_external { self.parent(id)? } else { id };
+		self.ids.binary_search(&id).ok()
 	}
 }
 
@@ -60,7 +68,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn folds_library_subtrees_and_keeps_callback_paths() {
+	fn hides_all_library_frames_and_reparents_callbacks() {
 		let layout = [
 			(None, false),
 			(Some(0), true),
@@ -94,12 +102,13 @@ mod tests {
 			})
 			.collect();
 		let view = FoldedCalls::new(&nodes);
-		assert_eq!(view.ids, [0, 3, 4, 7]);
-		assert_eq!((view.hidden[0], view.hidden[3]), (3, 1));
-		assert_eq!((view.last_child[0], view.last_child[3]), (3, 4));
+		assert_eq!(view.ids, [0, 4, 7]);
+		assert_eq!((view.parent(4), view.depths[4]), (Some(0), 1));
+		assert_eq!((view.hidden[0], view.hidden[3]), (5, 0));
+		assert_eq!((view.last_child[0], view.last_child[3]), (4, 3));
 		assert_eq!(view.locate(&nodes, 2), Some(0));
-		assert_eq!(view.locate(&nodes, 5), Some(1));
-		assert_eq!(view.locate(&nodes, 4), Some(2));
+		assert_eq!(view.locate(&nodes, 5), Some(0));
+		assert_eq!(view.locate(&nodes, 4), Some(1));
 		assert_eq!(view.locate(&nodes, 8), None);
 	}
 }

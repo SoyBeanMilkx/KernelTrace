@@ -28,8 +28,8 @@ export function chooseIndexDirectory() {
 	return open({ directory: true, multiple: false, title: "选择存放临时索引的文件夹" });
 }
 
-export async function openTraceFile(path: string, tempDir?: string): Promise<LoadedWorkspace> {
-	const { session, ...file } = await invoke<WorkspacePayload>("open_ktr_workspace", { path, tempDir });
+export async function openTraceFile(path: string, tempDir?: string, compareTo?: number): Promise<LoadedWorkspace> {
+	const { session, ...file } = await invoke<WorkspacePayload>("open_ktr_workspace", { path, tempDir, compareTo });
 	return { session, file, stepsByTid: {}, callGraphsByTid: {}, memorySegments: [] };
 }
 

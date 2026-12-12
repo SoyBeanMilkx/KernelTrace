@@ -1,11 +1,11 @@
-import { ArrowDown01, ArrowDownAZ, ArrowDownWideNarrow, Check, ListTree } from "lucide-react";
+import { Check, ListFilter } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type { CallSort } from "../lib/types";
 
 const orders = {
-	call: { label: "Call order", icon: ArrowDown01 },
-	name: { label: "Name A–Z", icon: ArrowDownAZ },
-	steps: { label: "Executed steps ↓", icon: ArrowDownWideNarrow },
+	call: "Call order",
+	name: "Name A–Z",
+	steps: "Executed steps ↓",
 } as const;
 
 const storageKey = "cortex.gui.callList";
@@ -38,22 +38,24 @@ interface Props {
 export function CallListTools({ indent, sort, onIndent, onSort }: Props) {
 	const anchor = useId();
 	const [open, setOpen] = useState(false);
-	const Icon = orders[sort].icon;
-	return <div className="call-list-tools flex shrink-0 items-center gap-1">
-		<button type="button" className="text-action" aria-label="Indent calls" title="Indent calls by depth"
-			aria-pressed={indent} onClick={onIndent}><ListTree size={16} aria-hidden="true" /></button>
-		<button id={anchor} type="button" className="text-action" aria-label="Sort calls" title={`Sort calls · ${orders[sort].label}`}
+	return <div className="call-list-tools shrink-0">
+		<button id={anchor} type="button" className="text-action" aria-label="Function list options" title="Function list options"
 			aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}
 			onKeyDown={event => {
 				if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); }
-			}}><Icon size={16} aria-hidden="true" /></button>
+			}}><ListFilter size={16} aria-hidden="true" /></button>
 		<md-menu anchor={anchor} positioning="popover" anchorCorner="end-end" menuCorner="start-end" yOffset={4}
-			aria-label="Sort calls" open={open} defaultFocus="first-item" quick={window.matchMedia("(prefers-reduced-motion: reduce)").matches}
+			aria-label="Function list options" open={open} defaultFocus="first-item" quick={window.matchMedia("(prefers-reduced-motion: reduce)").matches}
 			onclosed={event => { if (!(event.currentTarget as HTMLElementTagNameMap["md-menu"]).open) setOpen(false); }}>
+			<md-menu-item role="menuitemcheckbox" aria-checked={indent} onClick={() => { onIndent(); setOpen(false); }}>
+				<span slot="start" className="menu-check">{indent && <Check size={15}/>}</span>
+				<span slot="headline">Indent calls by depth</span>
+			</md-menu-item>
+			<div className="menu-divider" role="separator"/>
 			{(Object.keys(orders) as CallSort[]).map(order => <md-menu-item key={order}
 				role="menuitemradio" aria-checked={sort === order} onClick={() => { onSort(order); setOpen(false); }}>
 				<span slot="start" className="menu-check">{sort === order && <Check size={15} />}</span>
-				<span slot="headline">{orders[order].label}</span>
+				<span slot="headline">{orders[order]}</span>
 			</md-menu-item>)}
 		</md-menu>
 	</div>;

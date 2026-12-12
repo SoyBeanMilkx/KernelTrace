@@ -1,4 +1,5 @@
 mod bits;
+pub mod export;
 mod flow;
 mod instruction;
 mod library;
@@ -13,7 +14,7 @@ use crate::arm64::{
 };
 use crate::error::{CortexError, Result};
 use crate::format::{
-	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN,
+	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN, KTRACE_REC_FULL_REGS,
 	KTRACE_REC_LOOP_BREAK,
 };
 use flow::{Byte, Edge, Frontier, Span, Transfer};
@@ -22,14 +23,14 @@ use library::{LibraryCall, Routine};
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Seed {
 	Register { register: u8, width: u8 },
 	Memory { address: String, length: u32 },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Request {
 	pub tid: u32,
 	pub step: u64,
@@ -44,6 +45,7 @@ pub struct Scan {
 	next: Option<u64>,
 	first: Option<u64>,
 	invocation: u32,
+	lost: bool,
 	library_return: Option<u64>,
 	live: Frontier,
 	stop: Option<Stop>,
@@ -54,6 +56,7 @@ pub struct Node {
 	pub step: u64,
 	pub pc: String,
 	pub instruction: String,
+	pub call_id: u32,
 	pub function: String,
 	pub edges: Vec<flow::Edge>,
 }
@@ -73,11 +76,10 @@ pub struct Batch {
 
 const STEP_BUDGET: u64 = 8192;
 const NODE_BUDGET: usize = 96;
+const END_MARKER: u16 = KTRACE_REC_FUNC_RETURN | KTRACE_REC_LOOP_BREAK;
 const GAP: u16 = KTRACE_REC_ATOMIC_SKIP
 	| KTRACE_REC_CALL_RETURN
-	| KTRACE_REC_EXT_RETURN
-	| KTRACE_REC_FUNC_RETURN
-	| KTRACE_REC_LOOP_BREAK;
+	| KTRACE_REC_EXT_RETURN;
 
 fn frames(rows: &[ParsedRow]) -> Vec<Registers> {
 	let mut regs = [0; crate::format::KTRACE_REG_COUNT];
@@ -129,15 +131,21 @@ impl Scan {
 			(false, false) => step.checked_sub(1),
 			_ => Some(step),
 		};
-		let gap = anchor.flags & GAP;
+		let lost = index.session_info().meta.as_ref().is_some_and(|m| m.dropped_records > 0);
+		let gap = anchor.flags & (GAP | if lost && step > 0 { KTRACE_REC_FULL_REGS } else { 0 });
 		let library_return = (!forward && !after && gap == KTRACE_REC_EXT_RETURN).then_some(step);
-		let stop = (!forward && !after && gap != 0 && library_return.is_none())
-			.then_some(Stop { step: Some(step), reason: "Recording gap before origin" });
+		let stop = if anchor.flags & END_MARKER != 0 {
+			Some(Stop { step: Some(step), reason: "Origin is a recording end marker" })
+		} else {
+			(!forward && !after && gap != 0 && library_return.is_none())
+				.then_some(Stop { step: Some(step), reason: "Recording gap before origin" })
+		};
 		Ok(Self {
 			tid,
 			forward,
 			next,
-			first: next,
+			first: if forward && !after { next } else { None },
+			lost,
 			invocation: anchor.invocation,
 			library_return,
 			live,
@@ -155,6 +163,13 @@ impl Scan {
 		library: Option<&LibraryCall>,
 	) -> std::result::Result<Vec<Edge>, &'static str> {
 		let gap = row.flags & GAP;
+		if row.flags & END_MARKER != 0 {
+			return Err("End of recorded execution");
+		}
+		let snapshot = self.lost && step > 0 && row.flags & KTRACE_REC_FULL_REGS != 0;
+		if snapshot && self.forward && Some(step) != self.first {
+			return Err("Register snapshot at possible recording gap");
+		}
 		let expected_return = self.library_return.take();
 		if row.invocation != self.invocation
 			|| self.forward
@@ -209,7 +224,7 @@ impl Scan {
 		}
 		let end = if self.live.empty() {
 			Some(if self.forward { "All tracked values overwritten" } else { "All sources resolved" })
-		} else if !self.forward && gap != 0 && self.library_return.is_none() {
+		} else if !self.forward && (snapshot || gap != 0 && self.library_return.is_none()) {
 			Some("Recording gap")
 		} else {
 			None
@@ -270,6 +285,7 @@ impl Scan {
 				if !edges.is_empty() {
 					nodes.push(Node {
 						step,
+						call_id: row.call,
 						pc: format!("{:#x}", row.pc),
 						instruction: format!("{} {}", op.mnemonic, op.operands).trim_end().into(),
 						function: if let Some(call) = &library {

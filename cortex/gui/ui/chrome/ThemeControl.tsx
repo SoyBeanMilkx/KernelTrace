@@ -1,3 +1,4 @@
+import { FitInput, FitLabel } from "./FitText";
 import { Check, Pipette } from "lucide-react";
 import { useId, useState } from "react";
 import { argbFromHex, lstarFromArgb } from "@material/material-color-utilities";
@@ -37,7 +38,7 @@ export function ThemeControl({ settings, onUpdate }: {
 					<span className="theme-swatch" style={{ backgroundColor: color, color: lstarFromArgb(argbFromHex(color)) > 50 ? "#151515" : "#fff" }}>
 						{selected ? <Check size={15} strokeWidth={2.5} /> : name === "Custom" && <Pipette size={14} />}
 					</span>
-					{name}
+					<FitLabel>{name}</FitLabel>
 				</label>;
 			})}
 		</div>
@@ -46,7 +47,7 @@ export function ThemeControl({ settings, onUpdate }: {
 			<div className="theme-seed-field search-field">
 				<input type="color" aria-label="Pick seed color" value={custom}
 					onInput={event => { setDraft(null); setInvalid(false); onUpdate({ customSeed: event.currentTarget.value }); }} />
-				<input id={group + "-hex"} type="text" aria-label="Seed color hex" spellCheck={false}
+				<FitInput id={group + "-hex"} type="text" aria-label="Seed color hex" spellCheck={false}
 					autoComplete="off" aria-invalid={invalid} aria-describedby={invalid ? group + "-error" : undefined}
 					value={draft ?? custom.toUpperCase()} onChange={event => { setDraft(event.target.value); setInvalid(false); }}
 					onBlur={commit} onKeyDown={event => {

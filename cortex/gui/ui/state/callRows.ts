@@ -1,3 +1,4 @@
+import { useNotebook } from "../analysis/Notebook";
 import { useEffect, useMemo, useState } from "react";
 import { getFoldedCallPosition, getKtrCalls, searchKtrCalls } from "../lib/client";
 import { demoCallView } from "../lib/demoCalls";
@@ -6,11 +7,12 @@ import type { RowSource } from "../workbench/ContinuousList";
 
 export function useCallRows(expanded: RowSource<CallNode>, fileId: number | undefined, tid: number | null,
 	demoNodes: CallNode[] | undefined, folded: boolean, focus: CallNode | null, query = "", sort: CallSort = "call") {
+	const {aliasKey} = useNotebook();
 	const indexed = sort !== "call" || query.length > 0;
 	const projected = folded || indexed;
 	const demo = useMemo(() => projected && demoNodes ? demoCallView(demoNodes, folded, query, sort) : null, [projected, folded, demoNodes, query, sort]);
 	const focusId = focus?.id;
-	const view = useMemo(() => ({ expanded, fileId, tid, folded, query, sort }), [expanded, fileId, tid, folded, query, sort]);
+	const view = useMemo(() => ({ expanded, fileId, tid, folded, query, sort, aliasKey }), [expanded, fileId, tid, folded, query, sort, aliasKey]);
 	const [result, setResult] = useState<{ view: typeof view; focusId?: number; count: number; location: CallLocation | null; error?: string }>();
 	useEffect(() => {
 		const { fileId, tid, expanded, query } = view;
@@ -40,7 +42,7 @@ export function useCallRows(expanded: RowSource<CallNode>, fileId: number | unde
 			const rows = demo?.rows ?? [];
 			return Promise.resolve(Array.from({ length: Math.max(0, Math.min(n, Math.ceil((rows.length - start) / stride))) }, (_, i) => rows[start + i * stride]));
 		},
-	} : expanded, [projected, expanded, count, demo, fileId, tid, folded, query, indexed, sort]);
+	} : expanded, [projected, expanded, count, demo, fileId, tid, folded, query, indexed, sort, aliasKey]);
 	let location: CallLocation | null = null;
 	if (focus) {
 		if (!projected) {

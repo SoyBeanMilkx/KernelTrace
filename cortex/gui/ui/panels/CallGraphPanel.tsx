@@ -1,13 +1,13 @@
-import { LocateFixed, Minus, Plus } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CallCard, CallEdges } from "./graphDrawing";
 import { CARD_HEIGHT, CARD_TOP, CARD_WIDTH, graphHome, layoutTree, nodeX, ROW, TREE_LIMIT } from "./graphLayout";
 import { useCallRows } from "../state/callRows";
 import { useLibraryFolding } from "../state/libraryFolding";
 import { FoldLibrariesButton } from "../chrome/FoldLibrariesButton";
-import { CallNode } from "../lib/types";
+import { callDepth, type CallNode } from "../lib/types";
 import { RowSource } from "../workbench/ContinuousList";
 import { useGraphViewport } from "./useGraphViewport";
+import { GraphPaper, GraphZoomControls } from "./GraphViewport";
 
 interface Props {
 	source: RowSource<CallNode>;
@@ -16,9 +16,10 @@ interface Props {
 	tid: number | null;
 	demoNodes?: CallNode[];
 	onSelectCall: (node: CallNode) => void;
+	onControlFlow: (node: CallNode) => void;
 }
 
-export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selectedCall, onSelectCall }: Props) {
+export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selectedCall, onSelectCall, onControlFlow }: Props) {
 	const { folded, toggle } = useLibraryFolding(saveAnchor);
 	const [anchor, setAnchor] = useState<{ source: typeof expanded; node: CallNode; screenY: number }>();
 	const focus = selectedCall ?? (anchor?.source === expanded ? anchor.node : null);
@@ -97,7 +98,7 @@ export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selec
 		if (compact) return;
 		setView(v => {
 			const width = size.width / v.scale;
-			const xs = visibleNodes.map(node => nodeX(node.depth));
+			const xs = visibleNodes.map(node => nodeX(callDepth(node)));
 			const middle = xs[Math.floor(xs.length / 2)];
 			if (middle >= v.x && middle + CARD_WIDTH <= v.x + width) return v;
 			const left = Math.min(...xs), right = Math.max(...xs) + CARD_WIDTH;
@@ -114,57 +115,38 @@ export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selec
 		if (travel > 0) setView(v => ({ ...v, y: Math.min(1, Math.max(0, (y - grip.current) / travel)) * maxTop }));
 	}
 	function key(e: React.KeyboardEvent) {
-		switch (e.key) {
-			case "Home": followRows.current = false; setView(home); break;
-			case "End": followRows.current = true; setView(v => maxTop ? { ...v, y: maxTop } : v); break;
-			case "+": case "=": camera.zoom(1.25); break;
-			case "-": camera.zoom(1 / 1.25); break;
-			case "ArrowLeft": camera.pan(-40, 0); break;
-			case "ArrowRight": camera.pan(40, 0); break;
-			case "ArrowUp": case "ArrowDown": case "PageUp": case "PageDown": {
-				followRows.current = true;
-				const dy = e.key.startsWith("Page") ? size.height : 40;
-				camera.pan(0, e.key.endsWith("Up") ? -dy : dy);
-				break;
-			}
-			default: return;
+		if (e.key === "End") {
+			followRows.current = true;
+			setView(v => maxTop ? { ...v, y: maxTop } : v);
+			e.preventDefault();
+			return;
 		}
-		e.preventDefault();
+		if (e.key === "Home") followRows.current = false;
+		if (["PageUp", "PageDown", "ArrowUp", "ArrowDown"].includes(e.key)) followRows.current = true;
+		camera.navigate(e, home);
 	}
-	const pct = scale * 100;
-	const zoomLabel = pct < 1 ? Number(pct.toPrecision(2)).toString() : Math.round(pct).toLocaleString();
 	return <section className="graph-canvas flex h-full flex-col">
 		<header className="panel-tools graph-controls justify-between text-xs">
 			<span className="graph-count">{expanded.count.toLocaleString()} calls{folded && (source.count > 0 || expanded.count === 0) ? ` · ${(expanded.count - source.count).toLocaleString()} folded` : ""}{stride > 1 ? " · Overview" : ""}</span>
 			<div className="flex items-center gap-2">
 				<FoldLibrariesButton folded={folded} onToggle={toggle} />
-				<md-icon-button aria-label="Reset graph view" title="Reset graph view (Home)" onClick={() => setView(home)}><LocateFixed size={14} /></md-icon-button>
-				<div className="graph-zoom">
-					<md-icon-button aria-label="Zoom out" onClick={() => camera.zoom(1 / 1.25)}><Minus size={14} /></md-icon-button>
-					<button className="text-action font-mono-code" title="Reset zoom to 100%" onClick={() => camera.zoom(1 / scale)}>{zoomLabel}%</button>
-					<md-icon-button aria-label="Zoom in" onClick={() => camera.zoom(1.25)}><Plus size={14} /></md-icon-button>
-				</div>
+				<GraphZoomControls camera={camera} onReset={() => setView(home)}/>
 			</div>
 		</header>
 		<div className="select-none relative flex min-h-0 flex-1">
-			<div ref={camera.surface} tabIndex={0} role="region" aria-label="Call graph"
-				aria-description="Drag to pan. Scroll or pinch to zoom. Home resets the view."
-				style={{ backgroundPosition: `${(-view.x * scale) % 20}px ${(-view.y * scale) % 20}px` }}
-				className={`graph-paper relative min-w-0 flex-1 touch-none overflow-hidden outline-none ${camera.dragging ? "cursor-grabbing" : "cursor-grab"}`}
-				onPointerDown={e => { followRows.current = false; camera.pointerDown(e); }} onPointerMove={camera.pointerMove} onPointerUp={camera.pointerUp} onPointerCancel={camera.pointerUp}
-				onClickCapture={e => { if (camera.moved.current && e.detail) { e.preventDefault(); e.stopPropagation(); } }} onKeyDown={key}>
+			<GraphPaper camera={camera} label="Call graph" onKeyDown={key} onPanStart={() => { followRows.current = false; }}>
 				<svg className="block h-full w-full" aria-label="Function calls">
 					<g transform={`translate(${-view.x * scale},${screenY}) scale(${scale})`}>
 						{tree ? <path d={tree.edges} fill="none" stroke="var(--md-sys-color-outline)" /> : stride === 1 && <CallEdges nodes={visibleNodes} />}
 						{visibleNodes.map((node, i) => stride === 1
-							? <CallCard key={node.id} node={node} x={tree?.points[i].x ?? nodeX(node.depth)} y={tree?.points[i].y ?? i * ROW + CARD_TOP} selected={!!selectedCall && node.id === location?.id} onSelect={onSelectCall} />
-							: <rect key={node.id} x={nodeX(node.depth)} y={i * stride * ROW} width={Math.max(2 / scale, CARD_WIDTH)}
+							? <CallCard key={node.id} node={node} x={tree?.points[i].x ?? nodeX(callDepth(node))} y={tree?.points[i].y ?? i * ROW + CARD_TOP} selected={!!selectedCall && node.id === location?.id} onSelect={onSelectCall} onFlow={onControlFlow} />
+							: <rect key={node.id} x={nodeX(callDepth(node))} y={i * stride * ROW} width={Math.max(2 / scale, CARD_WIDTH)}
 								height={Math.max(1 / scale, ROW * stride)} fill={node.is_external ? "var(--color-external)" : "var(--color-call)"} />)}
 					</g>
 				</svg>
 				{!source.count && !pending && !error && !foldError && <p className="graph-empty">No calls in this thread</p>}
 				{(error || foldError) && <div role="alert" className="absolute left-2 top-2 text-xs text-error">{error || foldError}</div>}
-			</div>
+			</GraphPaper>
 			{maxTop > 0 && <div role="scrollbar" aria-label="Call graph position" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.ceil(maxTop)}
 				aria-valuenow={Math.round(Math.max(0, Math.min(maxTop, view.y)))} tabIndex={0} onKeyDown={key} className="relative w-3 shrink-0 touch-none scroll-rail"
 				onPointerDown={e => {

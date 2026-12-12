@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cortex_core::engine::index::{
@@ -13,20 +13,31 @@ use tauri::State;
 #[derive(Default)]
 pub struct AppState {
 	sequence: AtomicU32,
+	flow_requests: [Arc<AtomicU64>; 2],
 	query: Arc<AtomicU32>,
 	filter: Mutex<Option<(u32, u32, Arc<TraceFilter>)>>,
-	workspace: Mutex<Option<(u32, Arc<TraceIndex>)>>,
+	workspaces: Mutex<Workspaces>,
+}
+
+type IndexedFile = (u32, Arc<TraceIndex>);
+
+#[derive(Default)]
+struct Workspaces {
+	primary: Option<IndexedFile>,
+	comparison: Option<IndexedFile>,
+}
+
+impl Workspaces {
+	fn close(slot: &mut Option<IndexedFile>) {
+		if let Some((_, index)) = slot.take() { index.cancel(); }
+	}
 }
 
 impl AppState {
 	pub(crate) fn index(&self, id: u32) -> Result<Arc<TraceIndex>, String> {
-		self.workspace
-			.lock()
-			.map_err(|e| e.to_string())?
-			.as_ref()
-			.filter(|(current, _)| *current == id)
-			.map(|(_, index)| Arc::clone(index))
-			.ok_or_else(|| "Trace workspace has closed".into())
+		let files = self.workspaces.lock().map_err(|e| e.to_string())?;
+		files.primary.iter().chain(&files.comparison).find(|(current, _)| *current == id)
+			.map(|(_, index)| Arc::clone(index)).ok_or_else(|| "Trace workspace has closed".into())
 	}
 }
 
@@ -43,6 +54,7 @@ pub async fn open_ktr_workspace(
 	path: String,
 	main_so: Option<String>,
 	temp_dir: Option<std::path::PathBuf>,
+	compare_to: Option<u32>,
 ) -> Result<WorkspacePayload, String> {
 	let index = tauri::async_runtime::spawn_blocking(move || {
 		let path = Path::new(&path);
@@ -64,14 +76,22 @@ pub async fn open_ktr_workspace(
 	let index = Arc::new(index);
 	let session = index.session();
 	let id = state.sequence.fetch_add(1, Ordering::Relaxed);
+	let mut files = state.workspaces.lock().map_err(|e| e.to_string())?;
+	if let Some(parent) = compare_to && files.primary.as_ref().map(|(id, _)| *id) != Some(parent) {
+		return Err("Comparison source has closed".into());
+	}
 	let job = Arc::clone(&index);
 	std::thread::Builder::new()
 		.name("ktr-index".into())
 		.spawn(move || job.build_in(&temp_dir.unwrap_or_else(std::env::temp_dir)))
 		.map_err(|e| e.to_string())?;
-	let mut workspace = state.workspace.lock().map_err(|e| e.to_string())?;
-	if let Some((_, previous)) = workspace.replace((id, index)) {
-		previous.cancel();
+	Workspaces::close(&mut files.comparison);
+	if compare_to.is_some() {
+		files.comparison = Some((id, index));
+	} else {
+		Workspaces::close(&mut files.primary);
+		files.primary = Some((id, index));
+		state.filter.lock().map_err(|e| e.to_string())?.take();
 	}
 	Ok(WorkspacePayload { id, session: session.into() })
 }
@@ -92,16 +112,15 @@ pub async fn save_atr_workspace(
 
 #[tauri::command]
 pub fn close_ktr_workspace(state: State<'_, AppState>, id: u32) -> Result<(), String> {
-	let mut workspace = state.workspace.lock().map_err(|e| e.to_string())?;
-	if workspace
-		.as_ref()
-		.is_some_and(|(current, _)| *current == id)
-		&& let Some((_, index)) = workspace.take()
-	{
-		index.cancel();
-		let mut filter = state.filter.lock().map_err(|e| e.to_string())?;
-		if filter.as_ref().is_some_and(|(file, _, _)| *file == id) { filter.take(); }
+	let mut files = state.workspaces.lock().map_err(|e| e.to_string())?;
+	if files.primary.as_ref().is_some_and(|(current, _)| *current == id) {
+		Workspaces::close(&mut files.comparison);
+		Workspaces::close(&mut files.primary);
+	} else if files.comparison.as_ref().is_some_and(|(current, _)| *current == id) {
+		Workspaces::close(&mut files.comparison);
 	}
+	let mut filter = state.filter.lock().map_err(|e| e.to_string())?;
+	if filter.as_ref().is_some_and(|(file, _, _)| *file == id || files.primary.is_none()) { filter.take(); }
 	Ok(())
 }
 
@@ -404,4 +423,37 @@ pub fn filtered_position(state: State<'_, AppState>, id: u32, token: u32, step: 
 	let guard = state.filter.lock().ok()?;
 	let (file, current, filter) = guard.as_ref()?;
 	(*file == id && *current == token).then(|| filter.position(step)).flatten()
+}
+
+#[tauri::command]
+pub async fn get_control_flow(state: State<'_, AppState>, id: u32, tid: u32, call_id: u32, slot: Option<usize>, token: u64)
+	-> Result<cortex_core::engine::control_flow::Observations, String> {
+	let index = state.index(id)?;
+	let current = state.flow_requests.get(slot.unwrap_or(0)).ok_or("Unknown control flow job slot")?.clone();
+	current.fetch_max(token, Ordering::AcqRel);
+	tauri::async_runtime::spawn_blocking(move || {
+		index.control_flow(tid, call_id, || current.load(Ordering::Acquire) != token)
+			.map_err(|e| e.to_string())
+	}).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn cancel_control_flow(state: State<'_, AppState>, slot: Option<usize>, token: u64) {
+	if let Some(current) = state.flow_requests.get(slot.unwrap_or(0)) {
+		current.fetch_max(token.saturating_add(1), Ordering::AcqRel);
+	}
+}
+
+#[tauri::command]
+pub async fn get_saved_control_flow(state: State<'_, AppState>, id: u32, tid: u32, call_id: u32, version: u32) -> Result<Option<String>, String> {
+	let index = state.index(id)?;
+	tauri::async_runtime::spawn_blocking(move || index.saved_control_flow(tid, call_id, version).map_err(|e| e.to_string()))
+		.await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn store_control_flow(state: State<'_, AppState>, id: u32, tid: u32, call_id: u32, version: u32, graph: String) -> Result<(), String> {
+	let index = state.index(id)?;
+	tauri::async_runtime::spawn_blocking(move || index.store_control_flow(tid, call_id, version, graph).map_err(|e| e.to_string()))
+		.await.map_err(|e| e.to_string())?
 }

@@ -1,10 +1,17 @@
-import { ReferenceBackButton } from "../references/ReferenceWorkspace";
+import { Bookmark, MessageSquare } from "lucide-react";
+import { useNotebook } from "../analysis/Notebook";
+import { BranchDialog } from "../analysis/BranchDetail";
+import { keyboardContextMenu, useContextMenu } from "../chrome/ContextMenu";
+import { branchDecision } from "../analysis/branch";
+import { OpenSlice } from "../taint/SliceDialog";
+import { FitInput, FitLabel } from "../chrome/FitText";
+import { ReferenceBackButton, useOpenReferences } from "../references/ReferenceWorkspace";
 import { RegisterOperands } from "../references/RegisterOperands";
 import { SearchField } from "../chrome/SearchField";
 import { SelectableAction, keepTextSelection } from "../workbench/SelectableAction";
 import { ContinuousList, ListHandle, RowSource } from "../workbench/ContinuousList";
 import { ArrowRight, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { eventBadges, hex32, hexCompact, mnemonicTone } from "../lib/format";
 import { CallNode, FilterKind, REC_FLAG_FUNC_RETURN, TraceStep } from "../lib/types";
 
@@ -48,6 +55,11 @@ export function TracePanel({
 	onClearCallScope,
 	onInspectMemory,
 }: TracePanelProps) {
+	const notebook = useNotebook();
+	const menu = useContextMenu();
+	const references = useOpenReferences();
+	const openSlice = useContext(OpenSlice);
+	const [branch, setBranch] = useState<TraceStep>();
 	const [jump, setJump] = useState("");
 	const [cursor, setCursor] = useState<{ source: RowSource<TraceStep>; index: number }>();
 	const active = ordinal ?? (cursor?.source === rows ? cursor.index : -1);
@@ -101,7 +113,7 @@ export function TracePanel({
 					<div className="trace-count flex min-w-0 items-center gap-2 text-[11px]">
 						{selectedCall && (
 							<span className="trace-scope flex min-w-0 items-center gap-1 rounded bg-tone px-2 font-mono-code text-ink">
-								<span className="truncate" title={selectedCall.name}>{selectedCall.name}</span>
+								<FitLabel className="scope-name" title={notebook.name(selectedCall)}>{notebook.name(selectedCall)}</FitLabel>
 								<button
 									type="button"
 									aria-label="Clear call scope" onClick={onClearCallScope}
@@ -118,7 +130,7 @@ export function TracePanel({
 						const step = Number(jump);
 						if (jump.trim() && Number.isSafeInteger(step) && step >= 0 && step < stepCount) onJump(step);
 					}}>
-						<input aria-label="Trace step number" placeholder="Go to step" type="number" inputMode="numeric" enterKeyHint="go"
+						<FitInput aria-label="Trace step number" placeholder="Go to step" type="number" inputMode="numeric" enterKeyHint="go"
 							min={0} max={Math.max(0, stepCount - 1)} disabled={!stepCount} required
 							value={jump} onChange={e => setJump(e.target.value)} />
 						<md-icon-button type="submit" title="Go to step" aria-label="Go to step" disabled={!stepCount || !jump}>
@@ -127,6 +139,7 @@ export function TracePanel({
 					</form>
 				</div>
 			</header>
+			{branch && <BranchDialog row={branch} close={() => setBranch(undefined)}/>}
 
 			<div className="table-heading trace-columns grid items-center px-3 py-1 font-mono-code text-[10px] font-semibold uppercase tracking-wider text-muted">
 				<span>Step</span>
@@ -143,18 +156,39 @@ export function TracePanel({
 					move(e.key === "ArrowDown" ? 1 : -1);
 				}}
 				render={(row, index) => {
+					const annotation = notebook.mark(row.tid,row.step);
+					const place = { tid: row.tid, step: row.step, call: row.call_id };
+					const actions = notebook.actions;
 					const isSelected = row.step === selectedStep;
 					const labels = eventBadges(row.flags);
 					const isFuncRet = (row.flags & REC_FLAG_FUNC_RETURN) !== 0;
 
 					return (
 						<div
-							key={row.step}
+							key={row.step} tabIndex={isSelected ? 0 : -1} aria-haspopup="menu"
+							onKeyDown={keyboardContextMenu}
+							onContextMenu={e => {
+								const operand = (e.target as Element).closest<HTMLElement>("[data-register]");
+								const origin = operand ? { panel: "trace" as const, tid: row.tid, step: row.step,
+									register: Number(operand.dataset.register), width: Number(operand.dataset.width) } : null;
+								menu(e, [
+									references && origin && { label: "Register references…", run: () => references(origin) },
+								], [
+									actions && { label: annotation?.bookmark ? "Remove bookmark" : "Add bookmark", run: () => actions.bookmark(place, !annotation?.bookmark) },
+									actions && { label: annotation?.note ? "Edit note…" : "Add note…", run: () => actions.note(place) },
+								], [
+									branchDecision(row) && { label: "Explain branch…", run: () => setBranch(row) },
+									openSlice && { label: "Export slice…", run: () => openSlice({
+										tid: row.tid, step: row.step, after: true, forward: false,
+										seed: { kind: "register", register: row.deltas[0]?.index ?? 0, width: 8 },
+									}) },
+								]);
+							}}
 							onClickCapture={keepTextSelection}
 							onClick={() => select(index, row)}
 							data-selected={isSelected} className="data-row trace-row grid h-full cursor-text trace-columns items-center px-3 font-mono-code"
 						>
-							<span className="text-[11px] text-dim">#{row.step}</span>
+							<span className="trace-step-number" title={annotation?.note}>#{row.step}{annotation?.bookmark ? <Bookmark size={11} fill="currentColor"/> : annotation?.note && <MessageSquare size={11}/>}</span>
 							<span
 								className={`text-[11px] ${
 									isFuncRet ? "text-branch" : "text-muted"

@@ -1,3 +1,4 @@
+import { useNotebook } from "../analysis/Notebook";
 import { useContext, useEffect, useState } from "react";
 import { getCallAtStep } from "../lib/client";
 import { demoInspection } from "../lib/demoInspection";
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export function SelectedCallDetails({ fileId, tid, pinned, demoNodes, onJumpStep }: Props) {
+	const notebook = useNotebook();
 	const row = useContext(CallInstruction);
 	const [preview, setPreview] = useState<{ fileId: number; tid: number; step: number; node: CallNode | null }>();
 	const inspectRow = !!row?.call_target && row.tid === tid && row.step !== pinned?.start_step;
@@ -33,7 +35,7 @@ export function SelectedCallDetails({ fileId, tid, pinned, demoNodes, onJumpStep
 	if (!inspected) return null;
 	return <section key={inspected.tid + "/" + inspected.id} className="call-inspector" aria-label="Selected call details">
 		<header>
-			<strong className={`font-mono-code ${inspected.is_external ? "text-external" : "text-ink"}`}>{inspected.name}</strong>
+			<strong className={`font-mono-code ${inspected.is_external ? "text-external" : "text-ink"}`}>{notebook.name(inspected)}</strong>
 			<div className="mt-0.5 break-all font-mono-code text-muted">{inspected.module} · #{inspected.start_step}–#{inspected.end_step}</div>
 		</header>
 		<div className="inspector-body">

@@ -1,3 +1,4 @@
+import { FitButton } from "../chrome/FitText";
 import { SelectableAction } from "../workbench/SelectableAction";
 import { SearchField } from "../chrome/SearchField";
 import { SurfacePresence } from "../chrome/SurfacePresence";
@@ -66,10 +67,10 @@ function StringList() {
 	return <section className="@container flex h-full min-w-0 flex-col bg-panel">
 		<header className="panel-tools strings-tools">
 			<div className="segments shrink-0" role="group" aria-label="String source">
-				{(["trace", "so"] as const).map(value => <button key={value} type="button" aria-pressed={origin === value}
+				{(["trace", "so"] as const).map(value => <FitButton key={value} type="button" aria-pressed={origin === value}
 					onClick={() => { if (origin !== value) { setSelected(null); setError(""); setQuery(input); setOrigin(value); } }}>
 					{value === "trace" ? "Trace" : "SO image"}
-				</button>)}
+				</FitButton>)}
 			</div>
 			<SearchField label="Filter strings" value={input} onChange={setInput} className="strings-search" />
 			{origin === "so" && id !== undefined && <button className="text-action shrink-0" type="button" disabled={!ready || attaching}
