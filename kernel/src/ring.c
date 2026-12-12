@@ -10,6 +10,7 @@ static struct kt_cpu_ring *g_rings;
 _Static_assert(__builtin_offsetof(struct kt_cpu_ring, write_pos) == 8 &&
 	__builtin_offsetof(struct kt_cpu_ring, read_pos) == 64 &&
 	sizeof(struct kt_cpu_ring) == 128, "ring cursor cache-line layout");
+static uint64_t g_record_errors;
 static uint32_t g_ring_count;
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
@@ -96,6 +97,7 @@ int ring_init(void) {
 	g_drain_busy = 0;
 	g_ring_ready = 0;
 	g_drain_cursor = 0;
+	__atomic_store_n(&g_record_errors, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
 
 	per_cpu = (uint64_t)cpus * KT_RING_CPU_BYTES_LARGE <= KT_RING_MAX_TOTAL_BYTES ?
@@ -149,6 +151,7 @@ int ring_reset(void) {
 		return -EBUSY;
 
 	g_drain_cursor = 0;
+	__atomic_store_n(&g_record_errors, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
 	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
 		__atomic_store_n(&g_rings[i].read_pos, 0, __ATOMIC_RELEASE);
@@ -162,6 +165,11 @@ int ring_reset(void) {
 	return 0;
 }
 
+static int record_error(int err) {
+	__atomic_add_fetch(&g_record_errors, 1, __ATOMIC_RELAXED);
+	return err;
+}
+
 int ring_try_push_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *reg_vals, uint32_t reg_count) {
 	struct kt_cpu_ring *r;
@@ -171,13 +179,13 @@ int ring_try_push_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	uint64_t rd;
 
 	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE))
-		return -ENODEV;
+		return record_error(-ENODEV);
 	if (!hdr || cpu >= KT_MAX_CPU_MAP || reg_count > KTRACE_REG_COUNT)
-		return -EINVAL;
+		return record_error(-EINVAL);
 
 	r = &g_rings[cpu];
 	if (!r->data)
-		return -ENODEV;
+		return record_error(-ENODEV);
 
 	payload_bytes = reg_count * (uint32_t)sizeof(uint64_t);
 	rec_len = (uint32_t)sizeof(*hdr) + payload_bytes;
@@ -361,8 +369,10 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 			__atomic_store_n(&r->read_pos, rd + chunk, __ATOMIC_RELEASE);
 		}
 
-		if (corrupt)
+		if (corrupt) {
 			__atomic_store_n(&r->read_pos, w, __ATOMIC_RELEASE);
+			record_error(-EIO);
+		}
 
 		if (user_buf_size - written < KT_MAX_REC_BYTES) {
 			g_drain_cursor = (cpu + 1u) % g_ring_count;
@@ -390,13 +400,15 @@ uint64_t ring_dropped_total(void) {
 	return total;
 }
 
-uint64_t ring_dropped_snap_total(void) {
-	uint64_t total = 0;
+void ring_get_status(struct ktrace_status_rsp *out) {
 	uint32_t i;
 
-	if (!g_rings)
-		return 0;
-	for (i = 0; i < KT_MAX_CPU_MAP; i++)
-		total += __atomic_load_n(&g_rings[i].dropped_snap, __ATOMIC_RELAXED);
-	return total;
+	out->dropped_records = ring_dropped_total();
+	out->record_errors = __atomic_load_n(&g_record_errors, __ATOMIC_RELAXED);
+	out->dropped_snap = 0;
+	out->produced_bytes = 0;
+	for (i = 0; i < g_ring_count; i++) {
+		out->dropped_snap += __atomic_load_n(&g_rings[i].dropped_snap, __ATOMIC_RELAXED);
+		out->produced_bytes += __atomic_load_n(&g_rings[i].write_pos, __ATOMIC_ACQUIRE);
+	}
 }

@@ -24,6 +24,14 @@ struct kt_tlv_hdr {
 	uint32_t length;
 };
 
+enum kt_result_flags {
+	KT_RESULT_STATUS = 1u << 0,
+	KT_RESULT_ACCOUNTING = 1u << 1,
+	KT_RESULT_DURATION = 1u << 2,
+	KT_RESULT_SIGNAL = 1u << 3,
+	KT_RESULT_PARTIAL = 1u << 4,
+};
+
 struct kt_trailer_meta {
 	uint64_t cntfrq;
 	uint64_t total_steps;
@@ -32,7 +40,17 @@ struct kt_trailer_meta {
 	uint64_t ext_skips;
 	uint32_t cfg_flags;
 	uint32_t reserved;
+	uint64_t dropped_snap;
+	uint64_t produced_bytes;
+	uint64_t written_bytes;
+	uint64_t slot_failures;
+	uint64_t record_errors;
+	uint64_t loop_breaks;
+	uint32_t stop_reason;
+	uint32_t result_flags;
 };
+
+_Static_assert(__builtin_offsetof(struct kt_trailer_meta, dropped_snap) == 48, "V2 metadata prefix");
 
 struct kt_trailer_footer {
 	uint64_t trailer_offset;
@@ -68,7 +86,7 @@ int kt_capture_proc_maps(int32_t pid, struct kt_maps_buf *out);
 void kt_maps_buf_free(struct kt_maps_buf *buf);
 void kt_maps_async_start(struct kt_maps_async *async, int32_t pid);
 void kt_maps_async_join(struct kt_maps_async *async, struct kt_maps_buf *out);
-int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,
+int kt_trailer_append(int fd, struct kt_trace_file_header *fhdr,
 	const struct kt_trailer_meta *meta, const struct kt_maps_buf *maps,
 	const char *sym_dir, int include_syms, struct kt_trailer_stats *stats_out);
 

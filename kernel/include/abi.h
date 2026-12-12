@@ -102,6 +102,16 @@ struct ktrace_drain_rsp {
 	uint32_t records_dropped;
 };
 
+enum ktrace_stop_reason {
+	KTRACE_STOP_UNKNOWN = 0,
+	KTRACE_STOP_REQUEST,
+	KTRACE_STOP_RETURN,
+	KTRACE_STOP_LIMIT,
+	KTRACE_STOP_LOOP,
+	KTRACE_STOP_RANGE,
+	KTRACE_STOP_ERROR,
+};
+
 struct ktrace_status_rsp {
 	struct ktrace_rsp_hdr hdr;
 	uint32_t running;
@@ -117,7 +127,17 @@ struct ktrace_status_rsp {
 	uint64_t resolved_base;
 	uint64_t resolved_entry_pc;
 	uint64_t dropped_snap;
+	uint64_t produced_bytes;
+	uint64_t slot_failures;
+	uint64_t record_errors;
+	uint64_t loop_breaks;
+	uint32_t stop_reason;
+	uint32_t reserved;
 };
+
+#define KTRACE_STATUS_BASE_SIZE __builtin_offsetof(struct ktrace_status_rsp, produced_bytes)
+
+_Static_assert(KTRACE_STATUS_BASE_SIZE == 96, "status ABI prefix");
 
 struct ktrace_record_hdr {
 	uint64_t timestamp;

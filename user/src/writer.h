@@ -44,21 +44,16 @@ struct kt_async_writer {
 	uint64_t synced_off;
 	int closing;
 	int io_err;
-	int thread_started;
 	pthread_t thread;
 	pthread_mutex_t mu;
 	pthread_cond_t cond_ready;
 	pthread_cond_t cond_free;
 };
 
-int kt_writer_open(struct kt_async_writer *w, const char *path,
-	uint32_t chunk_size, uint32_t chunk_count);
-int kt_writer_write_header(struct kt_async_writer *w,
-	const void *hdr, size_t len);
+int kt_writer_start(struct kt_async_writer *w, int fd, uint32_t chunk_size, uint32_t chunk_count);
 uint8_t *kt_writer_acquire(struct kt_async_writer *w, uint32_t *idx_out);
 void kt_writer_commit(struct kt_async_writer *w, uint32_t idx, uint32_t len);
 void kt_writer_recycle(struct kt_async_writer *w, uint32_t idx);
-int kt_writer_finish(struct kt_async_writer *w,
-	const void *updated_hdr, size_t hdr_len);
+int kt_writer_finish(struct kt_async_writer *w);
 
 #endif

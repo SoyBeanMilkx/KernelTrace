@@ -131,6 +131,8 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 		return -EINVAL;
 
 	memset(&rsp_buf, 0, need_rsp);
+	if (req->op == KTRACE_OP_STATUS && rsp_size < need_rsp)
+		need_rsp = KTRACE_STATUS_BASE_SIZE;
 	if (rsp_size < need_rsp) {
 		init_rsp_hdr(rsp, sizeof(*rsp), -ENOSPC);
 		need_rsp = sizeof(*rsp);

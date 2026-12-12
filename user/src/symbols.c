@@ -1,4 +1,5 @@
 #include "symbols.h"
+#include "io.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -50,11 +51,6 @@ static int is_whitelisted_lib(const char *name) {
 			return 1;
 	}
 	return 0;
-}
-
-static const char *path_basename(const char *path) {
-	const char *slash = strrchr(path, '/');
-	return slash ? slash + 1 : path;
 }
 
 static int pread_exact(int fd, void *buf, size_t len, uint64_t off) {
@@ -450,7 +446,7 @@ uint32_t kt_symbols_find_in_maps(const char *maps_text,
 				memcpy(full, slash, plen);
 				full[plen] = '\0';
 				if (!strstr(full, " (deleted)")) {
-					const char *base = path_basename(full);
+					const char *base = kt_path_basename(full);
 					if (is_whitelisted_lib(base)) {
 						int dup = 0;
 						for (uint32_t j = 0; j < count; j++) {

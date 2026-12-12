@@ -8,7 +8,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(ktrace
 	main.c
+	src/affinity.c
 	src/client.c
+	src/config.c
+	src/io.c
+	src/options.c
+	src/output.c
+	src/report.c
+	src/session.c
 	src/resolve.c
 	src/symbols.c
 	src/trailer.c

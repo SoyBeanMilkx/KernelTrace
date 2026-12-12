@@ -40,6 +40,6 @@ int ring_wait_space(uint16_t cpu, uint32_t need_bytes, uint64_t max_wait_ms,
 int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 	uint32_t *out_written, uint32_t *out_dropped);
 uint64_t ring_dropped_total(void);
-uint64_t ring_dropped_snap_total(void);
+void ring_get_status(struct ktrace_status_rsp *out);
 
 #endif

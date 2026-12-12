@@ -1,7 +1,7 @@
 #include "writer.h"
+#include "io.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -12,50 +12,16 @@
 
 static void writer_start_writeback(struct kt_async_writer *w) {
 #if defined(SYS_sync_file_range)
-	uint64_t end = w->written_bytes & ~4095ULL;
+	uint64_t end = (sizeof(struct kt_trace_file_header) + w->written_bytes) & ~4095ULL;
 
 	if (end <= w->synced_off || end - w->synced_off < KT_WRITER_WRITEBACK_WINDOW)
 		return;
-	syscall(SYS_sync_file_range, w->fd, (off_t)w->synced_off,
-		(off_t)(end - w->synced_off), (unsigned int)KT_SYNC_RANGE_WRITE);
-	w->synced_off = end;
+	if (syscall(SYS_sync_file_range, w->fd, (off_t)w->synced_off,
+		(off_t)(end - w->synced_off), (unsigned int)KT_SYNC_RANGE_WRITE) == 0)
+		w->synced_off = end;
 #else
 	(void)w;
 #endif
-}
-
-static int write_all_fd(int fd, const uint8_t *buf, size_t len) {
-	size_t off = 0;
-
-	while (off < len) {
-		ssize_t n = write(fd, buf + off, len - off);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			return -errno;
-		}
-		if (n == 0)
-			return -EIO;
-		off += (size_t)n;
-	}
-	return 0;
-}
-
-static int pwrite_all_fd(int fd, const uint8_t *buf, size_t len, off_t pos) {
-	size_t off = 0;
-
-	while (off < len) {
-		ssize_t n = pwrite(fd, buf + off, len - off, pos + (off_t)off);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			return -errno;
-		}
-		if (n == 0)
-			return -EIO;
-		off += (size_t)n;
-	}
-	return 0;
 }
 
 static void *writer_thread_fn(void *arg) {
@@ -83,7 +49,7 @@ static void *writer_thread_fn(void *arg) {
 		pthread_mutex_unlock(&w->mu);
 
 		if (err == 0 && len > 0) {
-			err = write_all_fd(w->fd, buf, len);
+			err = kt_write_all(w->fd, buf, len);
 			if (err == 0) {
 				w->written_bytes += len;
 				writer_start_writeback(w);
@@ -101,100 +67,72 @@ static void *writer_thread_fn(void *arg) {
 	return NULL;
 }
 
-int kt_writer_open(struct kt_async_writer *w, const char *path,
-	uint32_t chunk_size, uint32_t chunk_count) {
-	uint32_t prealloc;
-
-	if (!w || !path || !path[0] || !chunk_size || chunk_count < 2u)
-		return -EINVAL;
-
-	memset(w, 0, sizeof(*w));
-	w->fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
-	if (w->fd < 0)
-		return -errno;
-
-	w->chunk_size = chunk_size;
-	w->chunk_count = chunk_count;
-	w->chunks = (struct kt_writer_chunk *)calloc(chunk_count, sizeof(*w->chunks));
-	w->free_q = (uint32_t *)malloc(chunk_count * sizeof(uint32_t));
-	w->ready_q = (uint32_t *)malloc(chunk_count * sizeof(uint32_t));
-	if (!w->chunks || !w->free_q || !w->ready_q) {
-		close(w->fd);
-		free(w->chunks);
-		free(w->free_q);
-		free(w->ready_q);
-		memset(w, 0, sizeof(*w));
-		w->fd = -1;
-		return -ENOMEM;
-	}
-
-	prealloc = chunk_count < 4u ? chunk_count : 4u;
-	for (uint32_t i = 0; i < prealloc; i++) {
-		w->chunks[i].buf = (uint8_t *)malloc(chunk_size);
-		if (!w->chunks[i].buf) {
-			for (uint32_t j = 0; j < i; j++)
-				free(w->chunks[j].buf);
-			close(w->fd);
-			free(w->chunks);
-			free(w->free_q);
-			free(w->ready_q);
-			memset(w, 0, sizeof(*w));
-			w->fd = -1;
-			return -ENOMEM;
-		}
-		memset(w->chunks[i].buf, 0, chunk_size);
-		w->allocated_chunks++;
-	}
-	for (uint32_t i = 0; i < chunk_count; i++)
-		w->free_q[i] = chunk_count - 1u - i;
-	w->free_count = chunk_count;
-
-	pthread_mutex_init(&w->mu, NULL);
-	pthread_cond_init(&w->cond_ready, NULL);
-	pthread_cond_init(&w->cond_free, NULL);
-
-	if (pthread_create(&w->thread, NULL, writer_thread_fn, w) != 0) {
-		int err = -errno;
-		pthread_cond_destroy(&w->cond_free);
-		pthread_cond_destroy(&w->cond_ready);
-		pthread_mutex_destroy(&w->mu);
-		for (uint32_t i = 0; i < chunk_count; i++)
+static void free_chunks(struct kt_async_writer *w) {
+	if (w->chunks) {
+		for (uint32_t i = 0; i < w->chunk_count; i++)
 			free(w->chunks[i].buf);
-		close(w->fd);
-		free(w->chunks);
-		free(w->free_q);
-		free(w->ready_q);
-		memset(w, 0, sizeof(*w));
-		w->fd = -1;
-		return err ? err : -EAGAIN;
 	}
-	w->thread_started = 1;
-	return 0;
+	free(w->chunks);
+	free(w->free_q);
+	free(w->ready_q);
 }
 
-int kt_writer_write_header(struct kt_async_writer *w,
-	const void *hdr, size_t len) {
-	int rc;
+int kt_writer_start(struct kt_async_writer *w, int fd, uint32_t chunk_size, uint32_t chunk_count) {
+	int err = ENOMEM;
 
-	if (!w || w->fd < 0 || !hdr || !len)
+	if (fd < 0 || !chunk_size || !chunk_count)
 		return -EINVAL;
-	rc = write_all_fd(w->fd, (const uint8_t *)hdr, len);
-	if (rc == 0)
-		w->written_bytes += (uint64_t)len;
-	return rc;
+	memset(w, 0, sizeof(*w));
+	w->fd = fd;
+	w->chunk_size = chunk_size;
+	w->chunk_count = chunk_count;
+	w->chunks = calloc(chunk_count, sizeof(*w->chunks));
+	w->free_q = malloc(chunk_count * sizeof(*w->free_q));
+	w->ready_q = malloc(chunk_count * sizeof(*w->ready_q));
+	if (!w->chunks || !w->free_q || !w->ready_q)
+		goto fail;
+	for (uint32_t i = 0; i < chunk_count; i++) {
+		w->free_q[i] = chunk_count - 1u - i;
+		if (i < 4u) {
+			w->chunks[i].buf = malloc(chunk_size);
+			if (!w->chunks[i].buf)
+				goto fail;
+			memset(w->chunks[i].buf, 0, chunk_size);
+			w->allocated_chunks++;
+		}
+	}
+	w->free_count = chunk_count;
+	err = pthread_mutex_init(&w->mu, NULL);
+	if (err)
+		goto fail;
+	err = pthread_cond_init(&w->cond_ready, NULL);
+	if (err)
+		goto destroy_mutex;
+	err = pthread_cond_init(&w->cond_free, NULL);
+	if (err)
+		goto destroy_ready;
+	err = pthread_create(&w->thread, NULL, writer_thread_fn, w);
+	if (!err)
+		return 0;
+	pthread_cond_destroy(&w->cond_free);
+destroy_ready:
+	pthread_cond_destroy(&w->cond_ready);
+destroy_mutex:
+	pthread_mutex_destroy(&w->mu);
+fail:
+	free_chunks(w);
+	return -err;
 }
 
 uint8_t *kt_writer_acquire(struct kt_async_writer *w, uint32_t *idx_out) {
 	uint32_t idx;
 	uint8_t *buf;
 
-	if (!w || !idx_out)
-		return NULL;
-
 	pthread_mutex_lock(&w->mu);
 	while (w->free_count == 0 && w->io_err == 0)
 		pthread_cond_wait(&w->cond_free, &w->mu);
 	if (w->io_err != 0) {
+		errno = -w->io_err;
 		pthread_mutex_unlock(&w->mu);
 		return NULL;
 	}
@@ -206,6 +144,7 @@ uint8_t *kt_writer_acquire(struct kt_async_writer *w, uint32_t *idx_out) {
 		buf = (uint8_t *)malloc(w->chunk_size);
 		if (!buf) {
 			kt_writer_recycle(w, idx);
+			errno = ENOMEM;
 			return NULL;
 		}
 		pthread_mutex_lock(&w->mu);
@@ -238,44 +177,15 @@ void kt_writer_recycle(struct kt_async_writer *w, uint32_t idx) {
 	pthread_mutex_unlock(&w->mu);
 }
 
-int kt_writer_finish(struct kt_async_writer *w,
-	const void *updated_hdr, size_t hdr_len) {
-	int err;
-
-	if (!w)
-		return -EINVAL;
-
-	if (w->thread_started) {
-		pthread_mutex_lock(&w->mu);
-		w->closing = 1;
-		pthread_cond_broadcast(&w->cond_ready);
-		pthread_mutex_unlock(&w->mu);
-		pthread_join(w->thread, NULL);
-		w->thread_started = 0;
-	}
-
-	err = w->io_err;
-	if (err == 0 && updated_hdr && hdr_len && w->fd >= 0)
-		err = pwrite_all_fd(w->fd, (const uint8_t *)updated_hdr, hdr_len, 0);
-
-	if (w->fd >= 0) {
-		close(w->fd);
-		w->fd = -1;
-	}
-
+int kt_writer_finish(struct kt_async_writer *w) {
+	pthread_mutex_lock(&w->mu);
+	w->closing = 1;
+	pthread_cond_signal(&w->cond_ready);
+	pthread_mutex_unlock(&w->mu);
+	pthread_join(w->thread, NULL);
 	pthread_cond_destroy(&w->cond_free);
 	pthread_cond_destroy(&w->cond_ready);
 	pthread_mutex_destroy(&w->mu);
-
-	if (w->chunks) {
-		for (uint32_t i = 0; i < w->chunk_count; i++)
-			free(w->chunks[i].buf);
-		free(w->chunks);
-		w->chunks = NULL;
-	}
-	free(w->free_q);
-	free(w->ready_q);
-	w->free_q = NULL;
-	w->ready_q = NULL;
-	return err;
+	free_chunks(w);
+	return w->io_err;
 }

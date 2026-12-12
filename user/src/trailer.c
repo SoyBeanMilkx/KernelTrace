@@ -1,5 +1,6 @@
 #include "trailer.h"
 #include "symbols.h"
+#include "io.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,38 +11,6 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-static int write_all_fd(int fd, const void *buf, size_t len) {
-	const uint8_t *p = (const uint8_t *)buf;
-	size_t done = 0;
-
-	while (done < len) {
-		ssize_t n = write(fd, p + done, len - done);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			return -errno;
-		}
-		done += (size_t)n;
-	}
-	return 0;
-}
-
-static int pwrite_all_fd(int fd, const void *buf, size_t len, off_t off) {
-	const uint8_t *p = (const uint8_t *)buf;
-	size_t done = 0;
-
-	while (done < len) {
-		ssize_t n = pwrite(fd, p + done, len - done, off + (off_t)done);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			return -errno;
-		}
-		done += (size_t)n;
-	}
-	return 0;
-}
-
 static int write_tlv(int fd, uint32_t type, const void *payload, size_t len,
 	uint64_t *bytes_written, uint32_t *tlv_count) {
 	struct kt_tlv_hdr hdr;
@@ -51,11 +20,11 @@ static int write_tlv(int fd, uint32_t type, const void *payload, size_t len,
 		return -EFBIG;
 	hdr.type = type;
 	hdr.length = (uint32_t)len;
-	rc = write_all_fd(fd, &hdr, sizeof(hdr));
+	rc = kt_write_all(fd, &hdr, sizeof(hdr));
 	if (rc != 0)
 		return rc;
 	if (len > 0) {
-		rc = write_all_fd(fd, payload, len);
+		rc = kt_write_all(fd, payload, len);
 		if (rc != 0)
 			return rc;
 	}
@@ -146,10 +115,13 @@ void kt_maps_buf_free(struct kt_maps_buf *buf) {
 
 static void *maps_async_worker(void *arg) {
 	struct kt_maps_async *async = (struct kt_maps_async *)arg;
+
+#if defined(__linux__) || defined(__ANDROID__)
 	struct sched_param sp;
 
 	memset(&sp, 0, sizeof(sp));
 	sched_setscheduler(0, SCHED_OTHER, &sp);
+#endif
 	setpriority(PRIO_PROCESS, 0, 5);
 	usleep(150000);
 	kt_capture_proc_maps(async->pid, &async->buf);
@@ -179,32 +151,22 @@ void kt_maps_async_join(struct kt_maps_async *async, struct kt_maps_buf *out) {
 	kt_maps_buf_free(&async->buf);
 }
 
-int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,
+int kt_trailer_append(int fd, struct kt_trace_file_header *fhdr,
 	const struct kt_trailer_meta *meta, const struct kt_maps_buf *maps,
 	const char *sym_dir, int include_syms, struct kt_trailer_stats *stats_out) {
-	struct kt_trailer_stats stats;
+	struct kt_trailer_stats stats = {0};
 	struct kt_trailer_footer footer;
+	uint32_t version = KTRACE_FILE_VERSION_V2;
+	off_t version_off = offsetof(struct kt_trace_file_header, version);
 	uint64_t trailer_offset;
 	uint64_t trailer_bytes = 0;
 	uint32_t tlv_count = 0;
 	off_t end_off;
-	int fd;
 	int rc;
 
-	if (!path || !fhdr)
-		return -EINVAL;
-	memset(&stats, 0, sizeof(stats));
-
-	fd = open(path, O_RDWR);
-	if (fd < 0)
-		return -errno;
-
 	end_off = lseek(fd, 0, SEEK_END);
-	if (end_off < (off_t)sizeof(*fhdr)) {
-		rc = end_off < 0 ? -errno : -EINVAL;
-		close(fd);
-		return rc;
-	}
+	if (end_off < (off_t)sizeof(*fhdr))
+		return end_off < 0 ? -errno : -EINVAL;
 	trailer_offset = (uint64_t)end_off;
 
 	if (meta) {
@@ -231,20 +193,22 @@ int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,
 		for (uint32_t i = 0; i < target_count; i++) {
 			uint8_t *blob = NULL;
 			size_t blob_len = 0;
-			if (kt_symbols_ensure(sym_dir, targets[i].path,
-			    targets[i].so_name, &blob, &blob_len) != 0)
+			int sym_rc = kt_symbols_ensure(sym_dir, targets[i].path,
+				targets[i].so_name, &blob, &blob_len);
+
+			if (sym_rc || !blob || !blob_len) {
+				fprintf(stderr, "warning: symbols unavailable for %s: %s\n",
+					targets[i].so_name, sym_rc ? strerror(-sym_rc) : "empty table");
+				free(blob);
 				continue;
-			if (blob && blob_len > 0) {
-				rc = write_tlv(fd, KT_TLV_SYMS, blob, blob_len,
-					&trailer_bytes, &tlv_count);
-				free(blob);
-				if (rc != 0)
-					goto fail;
-				stats.sym_libs++;
-				stats.syms_bytes += blob_len;
-			} else {
-				free(blob);
 			}
+			rc = write_tlv(fd, KT_TLV_SYMS, blob, blob_len,
+				&trailer_bytes, &tlv_count);
+			free(blob);
+			if (rc != 0)
+				goto fail;
+			stats.sym_libs++;
+			stats.syms_bytes += blob_len;
 		}
 	}
 
@@ -256,16 +220,18 @@ int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,
 	footer.magic = KTRACE_TRAILER_MAGIC;
 	footer.version = KTRACE_TRAILER_VERSION;
 
-	rc = write_all_fd(fd, &footer, sizeof(footer));
+	rc = kt_write_all(fd, &footer, sizeof(footer));
 	if (rc != 0)
 		goto fail;
 
-	fhdr->version = KTRACE_FILE_VERSION_V2;
-	rc = pwrite_all_fd(fd, fhdr, sizeof(*fhdr), 0);
-	if (rc != 0)
+	rc = kt_pwrite_all(fd, &version, sizeof(version), version_off);
+	if (rc != 0) {
+		if (kt_pwrite_all(fd, &fhdr->version, sizeof(fhdr->version), version_off))
+			fprintf(stderr, "header rollback failed\n");
 		goto fail;
+	}
+	fhdr->version = version;
 
-	close(fd);
 	stats.tlv_count = tlv_count;
 	stats.trailer_size = footer.trailer_size;
 	if (stats_out)
@@ -274,7 +240,6 @@ int kt_trailer_append(const char *path, struct kt_trace_file_header *fhdr,
 
 fail:
 	if (ftruncate(fd, (off_t)trailer_offset) != 0)
-		(void)0;
-	close(fd);
+		fprintf(stderr, "trailer rollback failed: %s\n", strerror(errno));
 	return rc;
 }

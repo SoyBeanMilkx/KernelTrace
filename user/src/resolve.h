@@ -6,13 +6,6 @@
 
 #define KT_ELF_PT_LOAD 1u
 #define KT_ELF_PF_X 1u
-#define KT_MAX_SYS_CPUS 64u
-
-struct kt_cpu_topo {
-	uint32_t cpu_count;
-	uint64_t little_mask;
-	uint64_t big_mask;
-};
 
 struct kt_elf64_ehdr {
 	uint8_t e_ident[16];
@@ -58,8 +51,5 @@ int kt_resolve_file_so(const char *path, const char *so_name,
 	uint64_t page_size, struct kt_elf_info *out);
 int kt_launch_pkg(const char *pkg);
 int kt_force_stop_pkg(const char *pkg);
-int kt_detect_cpu_topo(struct kt_cpu_topo *out);
-int kt_pin_tid_mask(int32_t tid, uint64_t mask);
-int kt_pin_pid_threads_mask(int32_t pid, uint64_t mask);
 
 #endif

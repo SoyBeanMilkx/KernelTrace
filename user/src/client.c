@@ -189,7 +189,8 @@ static int call_rpc(const void *req, uint32_t req_size, void *rsp, uint32_t rsp_
 		return -EPROTO;
 
 	const struct ktrace_rsp_hdr *hdr = (const struct ktrace_rsp_hdr *)rsp;
-	if (hdr->magic != KTRACE_MAGIC)
+	if (hdr->magic != KTRACE_MAGIC || hdr->abi_major != KTRACE_ABI_MAJOR ||
+	    hdr->struct_size < sizeof(*hdr) || hdr->struct_size > rsp_size)
 		return -EPROTO;
 	return hdr->status;
 #else
@@ -261,7 +262,10 @@ int kt_client_status(struct ktrace_status_rsp *out) {
 	memset(&req, 0, sizeof(req));
 	memset(out, 0, sizeof(*out));
 	fill_req_hdr(&req, KTRACE_OP_STATUS, sizeof(req));
-	return call_rpc(&req, sizeof(req), out, sizeof(*out));
+	int rc = call_rpc(&req, sizeof(req), out, sizeof(*out));
+	if (!rc && out->hdr.struct_size < KTRACE_STATUS_BASE_SIZE)
+		return -EPROTO;
+	return rc;
 }
 
 int kt_client_drain(uint8_t *buf, uint32_t buf_size,
@@ -278,6 +282,9 @@ int kt_client_drain(uint8_t *buf, uint32_t buf_size,
 	req.user_buf_size = buf_size;
 
 	int rc = call_rpc(&req, sizeof(req), &rsp, sizeof(rsp));
+	if (rsp.hdr.struct_size != sizeof(rsp) || rsp.hdr.status != rc ||
+	    rsp.hdr.magic != KTRACE_MAGIC || rsp.hdr.abi_major != KTRACE_ABI_MAJOR)
+		return rc ? rc : -EPROTO;
 	if (bytes_written)
 		*bytes_written = rsp.bytes_written;
 	if (dropped)

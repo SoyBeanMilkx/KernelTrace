@@ -18,6 +18,7 @@ static struct ktrace_config_req g_saved_cfg;
 static struct ktrace_config_req g_run_cfg;
 static struct kt_trace_target g_target;
 static uint32_t g_running;
+static uint32_t g_stop_reason;
 static uint32_t g_waiting_mmap;
 static uint32_t g_stops_in_progress;
 static enum kt_start_state g_start_state;
@@ -40,7 +41,14 @@ int session_waiting_mmap(void) {
 	return __atomic_load_n(&g_waiting_mmap, __ATOMIC_ACQUIRE);
 }
 
-void session_finish(void) {
+static void set_stop_reason(enum ktrace_stop_reason reason) {
+	uint32_t unset = KTRACE_STOP_UNKNOWN;
+
+	__atomic_compare_exchange_n(&g_stop_reason, &unset, reason, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+void session_finish(enum ktrace_stop_reason reason) {
+	set_stop_reason(reason);
 	__atomic_store_n(&g_running, 0u, __ATOMIC_RELEASE);
 }
 
@@ -140,6 +148,7 @@ static void start_session(const struct ktrace_config_req *cfg) {
 	memcpy(g_target.ranges, g_run_cfg.ranges, g_target.range_count * sizeof(g_target.ranges[0]));
 	__atomic_store_n(&g_target.pid, deferred ? 0 : g_run_cfg.target_pid, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_waiting_mmap, deferred, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_stop_reason, KTRACE_STOP_UNKNOWN, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_running, 1u, __ATOMIC_RELEASE);
 }
 
@@ -203,6 +212,8 @@ int tracer_stop(void) {
 		g_start_state = KT_START_CANCELLED;
 	__atomic_store_n(&g_waiting_mmap, 0u, __ATOMIC_RELEASE);
 	was_running = __atomic_exchange_n(&g_running, 0u, __ATOMIC_ACQ_REL);
+	if (was_running)
+		set_stop_reason(KTRACE_STOP_REQUEST);
 	kapi_spin_unlock_irqrestore(&g_session_lock, flags);
 
 	if (was_running)
@@ -234,8 +245,8 @@ void tracer_get_status(struct ktrace_status_rsp *out) {
 	out->resolved_base = g_target.base;
 	out->resolved_entry_pc = g_target.entry_pc;
 	engine_get_status(out);
-	out->dropped_records = ring_dropped_total();
-	out->dropped_snap = ring_dropped_snap_total();
+	out->stop_reason = __atomic_load_n(&g_stop_reason, __ATOMIC_ACQUIRE);
+	ring_get_status(out);
 	kapi_spin_unlock_irqrestore(&g_session_lock, flags);
 	out->kernel_version = kapi ? kapi->kernel_version : 0;
 	out->btf_ready = (kapi && kapi->btf.ready) ? 1u : 0u;
