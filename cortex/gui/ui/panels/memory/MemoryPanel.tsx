@@ -6,9 +6,10 @@ import { SearchField } from "../../chrome/SearchField";
 import { SurfacePresence } from "../../chrome/SurfacePresence";
 import { SelectableAction } from "../../workbench/SelectableAction";
 import { ChevronLeft, ChevronRight, Layers, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemorySearch } from "./useMemorySearch";
+import { useState } from "react";
 import { hex64, hexCompact } from "../../lib/format";
-import { ADDRESS_LIMIT, BYTES_PER_ROW, MAX_MEMORY_ROWS, MemorySnapshot, memoryPageRows, parseAddress, searchMemory } from "../../lib/memory";
+import { ADDRESS_LIMIT, BYTES_PER_ROW, MAX_MEMORY_ROWS, MemorySnapshot, memoryPageRows, parseAddress } from "../../lib/memory";
 import {
 	MemoryHighlight,
 	MemorySearchMode,
@@ -63,10 +64,8 @@ export function MemoryPanel({
 	}
 	const [showRegions, setShowRegions] = useState<boolean>(false);
 
-	const hits = useMemo(
-		() => (query.trim() ? searchMemory(snapshot, mode, query) : []),
-		[snapshot, mode, query],
-	);
+	const search = useMemorySearch(snapshot, image, row, mode, query);
+	const { hits, page } = search;
 
 	function handleSubmit(e: React.FormEvent) {
 		e.preventDefault();
@@ -89,7 +88,7 @@ export function MemoryPanel({
 		}
 	}
 
-	const hasMatches = query.trim().length > 0 && mode !== "addr";
+	const hasMatches = (mode === "text" ? query : query.trim()).length > 0 && mode !== "addr";
 
 	return (
 		<section
@@ -99,14 +98,14 @@ export function MemoryPanel({
 			<div className="panel-tools memory-tools flex-wrap justify-between text-xs">
 				<form onSubmit={handleSubmit} className="memory-query">
 					<div className="segments uppercase">
-						{(["addr", "hex", "ascii"] as const).map((m) => (
+						{(["addr", "hex", "text"] as const).map((m) => (
 							<FitButton
 								key={m}
 								type="button"
 								onClick={() => setMode(m)}
 								aria-pressed={mode === m} className="uppercase"
 							>
-								{m}
+								{m === "text" ? "UTF-8" : m}
 							</FitButton>
 						))}
 					</div>
@@ -169,6 +168,8 @@ export function MemoryPanel({
 						<FitLabel>Regions</FitLabel>
 					</button>}
 
+					{!image && row && <span className="font-mono-code text-[10px] text-muted"
+						title="Last known bytes in this thread and recording segment, including the selected step">T{row.tid} · through #{row.step}</span>}
 					<md-icon-button
 						type="button"
 						disabled={address === 0n} onClick={() => turnPage(false)}
@@ -188,8 +189,16 @@ export function MemoryPanel({
 
 			{hasMatches && (
 				<div className="flex max-h-24 flex-col border-b border-rule bg-subtle">
-					<div className="flex items-center justify-between px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-						<span>Matches ({hits.length})</span>
+					<div className="flex flex-wrap items-center justify-between gap-x-2 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+						<span>{search.all ? (search.busy ? "Searching…" : "All ranges") : `This page · ${search.total?.toLocaleString()} matches`}</span>
+						{search.canScan && <button className="text-action" type="button" onClick={search.toggle}>
+							{search.busy ? "Stop" : search.all ? "This page" : "All ranges"}
+						</button>}
+						{(page > 0 || search.hasNext) && <span className="flex items-center gap-2">
+							<button type="button" aria-label="Previous matches" disabled={!page || search.busy} onClick={search.previous}>‹</button>
+							{page + 1}{search.total !== null && "/" + Math.ceil(search.total / 64)}
+							<button type="button" aria-label="Next matches" disabled={!search.hasNext || search.busy} onClick={search.next}>›</button>
+						</span>}
 						<button
 							type="button"
 							onClick={clearSearch}
@@ -200,11 +209,11 @@ export function MemoryPanel({
 					</div>
 					<div className="flex flex-wrap gap-1 overflow-y-auto px-2.5 pb-1.5 font-mono-code text-[10.5px]">
 						{hits.length === 0 ? (
-							<span className="text-dim">未找到匹配项</span>
+							<span className="text-dim">{search.busy ? "Scanning known bytes…" : search.all ? "No further matches" : "No matches on this page"}</span>
 						) : (
-							hits.map((h, i) => (
+							hits.map(h => (
 								<SelectableAction
-									key={i}
+									key={String(h.addr)}
 									onClick={() => onFocusMemory(h.addr, h.length, "match")}
 									className="rounded bg-tone px-1.5 py-0.5 text-ink hover:bg-hover"
 									title={h.preview}

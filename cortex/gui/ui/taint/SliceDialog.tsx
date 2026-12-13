@@ -1,3 +1,4 @@
+import { FileOutput } from "lucide-react";
 import { ChoiceField } from "../chrome/ChoiceField";
 import { FitInput } from "../chrome/FitText";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -70,7 +71,7 @@ export function SliceDialog({ id, start, steps, onClose, onSaved }: {
 		}
 	}
 	return <SurfaceDialog label="Export dynamic data slice" className="slice-dialog" onDismiss={onClose}>
-		<DialogHeader title="Export dynamic data slice" onClose={onClose}/>
+		<DialogHeader title="Export dynamic data slice" icon={<FileOutput size={21} />} onClose={onClose}/>
 		<form onSubmit={e => { e.preventDefault(); void write(); }}>
 			<fieldset disabled={!!progress}>
 				<label><span className="field-label">Trace step · T{start.tid}</span><FitInput className="field-control font-mono-code" value={step} inputMode="numeric" onChange={e => setStep(e.target.value)}/></label>

@@ -1,3 +1,4 @@
+import { ReportsWorkspace } from "./reports/Workspace";
 import { ContextMenus } from "./chrome/ContextMenu";
 import { useCallNavigation } from "./analysis/useCallNavigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -56,7 +57,7 @@ export function App() {
 
 	return (
 		<OpenSlice.Provider value={openSlice}><div className="flex h-screen w-screen flex-col overflow-hidden bg-workspace text-ink">
-			<ContextMenus key={workspace?.file?.id ?? "demo"}><ReferenceWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}>
+			<ContextMenus key={workspace?.file?.id ?? "demo"}><ReportsWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}><ReferenceWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}>
 			<MenuBar
 				onCallStep={callStep ? mode => { void callStep(mode); workbenchRef.current?.revealPanel("trace"); } : undefined}
 				session={workspace?.session}
@@ -90,16 +91,22 @@ export function App() {
 				rememberLayout={settings.rememberLayout}
 				onPanelsChange={setOpenPanels}
 				onNotify={store.setStatusMessage}
-			/></PanelContexts> : <main aria-labelledby="open-trace-heading" className="grid min-h-0 flex-1 place-items-center overflow-auto bg-panel p-6">
+			/></PanelContexts> : <main aria-labelledby="open-trace-heading" className="welcome-panel grid min-h-0 flex-1 place-items-center overflow-auto bg-panel p-6">
 				<div className="welcome-content flex flex-col items-center text-center">
-					<h1 id="open-trace-heading" className="text-[26px] leading-9 font-medium text-ink">打开跟踪文件</h1>
-					<p className="mt-2 text-sm leading-6 text-muted">支持 .ktr 跟踪记录和 .atr 分析文件</p>
+					<svg className="welcome-mark" aria-hidden="true" viewBox="0 0 72 72" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+						<path pathLength="1" d="M19 36h7c12 0 8-16 20-16h6M26 36c12 0 8 16 20 16h6M26 36h21" />
+						<circle cx="17" cy="36" r="4" /><circle cx="53" cy="20" r="4" />
+						<circle cx="49" cy="36" r="4" /><circle cx="53" cy="52" r="4" />
+					</svg>
+					<h1 id="open-trace-heading" className="text-[32px] leading-10 font-semibold tracking-tight text-ink">Cortex</h1>
+					<p className="mt-2 text-sm leading-6 text-muted">打开 .ktr 跟踪记录或 .atr 分析文件</p>
 					<md-filled-button className="welcome-open mt-6" onClick={() => void store.handleOpenFile()}>
-						<FolderOpen slot="icon" aria-hidden="true" />选择文件
+						<FolderOpen slot="icon" aria-hidden="true" />打开文件
 					</md-filled-button>
+					<kbd className="mt-3 font-mono-code text-xs text-muted">{navigator.platform.startsWith("Mac") ? "⌘ O" : "Ctrl + O"}</kbd>
 				</div>
 			</main>}
-			</ReferenceWorkspace></ContextMenus>
+			</ReferenceWorkspace></ReportsWorkspace></ContextMenus>
 
 			{(workspace || store.statusMessage) && <footer className="status-line flex h-6 shrink-0 items-center justify-between gap-3 px-4 text-[11px] text-muted">
 				<span className="truncate font-mono-code">
@@ -116,7 +123,7 @@ export function App() {
 				: store.loadProgress && <LoadProgress {...store.loadProgress} name={workspace?.session.path.split(/[\\/]/).pop() ?? ""} cancel={store.cancelLoad} />}
 
 			{workspace && store.showMetaModal && (
-				<MetaModal
+				<MetaModal archiveVersion={file?.archiveVersion}
 					session={workspace.session}
 					onClose={() => store.setShowMetaModal(false)}
 				/>

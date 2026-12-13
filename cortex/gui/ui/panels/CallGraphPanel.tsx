@@ -6,6 +6,7 @@ import { useLibraryFolding } from "../state/libraryFolding";
 import { FoldLibrariesButton } from "../chrome/FoldLibrariesButton";
 import { callDepth, type CallNode } from "../lib/types";
 import { RowSource } from "../workbench/ContinuousList";
+import { ScrollRail } from "../workbench/ScrollRail";
 import { useGraphViewport } from "./useGraphViewport";
 import { GraphPaper, GraphZoomControls } from "./GraphViewport";
 
@@ -106,13 +107,9 @@ export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selec
 		});
 	}, [visibleNodes, start, page, compact, size.width, setView]);
 	const maxTop = Math.max(0, worldHeight - size.height / scale);
-	const thumb = Math.min(size.height, Math.max(24, size.height * (size.height / scale) / Math.max(1, worldHeight)));
-	const travel = size.height - thumb;
-	const thumbTop = maxTop ? Math.min(1, Math.max(0, view.y / maxTop)) * travel : 0;
-	const grip = useRef(0);
-	function scrub(y: number) {
+	function scrub(fraction: number) {
 		followRows.current = true;
-		if (travel > 0) setView(v => ({ ...v, y: Math.min(1, Math.max(0, (y - grip.current) / travel)) * maxTop }));
+		setView(v => ({ ...v, y: fraction * maxTop }));
 	}
 	function key(e: React.KeyboardEvent) {
 		if (e.key === "End") {
@@ -147,20 +144,9 @@ export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selec
 				{!source.count && !pending && !error && !foldError && <p className="graph-empty">No calls in this thread</p>}
 				{(error || foldError) && <div role="alert" className="absolute left-2 top-2 text-xs text-error">{error || foldError}</div>}
 			</GraphPaper>
-			{maxTop > 0 && <div role="scrollbar" aria-label="Call graph position" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.ceil(maxTop)}
-				aria-valuenow={Math.round(Math.max(0, Math.min(maxTop, view.y)))} tabIndex={0} onKeyDown={key} className="relative w-3 shrink-0 touch-none scroll-rail"
-				onPointerDown={e => {
-					if (e.button !== 0 || !e.isPrimary) return;
-					e.preventDefault();
-					e.currentTarget.focus();
-					const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
-					grip.current = y >= thumbTop && y <= thumbTop + thumb ? y - thumbTop : thumb / 2;
-					e.currentTarget.setPointerCapture(e.pointerId);
-					scrub(y);
-				}}
-				onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) scrub(e.clientY - e.currentTarget.getBoundingClientRect().top); }}>
-				<div className="absolute inset-x-0.5 rounded" style={{ top: thumbTop, height: thumb }} />
-			</div>}
+			{maxTop > 0 && <ScrollRail label="Call graph position" height={size.height} fraction={size.height / scale / worldHeight}
+				position={view.y / maxTop} value={Math.round(Math.max(0, Math.min(maxTop, view.y)))} max={Math.ceil(maxTop)}
+				onKeyDown={key} onScrub={scrub} />}
 		</div>
 	</section>;
 }

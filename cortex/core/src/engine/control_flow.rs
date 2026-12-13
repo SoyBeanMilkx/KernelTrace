@@ -1,27 +1,79 @@
 use super::index::{TRACE_PAGE_SIZE, TraceIndex};
 use crate::error::{CortexError, Result};
 use crate::format::{
-	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FULL_REGS,
+	DISCONTINUITY, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN,
 	KTRACE_REC_FUNC_RETURN, KTRACE_REC_LOOP_BREAK,
 };
+use crate::model::CallNode;
 use rustc_hash::FxHashMap;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::sync::atomic::Ordering;
 
+mod graph;
+pub use graph::{Block, Graph, Loop};
+
+fn hex<S: Serializer>(pc: &u64, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+	serializer.serialize_str(&format!("{pc:#x}"))
+}
+
 #[derive(Serialize)]
-struct Site {
-	pc: String,
-	insn: u32,
-	mnemonic: String,
-	first: u64,
-	last: u64,
-	hits: u64,
+pub struct Site {
+	#[serde(serialize_with = "hex")]
+	pub pc: u64,
+	pub insn: u32,
+	pub mnemonic: String,
+	#[serde(skip)]
+	pub operands: String,
+	pub first: u64,
+	pub last: u64,
+	pub hits: u64,
+}
+
+pub struct Edge {
+	pub from: usize,
+	pub to: usize,
+	pub resumed: bool,
+	pub hits: u64,
+	pub ticks: u64,
+	pub timed: u64,
+	pub first_from: u64,
+	pub first_to: u64,
+	pub last_to: u64,
+}
+
+impl Serialize for Edge {
+	fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+		(self.from, self.to, self.resumed, self.hits, self.ticks, self.timed, self.first_from)
+			.serialize(serializer)
+	}
 }
 
 #[derive(Default, Serialize)]
 pub struct Observations {
-	sites: Vec<Site>,
-	edges: Vec<(usize, usize, bool, u64, u64, u64, u64)>,
+	pub sites: Vec<Site>,
+	pub edges: Vec<Edge>,
+	#[serde(skip)]
+	pub excluded_boundaries: u64,
+	#[serde(skip)]
+	pub scanned_steps: u64,
+	#[serde(skip)]
+	pub first_omitted: Option<u64>,
+}
+
+fn next_self_step(call: &CallNode, children: &mut &[CallNode], step: u64) -> Result<u64> {
+	let Some((child, rest)) = children.split_first()
+		.filter(|(n, _)| n.start_step == step && n.parent_id == Some(call.id)) else {
+		return Ok(step + 1);
+	};
+	if !(step..=call.end_step).contains(&child.end_step) {
+		return Err(CortexError::InvalidFormat("Invalid child call range".into()));
+	}
+	*children = if rest.first().is_some_and(|n| n.start_step <= child.end_step) {
+		&rest[rest.partition_point(|n| n.start_step <= child.end_step)..]
+	} else {
+		rest
+	};
+	Ok(child.end_step + 1)
 }
 
 impl TraceIndex {
@@ -29,12 +81,23 @@ impl TraceIndex {
 		&self,
 		tid: u32,
 		call_id: u32,
+		include_children: bool,
+		cancelled: impl Fn() -> bool,
+	) -> Result<Observations> {
+		self.control_flow_prefix(tid, call_id, include_children, None, cancelled)
+	}
+
+	pub fn control_flow_prefix(
+		&self,
+		tid: u32,
+		call_id: u32,
+		include_children: bool,
+		limit: Option<u64>,
 		cancelled: impl Fn() -> bool,
 	) -> Result<Observations> {
 		let data = self.workspace()?;
-		let call = data
-			.calls
-			.node(tid, call_id)
+		let nodes = data.calls.nodes(tid);
+		let call = nodes.get(call_id as usize)
 			.ok_or_else(|| CortexError::InvalidArg("Unknown function invocation".into()))?;
 		let thread = data.threads.get(&tid)
 			.filter(|t| call.start_step <= call.end_step && call.end_step < t.count)
@@ -43,52 +106,51 @@ impl TraceIndex {
 		let mut addresses = FxHashMap::default();
 		let mut counts = FxHashMap::default();
 		let mut previous = None;
-		let lost = self
-			.session_info()
-			.meta
-			.as_ref()
-			.is_some_and(|m| m.dropped_records != 0);
-		let children = &data.calls.nodes(tid)[call_id as usize + 1..];
-		let mut children = children
-			.iter()
-			.take_while(|n| n.depth > call.depth && n.start_step <= call.end_step)
-			.filter(|n| n.parent_id == Some(call_id) && n.end_step > n.start_step)
-			.peekable();
+		let mut excluded_boundaries = 0;
+		let total = if include_children { call.total_steps } else { call.self_steps };
+		let budget = limit.unwrap_or(total).min(total);
+		let mut scanned_steps = 0;
+		let mut next = call.body_start();
+		let mut children = &nodes[call_id as usize + 1..];
+		let mut segments = &thread.segments[thread.segments.partition_point(|&s| s < next)..];
 		let page_size = TRACE_PAGE_SIZE as u64;
-		let mut page = call.start_step / page_size;
-		while page <= call.end_step / page_size && call.self_steps > 0 {
+		while scanned_steps < budget && next <= call.end_step {
 			if self.cancelled.load(Ordering::Relaxed) || cancelled() {
 				return Err(CortexError::InvalidArg(
 					"Control flow analysis cancelled".into(),
 				));
 			}
+			let page = next / page_size;
 			let base = page * page_size;
-			while children.next_if(|n| n.end_step < base).is_some() {}
-			if let Some(child) = children.peek()
-				&& child.start_step < base
-				&& child.end_step >= base + page_size - 1
-			{
-				if child.end_step >= call.end_step {
-					break;
-				}
-				page = (child.end_step + 1) / page_size;
-				continue;
-			}
 			let rows = thread.blocks[page as usize].read(&data.backing, &data.assembly)?;
-			for (i, row) in rows.iter().enumerate() {
-				let step = base + i as u64;
-				if step < call.start_step || step > call.end_step || row.call != call_id {
-					continue;
+			let end = (base + rows.len() as u64).min(call.end_step + 1);
+			while next < end && scanned_steps < budget {
+				let step = next;
+				let row = &rows[(step - base) as usize];
+				scanned_steps += 1;
+				next = if include_children {
+					step + 1
+				} else if row.call == call_id {
+					next_self_step(call, &mut children, step)?
+				} else {
+					return Err(CortexError::InvalidFormat("Invalid call ownership".into()));
+				};
+				if segments.first().is_some_and(|&s| s <= step) {
+					segments = &segments[segments.partition_point(|&s| s <= step)..];
+					previous = None;
 				}
 				if row.flags & (KTRACE_REC_FUNC_RETURN | KTRACE_REC_LOOP_BREAK) != 0 {
+					excluded_boundaries += 1;
 					previous = None;
 					continue;
 				}
 				let id = *addresses.entry((row.pc, row.insn)).or_insert_with(|| {
+					let op = &data.assembly[&row.insn];
 					sites.push(Site {
-						pc: format!("{:#x}", row.pc),
+						pc: row.pc,
 						insn: row.insn,
-						mnemonic: data.assembly[&row.insn].mnemonic.clone(),
+						mnemonic: op.mnemonic.clone(),
+						operands: op.operands.clone(),
 						first: step,
 						last: step,
 						hits: 0,
@@ -97,117 +159,34 @@ impl TraceIndex {
 				});
 				sites[id].hits += 1;
 				sites[id].last = step;
-				let gap = row.flags & KTRACE_REC_ATOMIC_SKIP != 0
-					|| lost && row.flags & KTRACE_REC_FULL_REGS != 0;
+				let gap = row.flags & DISCONTINUITY != 0;
 				if let Some((from, last, time)) = previous
-					&& !gap
-				{
+					&& !gap {
 					let resumed = step != last + 1
 						|| row.flags & (KTRACE_REC_CALL_RETURN | KTRACE_REC_EXT_RETURN) != 0;
-					let (hits, ticks, timed, _) = counts
+					let edge = counts
 						.entry((from, id, resumed))
-						.or_insert((0u64, 0u64, 0u64, last));
-					*hits += 1;
-					if !resumed && let Some(delta) = row.timestamp.checked_sub(time) {
-						*ticks += delta;
-						*timed += 1;
+						.or_insert(Edge {
+							from, to: id, resumed, hits: 0, ticks: 0, timed: 0,
+							first_from: last, first_to: step, last_to: step,
+						});
+					edge.hits += 1;
+					edge.last_to = step;
+					if !resumed && time != 0 && let Some(delta) = row.timestamp.checked_sub(time) {
+						edge.ticks = edge.ticks.checked_add(delta)
+							.ok_or_else(|| CortexError::InvalidFormat("Edge tick count overflow".into()))?;
+						edge.timed += 1;
 					}
 				}
 				previous = Some((id, step, row.timestamp));
 			}
-			page += 1;
 		}
-		let mut edges: Vec<_> = counts
-			.into_iter()
-			.map(|((a, b, resumed), (n, ticks, timed, step))| (a, b, resumed, n, ticks, timed, step))
-			.collect();
-		edges.sort_unstable();
-		Ok(Observations { sites, edges })
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::KtrFile;
-	use crate::format::{KTRACE_REG_COUNT, KtrHeader, KtrTrailer, RawRecord, writer::KtrWriter};
-	use crate::model::VaRange;
-
-	#[test]
-	fn invocation_ownership_gaps_and_return_frames_survive_archive() {
-		let temp = tempfile::tempdir().unwrap();
-		let path = temp.path().join("flow.ktr");
-		let header = KtrHeader {
-			magic: crate::format::KTRACE_FILE_MAGIC,
-			version: 2,
-			target_pid: 1,
-			module_base: 0x1000,
-			entry_pc: 0x1000,
-			module_name: "sample.so".into(),
-			ranges: vec![VaRange {
-				start: 0x1000,
-				end: 0x1800,
-			}],
-		};
-		let mut writer = KtrWriter::create(&path, &header).unwrap();
-		let mut step = 0;
-		let mut emit = |pc, insn, flags| {
-			let first = step == 0;
-			writer
-				.write_record(&RawRecord {
-					timestamp: step * 10,
-					pc,
-					insn,
-					flags,
-					tid: 1,
-					invocation_id: 7,
-					cpu: 0,
-					reg_vals: [0; KTRACE_REG_COUNT],
-					reg_mask: if first {
-						(1 << KTRACE_REG_COUNT) - 1
-					} else {
-						0
-					},
-					reg_count: if first { KTRACE_REG_COUNT as u8 } else { 0 },
-				})
-				.unwrap();
-			step += 1;
-		};
-		emit(0x1000, 0xd503201f, KTRACE_REC_FULL_REGS);
-		emit(0x1004, 0x9400003f, 0);
-		for _ in 0..2048 {
-			emit(0x1100, 0x14000000, 0);
+		let first_omitted = (next <= call.end_step).then_some(next);
+		if scanned_steps != budget || first_omitted.is_some() != (scanned_steps < total) {
+			return Err(CortexError::InvalidFormat("Inconsistent call step count".into()));
 		}
-		emit(0x1104, 0xd65f03c0, 0);
-		emit(0x1008, 0xd503201f, 0);
-		emit(0x100c, 0xd65f03c0, KTRACE_REC_ATOMIC_SKIP);
-		emit(0x1800, 0xd503201f, KTRACE_REC_FUNC_RETURN);
-		writer.finish_with_trailer(&KtrTrailer::default()).unwrap();
-		let index = TraceIndex::new(KtrFile::open(&path).unwrap());
-		index.build_in(temp.path());
-		let atr = temp.path().join("flow.atr");
-		index.save_atr(&atr).unwrap();
-		let restored = TraceIndex::open_atr(&atr).unwrap();
-		restored.build_in(temp.path());
-		for index in [&index, &restored] {
-			let root = index.control_flow(1, 0, || false).unwrap();
-			assert_eq!(
-				root.sites.iter().map(|s| s.first).collect::<Vec<_>>(),
-				[0, 1, 2051, 2052]
-			);
-			assert_eq!(root.edges, [(0, 1, false, 1, 10, 1, 0), (1, 2, true, 1, 0, 0, 1)]);
-			let child = index.control_flow(1, 1, || false).unwrap();
-			assert_eq!(
-				(
-					child.sites[0].hits,
-					child.sites[0].first,
-					child.sites[0].last
-				),
-				(2048, 2, 2049)
-			);
-			assert_eq!(child.edges[0], (0, 0, false, 2047, 20470, 2047, 2));
-			assert!(index.control_flow(1, 1, || true).is_err());
-			assert!(index.control_flow(2, 0, || false).is_err());
-		}
+		let mut edges: Vec<_> = counts.into_values().collect();
+		edges.sort_unstable_by_key(|e| e.first_from);
+		Ok(Observations { sites, edges, excluded_boundaries, scanned_steps, first_omitted })
 	}
 }

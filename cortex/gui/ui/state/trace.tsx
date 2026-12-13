@@ -7,11 +7,13 @@ import { useTraceFilter } from "./fileIndex";
 import { useSelectedInstruction } from "./useSelectedInstruction";
 import { useWorkspaceFiles } from "./useWorkspaceFiles";
 import {
+	bodyStart,
 	CallNode,
 	FilterKind,
 	LoadedWorkspace,
 	MemoryHighlight,
 	REC_FLAG_ATOMIC_SKIP,
+	REC_FLAG_GAP,
 	REC_FLAG_CALL_RETURN,
 	REC_FLAG_EXT_RETURN,
 	REC_FLAG_FUNC_RETURN,
@@ -35,7 +37,7 @@ function matchesFilter(row: TraceStep, kind: FilterKind): boolean {
 		return row.svc !== null;
 	}
 	const mask =
-		REC_FLAG_ATOMIC_SKIP |
+		REC_FLAG_GAP | REC_FLAG_ATOMIC_SKIP |
 		REC_FLAG_EXT_RETURN |
 		REC_FLAG_LOOP_BREAK |
 		REC_FLAG_CALL_RETURN |
@@ -66,7 +68,7 @@ function matchesSearch(row: TraceStep, rawQuery: string): boolean {
 		}
 	}
 	for (const m of row.mem) {
-		if (hexCompact(m.addr).includes(q) || hexCompact(m.value).includes(q)) {
+		if (hexCompact(m.addr).includes(q) || (m.value !== null && hexCompact(m.value).includes(q))) {
 			return true;
 		}
 	}
@@ -74,10 +76,12 @@ function matchesSearch(row: TraceStep, rawQuery: string): boolean {
 }
 
 export function useTraceStore() {
+	const [range, setRange] = useState<[number, number]>();
 	const [requestedTid, setRequestedTid] = useState<number | null>(null);
 	const [selectedStep, setSelectedStepState] = useState(0);
 	const [stepNavigation, setStepNavigation] = useState(0);
 	const [callSelection, setCallSelection] = useState<CallNode | null>(null);
+	const [includeChildren, setIncludeChildren] = useState(false);
 	const [filterKind, setFilterKind] = useState<FilterKind>("all");
 	const [searchQuery, setSearchQuery] = useState("");
 	const [showMetaModal, setShowMetaModal] = useState(false);
@@ -91,6 +95,7 @@ export function useTraceStore() {
 	const memoryRevealRef = useRef<(() => void) | null>(null);
 	const resetSelection = useCallback((loaded: LoadedWorkspace | null) => {
 		setMemoryImage(false);
+		setRange(undefined);
 		setRequestedTid(null);
 		setSelectedStepState(0);
 		setCallSelection(null);
@@ -107,17 +112,18 @@ export function useTraceStore() {
 	const activeThread = workspace?.session.threads.find((thread) => thread.tid === activeTid);
 	const stepCount = activeThread?.step_count ?? 0;
 	const selectedCall = callSelection;
-	const start = selectedCall?.start_step ?? 0;
-	const end = Math.min(stepCount, selectedCall ? selectedCall.end_step + 1 : stepCount);
-	const filter = useTraceFilter(file?.id, activeTid, filterKind, searchQuery, start, end, setStatusMessage);
-	const token = filter.result?.token;
+	const start = Math.max(range?.[0] ?? 0, selectedCall ? bodyStart(selectedCall) : 0);
+	const onlyCall = includeChildren ? null : selectedCall?.id ?? null;
+	const end = Math.min(stepCount, range?.[1] ?? stepCount, selectedCall ? selectedCall.end_step + 1 : stepCount);
+	const filter = useTraceFilter(file?.id, activeTid, filterKind, searchQuery, start, end, onlyCall);
+	const token = filter.token;
 	const demoSteps = activeTid === null ? EMPTY_STEPS : workspace?.stepsByTid[activeTid] ?? EMPTY_STEPS;
 	const demoNodes = activeTid === null ? EMPTY_NODES : workspace?.callGraphsByTid[activeTid]?.nodes ?? EMPTY_NODES;
-	const demoFiltered = useMemo(() => demoSteps.filter(row => row.step >= start && row.step < end && matchesFilter(row, filterKind) && matchesSearch(row, searchQuery)), [demoSteps, start, end, filterKind, searchQuery]);
+	const demoFiltered = useMemo(() => demoSteps.filter(row => row.step >= start && row.step < end && (onlyCall === null || row.call_id === onlyCall) && matchesFilter(row, filterKind) && matchesSearch(row, searchQuery)), [demoSteps, start, end, onlyCall, filterKind, searchQuery]);
 	const traceRows = useMemo(() => {
 		let buffered: TraceStep[] = [];
 		return {
-			count: file ? filter.searching ? 0 : filter.result?.count ?? Math.max(0, end - start) : demoFiltered.length,
+			count: file ? filter.count : demoFiltered.length,
 			async load(offset: number, count: number) {
 				const rows = file && activeTid !== null
 					? await getKtrSteps(file.id, activeTid, token === undefined ? start + offset : offset, count, token ?? null)
@@ -127,7 +133,7 @@ export function useTraceStore() {
 			},
 			findStep: (step: number) => buffered.find(row => row.step === step),
 		};
-	}, [file, activeTid, token, filter.searching, filter.result, start, end, demoFiltered]);
+	}, [file, activeTid, token, filter.count, start, demoFiltered]);
 	const demoCallRows = useMemo(() => demoCallView(demoNodes).rows, [demoNodes]);
 	const callRows = useMemo<RowSource<CallNode>>(() => ({
 		count: file ? activeThread?.call_count ?? 0 : demoCallRows.length,
@@ -140,16 +146,16 @@ export function useTraceStore() {
 	const [restored, restoreStep] = useState<number | null>(null);
 	const [position, setPosition] = useState<{ token: number; step: number; ordinal: number }>();
 	useEffect(() => {
-		if (!file || token === undefined || restored === null || restored !== selectedStep) return;
+		if (!file || token === undefined || (restored === null && onlyCall === null)) return;
 		let active = true;
-		void filteredPosition(file.id, token, restored).then(ordinal => {
-			if (active && ordinal !== null) setPosition({ token, step: restored, ordinal });
+		void filteredPosition(file.id, token, selectedStep).then(ordinal => {
+			if (active && ordinal !== null) setPosition({ token, step: selectedStep, ordinal });
 		}, e => { if (active) setStatusMessage(String(e)); });
 		return () => { active = false; };
-	}, [file, token, restored, selectedStep]);
-	const filteredOrdinal = position && position.token === token && position.step === restored && restored === selectedStep ? position.ordinal : undefined;
+	}, [file, token, restored, selectedStep, onlyCall]);
+	const filteredOrdinal = position && position.token === token && position.step === selectedStep ? position.ordinal : undefined;
 	const rowOrdinal = file
-		? !filter.searching && token === undefined ? selectedStep - start : filteredOrdinal
+		? filter.filtered ? filteredOrdinal : selectedStep - start
 		: demoFiltered.findIndex(row => row.step === selectedStep);
 
 	const setSelectedStep = useCallback((step: number, row = traceRows.findStep(step)) => {
@@ -165,6 +171,7 @@ export function useTraceStore() {
 		if (tid === activeTid) {
 			return;
 		}
+		setRange(undefined);
 		setRequestedTid(tid);
 		setSelectedStep(0);
 		setCallSelection(null);
@@ -174,22 +181,31 @@ export function useTraceStore() {
 	const selectCall = useCallback((call: CallNode | null) => {
 		setCallSelection(call);
 		if (call) {
-			setSelectedStep(call.start_step);
+			const step = Math.min(bodyStart(call), call.end_step);
+			if (call.tid !== activeTid || (range && (call.end_step < range[0] || step >= range[1]))) {
+				setRange(undefined);
+				setRequestedTid(call.tid);
+				setSelectedStepState(step);
+			} else {
+				setSelectedStep(Math.max(step, range?.[0] ?? 0));
+			}
 		}
-	}, [setSelectedStep]);
+	}, [setSelectedStep, activeTid, range]);
 
 	const jumpToStep = useCallback((step: number, keepCall = false) => {
 		if (!Number.isSafeInteger(step) || step < 0 || step >= stepCount) {
 			return;
 		}
 		if (!keepCall) setCallSelection(null);
+		if (range && (step < range[0] || step >= range[1])) setRange(undefined);
 		setFilterKind("all");
 		setSearchQuery("");
 		setSelectedStep(step);
-	}, [stepCount, setSelectedStep]);
+	}, [stepCount, setSelectedStep, range]);
 
-	function visitReference(tid: number, step: number) {
-		restoreStep(null);
+	function visitReference(tid: number, step: number, restore = false) {
+		if (tid !== activeTid || (range && (step < range[0] || step >= range[1]))) setRange(undefined);
+		restoreStep(restore ? step : null);
 		setRequestedTid(tid);
 		setCallSelection(null);
 		setFilterKind("all");
@@ -202,8 +218,10 @@ export function useTraceStore() {
 	function captureLocation() {
 		return () => {
 			restoreStep(selectedStep);
+			setRange(range);
 			setRequestedTid(activeTid);
 			setCallSelection(selectedCall);
+			setIncludeChildren(includeChildren);
 			setFilterKind(filterKind);
 			setSearchQuery(searchQuery);
 			setSelectedStepState(selectedStep);
@@ -231,6 +249,7 @@ export function useTraceStore() {
 
 	const inspectString = useCallback((row: TraceString, byteOffset: number, byteLength: number) => {
 		if (row.step !== null) {
+			setRange(undefined);
 			setRequestedTid(row.tid);
 			setCallSelection(null);
 			setFilterKind("all");
@@ -252,15 +271,16 @@ export function useTraceStore() {
 		workspace, workspaceReady, soRevision, refreshSoImage, inspectString, focusMemory, setStatusMessage,
 	}), [workspace, workspaceReady, soRevision, refreshSoImage, inspectString, focusMemory]);
 	const calls = useMemo(() => ({
-		callRows, activeTid, selectedCall, selectCall, setActiveTid, setSelectedStep,
-	}), [callRows, activeTid, selectedCall, selectCall, setActiveTid, setSelectedStep]);
+		range, setRange, callRows, activeTid, selectedCall, selectCall, setActiveTid, setSelectedStep, includeChildren, setIncludeChildren,
+	}), [range, setRange, callRows, activeTid, selectedCall, selectCall, setActiveTid, setSelectedStep, includeChildren]);
 	const memory = useMemo(() => ({
 		memoryBase, memoryRows, memoryImage, memoryHighlight, setMemoryImage, setMemoryRows, clearMemoryHighlight,
 	}), [memoryBase, memoryRows, memoryImage, memoryHighlight, clearMemoryHighlight]);
 	const traceView = useMemo(() => ({
 		traceRows, rowOrdinal, selectedStep, stepNavigation, stepCount, filterKind, searchQuery, searching: filter.searching,
+		searchError: filter.error, retrySearch: filter.retry,
 		jumpToStep, selectRow, setFilterKind, setSearchQuery,
-	}), [traceRows, rowOrdinal, selectedStep, stepNavigation, stepCount, filterKind, searchQuery, filter.searching, jumpToStep, selectRow]);
+	}), [traceRows, rowOrdinal, selectedStep, stepNavigation, stepCount, filterKind, searchQuery, filter.searching, filter.error, filter.retry, jumpToStep, selectRow]);
 	const instruction = useMemo(() => ({ selectedStep, selectedRow, currentRow, pending }), [selectedStep, selectedRow, currentRow, pending]);
 
 	return {

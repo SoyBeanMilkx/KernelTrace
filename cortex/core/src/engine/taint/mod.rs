@@ -14,7 +14,7 @@ use crate::arm64::{
 };
 use crate::error::{CortexError, Result};
 use crate::format::{
-	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN, KTRACE_REC_FULL_REGS,
+	DISCONTINUITY, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN, REC_GAP,
 	KTRACE_REC_LOOP_BREAK,
 };
 use flow::{Byte, Edge, Frontier, Span, Transfer};
@@ -45,7 +45,6 @@ pub struct Scan {
 	next: Option<u64>,
 	first: Option<u64>,
 	invocation: u32,
-	lost: bool,
 	library_return: Option<u64>,
 	live: Frontier,
 	stop: Option<Stop>,
@@ -77,7 +76,7 @@ pub struct Batch {
 const STEP_BUDGET: u64 = 8192;
 const NODE_BUDGET: usize = 96;
 const END_MARKER: u16 = KTRACE_REC_FUNC_RETURN | KTRACE_REC_LOOP_BREAK;
-const GAP: u16 = KTRACE_REC_ATOMIC_SKIP
+const GAP: u16 = DISCONTINUITY
 	| KTRACE_REC_CALL_RETURN
 	| KTRACE_REC_EXT_RETURN;
 
@@ -131,8 +130,7 @@ impl Scan {
 			(false, false) => step.checked_sub(1),
 			_ => Some(step),
 		};
-		let lost = index.session_info().meta.as_ref().is_some_and(|m| m.dropped_records > 0);
-		let gap = anchor.flags & (GAP | if lost && step > 0 { KTRACE_REC_FULL_REGS } else { 0 });
+		let gap = anchor.flags & GAP;
 		let library_return = (!forward && !after && gap == KTRACE_REC_EXT_RETURN).then_some(step);
 		let stop = if anchor.flags & END_MARKER != 0 {
 			Some(Stop { step: Some(step), reason: "Origin is a recording end marker" })
@@ -145,7 +143,6 @@ impl Scan {
 			forward,
 			next,
 			first: if forward && !after { next } else { None },
-			lost,
 			invocation: anchor.invocation,
 			library_return,
 			live,
@@ -166,7 +163,7 @@ impl Scan {
 		if row.flags & END_MARKER != 0 {
 			return Err("End of recorded execution");
 		}
-		let snapshot = self.lost && step > 0 && row.flags & KTRACE_REC_FULL_REGS != 0;
+		let snapshot = row.flags & REC_GAP != 0;
 		if snapshot && self.forward && Some(step) != self.first {
 			return Err("Register snapshot at possible recording gap");
 		}
@@ -209,14 +206,12 @@ impl Scan {
 			return Err(reason);
 		} else {
 			let e = decoder.effects(row.insn).ok_or("Instruction semantics unavailable")?;
-			let mut after = *before;
-			for &(r, val) in &row.changes {
+			for &(r, _) in &row.changes {
 				if e.writes & (1 << r) == 0 && self.live.tracks(Span::reg(r, 8)) {
 					return Err("Unexplained change to a tracked register");
 				}
-				after[usize::from(r)] = val;
 			}
-			let transfers = instruction::transfers(row, op, before, &after, e, &self.live, self.forward)?;
+			let transfers = instruction::transfers(row, op, before, e, &self.live, self.forward)?;
 			self.live.apply(step, &transfers, self.forward)
 		};
 		if !self.forward && gap == KTRACE_REC_EXT_RETURN {

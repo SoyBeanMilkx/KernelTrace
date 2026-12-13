@@ -20,8 +20,7 @@ use crate::arm64::{
 };
 use crate::error::{CortexError, Result};
 use crate::format::{
-	KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FULL_REGS, KTRACE_REC_FUNC_RETURN,
-	KTRACE_REC_MEM_SNAP, KTRACE_RECORD_HDR_SIZE, KTRACE_REG_COUNT, decode_snap_accesses,
+	KTRACE_REC_FULL_REGS, KTRACE_REC_MEM_SNAP, KTRACE_RECORD_HDR_SIZE, KTRACE_REG_COUNT, decode_snap_accesses,
 	read_u16_le, read_u32_le, read_u64_le, reader::KtrFile,
 };
 use crate::model::MemAccess;
@@ -36,6 +35,7 @@ pub(super) struct Record {
 	pub insn: u32,
 	pub cpu: u16,
 	pub flags: u16,
+	pub segment_start: bool,
 	pub invocation: u32,
 	values: SmallVec<[u64; 2]>,
 }
@@ -50,10 +50,11 @@ impl Record {
 			insn: read_u32_le(bytes, 0x1c),
 			cpu: read_u16_le(bytes, 0x20),
 			flags: read_u16_le(bytes, 0x22),
+			segment_start: false,
 			invocation: read_u32_le(bytes, 0x24),
 			values: bytes[KTRACE_RECORD_HDR_SIZE..]
-				.chunks_exact(8)
-				.map(|v| u64::from_le_bytes(v.try_into().unwrap()))
+				.as_chunks::<8>().0.iter().copied()
+				.map(u64::from_le_bytes)
 				.collect(),
 		}
 	}
@@ -110,7 +111,7 @@ struct EncodedPage {
 	block: Block,
 	bytes: Vec<u8>,
 	touched: FxHashMap<u64, u16>,
-	observations: Vec<(u16, MemAccess)>,
+	observations: Vec<(u16, Option<MemAccess>)>,
 }
 
 struct Page {
@@ -141,8 +142,8 @@ impl Page {
 			let mut next_regs = regs;
 			let mut same_inv = false;
 			let (post, mask) = if let Some(next) = rows.peek() {
-				same_inv = next.record.invocation == entry.record.invocation;
-				next.record.apply(&mut next_regs, !same_inv);
+				same_inv = !next.record.segment_start;
+				next.record.apply(&mut next_regs, next.record.invocation != entry.record.invocation);
 				(same_inv.then_some(&next_regs), next.record.changed_mask())
 			} else {
 				(self.last_post.as_ref(), self.last_mask)
@@ -193,49 +194,32 @@ impl Cursor {
 		}
 	}
 
-	fn can_attach_snap(pending: &Record, snap: &Record, after_svc: bool) -> bool {
-		if pending.invocation != snap.invocation {
-			return false;
-		}
-		if after_svc
-			|| (pending.flags
-				& (KTRACE_REC_EXT_RETURN | KTRACE_REC_CALL_RETURN | KTRACE_REC_FUNC_RETURN))
-				!= 0
-		{
-			return true;
-		}
-		matches!(
-			classify_flow(pending.pc, pending.insn),
-			FlowKind::CallDirect(_)
-				| FlowKind::CallIndirect(_)
-				| FlowKind::BranchDirect(_)
-				| FlowKind::BranchIndirect(_)
-				| FlowKind::Svc(_)
-		)
-	}
-
 	fn advance(
 		&mut self,
-		next: Option<Record>,
+		mut next: Option<Record>,
 		ktr: &KtrFile,
 		calls: &mut CallGraphBuilder,
 		assembly: &mut FxHashMap<u32, Disasm>,
 	) -> Option<Page> {
 		if let Some(snap) = next.as_ref().filter(|row| row.is_mem_snap()) {
 			if let Some(pending) = self.pending.as_ref()
-				&& Self::can_attach_snap(pending, snap, self.pending_after_svc)
+				&& pending.invocation == snap.invocation
+				&& super::session::accepts_snapshot(pending.pc, pending.insn, pending.flags, self.pending_after_svc)
 			{
 				self.pending_snaps.extend(snap.snap_accesses());
 			}
 			return None;
 		}
-		let mut same_inv = false;
+		let same_inv = self.pending.as_ref().zip(next.as_ref()).is_some_and(|(p, row)| p.invocation == row.invocation);
+		if let Some(row) = &mut next {
+			crate::format::mark_gap(&mut row.flags, same_inv && ktr.trailer.capture.integrity != crate::model::Integrity::Complete);
+			row.segment_start = !same_inv || row.flags & crate::format::DISCONTINUITY != 0;
+		}
 		let mut next_after_svc = false;
 		if let Some(record) = self.pending.take() {
 			let lookahead = next
 				.as_ref()
-				.filter(|row| row.invocation == record.invocation);
-			same_inv = lookahead.is_some();
+				.filter(|row| !row.segment_start);
 			let flow = classify_flow(record.pc, record.insn);
 			next_after_svc = matches!(flow, FlowKind::Svc(_))
 				&& lookahead.is_some_and(|v| v.pc == record.pc.wrapping_add(4));
@@ -274,7 +258,7 @@ impl Cursor {
 		}
 		let ready = self.page.rows.len() == TRACE_PAGE_SIZE
 			|| (next.is_none() && !self.page.rows.is_empty());
-		if ready && same_inv {
+		if ready && next.as_ref().is_some_and(|row| !row.segment_start) {
 			self.page.last_post = Some(self.regs);
 			self.page.last_mask = next.as_ref().unwrap().changed_mask();
 		}
@@ -327,7 +311,13 @@ fn write_pages(
 			let thread = threads.entry(tid).or_default();
 			let collector = collectors.entry(tid).or_default();
 			for (i, access) in observations {
-				collector.observe(thread.count + u64::from(i), &access);
+				let step = thread.count + u64::from(i);
+				if let Some(access) = access {
+					collector.observe(step, &access);
+				} else {
+					thread.segments.push(step);
+					collector.boundary(step);
+				}
 			}
 			for (region, mask) in touched {
 				thread
@@ -414,13 +404,15 @@ pub(super) fn parse(
 		scan?;
 		Ok(result)
 	})?;
+	calls.close_frames();
 	progress.store(ktr.file_bytes, Ordering::Relaxed);
 	Ok(Workspace {
+		legacy_strings: Default::default(),
 		threads,
 		calls,
 		assembly,
 		backing: Mutex::new(backing),
-		strings: OnceLock::from(Ok(strings)),
+		strings,
 		so: ktr
 			.main_so
 			.as_ref()

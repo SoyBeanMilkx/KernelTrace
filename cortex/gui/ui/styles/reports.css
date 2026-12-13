@@ -1,0 +1,150 @@
+.report-panel, .report-content {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	height: 100%;
+	background: var(--color-panel);
+	color: var(--color-ink);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.report-panel { overflow: auto; container-type: size; }
+.report-content, .report-scroll, .flame-scroll { min-height: 74px; flex: 1; }
+.report-scroll, .flame-scroll { overflow: auto; }
+.report-panel .cfg-scroll { min-height: 70px; }
+.report-tools, .report-export, .report-pager, .result-tab, .journal-item {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	gap: 4px;
+}
+.report-tools {
+	flex-wrap: wrap;
+	flex-shrink: 0;
+	padding: 6px 12px;
+	gap: 6px 10px;
+	font-size: 12px;
+	color: var(--color-muted);
+	border-bottom: 1px solid var(--color-rule);
+}
+.report-tools strong, .report-tools > span { overflow-wrap: anywhere; }
+.report-tools .segments { display: flex; max-width: 100%; overflow-x: auto; }
+.report-tools .segments button, .report-tools .text-action, .report-link {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	white-space: nowrap;
+}
+.report-tools .text-action { min-height: 26px; }
+.report-tools .text-action[aria-pressed=true], .journal-row[aria-pressed=true] { background: var(--color-chosen); }
+.report-tools button:disabled { color: var(--color-dim); opacity: .5; cursor: default; }
+.report-pager, .report-export, .result-tab { flex: none; white-space: nowrap; }
+.report-export { margin-inline-start: auto; }
+.report-caption, .report-message { padding: 8px 12px; color: var(--color-muted); overflow-wrap: anywhere; }
+.report-caption { font-size: 11px; }
+.report-message[role=alert] { color: var(--color-error); }
+.report-panel table { width: 100%; text-align: right; white-space: nowrap; border-spacing: 0; border-collapse: separate; }
+.report-panel th, .report-panel td { height: 30px; padding: 0 10px; border-bottom: 1px solid var(--color-rule); }
+.report-panel th { position: sticky; top: 0; z-index: 2; color: var(--color-muted); font-weight: 550; background: var(--color-subtle); }
+.report-panel td:first-child, .report-panel th:first-child { position: sticky; left: 0; text-align: start; }
+.report-panel th:first-child { z-index: 3; }
+.report-panel td:first-child { background: var(--color-panel); z-index: 1; }
+.report-panel tr[data-selected=true] td { background: var(--color-chosen); }
+.report-panel tr:hover td { background: var(--color-hover); }
+.report-name { display: flex; align-items: center; gap: 8px; }
+.report-name input { width: 13px; height: 13px; cursor: pointer; }
+.report-link {
+	display: block;
+	max-width: clamp(110px, 34cqw, 320px);
+	text-align: left;
+	text-overflow: ellipsis;
+	overflow: hidden;
+	color: var(--color-accent);
+	font: 12px var(--font-mono-code);
+}
+.report-link:hover { text-decoration: underline; }
+.report-meter {
+	display: inline-block;
+	width: 70px;
+	padding: 2px 4px;
+	border-radius: 4px;
+	background: linear-gradient(to right, var(--color-match) var(--share), transparent var(--share));
+}
+.report-hist {
+	display: flex;
+	align-items: stretch;
+	gap: 5px;
+	padding: 2px 14px 26px;
+	overflow-x: auto;
+	height: 89px;
+}
+.report-hist div { flex: 1 0 44px; position: relative; display: flex; align-items: end; justify-content: center; }
+.report-hist span { width: 100%; max-width: 86px; background: var(--color-accent); border-radius: 4px 4px 1px 1px; transform-origin: bottom; }
+.report-hist small { position: absolute; top: 100%; font-size: 10px; color: var(--color-muted); }
+.report-pair { flex-shrink: 0; max-height: min(38%, 300px); overflow: auto; background: var(--color-subtle); }
+.report-pair .diff-result { padding: 8px 12px; }
+.flame-scroll { display: flex; flex-direction: column; padding: 12px; }
+.flame-plot { position: relative; flex-shrink: 0; margin-block: auto 0; }
+.flame-plot button {
+	position: absolute;
+	height: 26px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	text-indent: 6px;
+	text-align: start;
+	font: 11px var(--font-mono-code);
+	border-radius: 5px;
+	box-shadow: inset 0 0 0 1px var(--color-panel);
+	background: color-mix(in srgb, var(--color-accent) var(--tone), var(--color-panel));
+}
+.flame-plot button[data-match=false] { opacity: .42; }
+.flame-plot button:is(:hover, :focus-visible, [data-match=true]) { opacity: 1; background: var(--color-accent); color: var(--md-sys-color-on-primary); }
+.timeline-lane { display: grid; grid-template-columns: minmax(72px,auto) 1fr; gap: 2px 10px; padding: 2px 12px 6px; }
+.timeline-lane[data-active=true] { background: var(--color-subtle); }
+.timeline-lane > .text-action { height: 22px; min-height: 22px; padding-block: 0; }
+.timeline-info { color: var(--color-muted); align-self: center; font: 11px var(--font-mono-code); overflow-wrap: anywhere; }
+.timeline-plot, .timeline-labels { display: grid; grid-template-rows: repeat(3,18px); gap: 2px; }
+.timeline-labels { text-align: end; font-size: 11px; color: var(--color-muted); }
+.timeline-plot { position: relative; cursor: crosshair; touch-action: none; user-select: none; overflow: hidden; }
+.timeline-plot svg { width: 100%; height: 100%; background: var(--color-rule); stroke: var(--color-accent); stroke-width: .9; fill: none; }
+.timeline-plot svg:nth-child(2) { stroke: var(--md-sys-color-tertiary); }
+.timeline-plot svg:nth-child(3) { stroke: var(--color-branch); }
+.timeline-plot i, .lane-selection { position: absolute; inset-block: 0; width: 2px; }
+.lane-current { background: var(--color-ink); }
+.lane-boundary { border-left: 1px dashed var(--color-muted); }
+.lane-gap { background: var(--color-error); }
+.lane-mark { background: var(--md-sys-color-tertiary); border-radius: 3px; height: 10px; min-width: 5px; }
+.lane-selection { background: color-mix(in srgb,var(--color-accent) 20%, transparent); border-inline: 1px solid var(--color-accent); pointer-events: none; }
+.record-summary { padding: 8px 12px; }
+.record-summary summary { font-weight: 550; cursor: pointer; }
+.record-summary dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(218px,100%),1fr)); gap: 10px 18px; margin-top: 12px; }
+.record-summary dl > div { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
+.record-summary dd { font-weight: 600; color: var(--color-accent); }
+.record-summary small { grid-column: 1 / -1; font-size: 11px; color: var(--color-muted); overflow-wrap: anywhere; }
+.journal-row { display: flex; flex: 1; flex-wrap: wrap; width: 100%; gap: 4px 12px; padding: 7px 14px; text-align: left; min-width: 0; overflow-wrap: anywhere; }
+.journal-row span { color: var(--color-muted); }
+.journal-row:hover { background: var(--color-hover); }
+.result-tab { max-width: 100%; }
+.result-tab > button:first-child { display: block; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.report-outlier { color: var(--color-event); background: var(--color-match); margin-left: 4px; padding: 1px 6px; border-radius: 8px; font-size: 10px; }
+@container (height < 135px) {
+	.timeline-plot, .timeline-labels { grid-template-rows: repeat(3,13px); gap: 1px; }
+	.timeline-labels { font-size: 10px; line-height: 13px; }
+	.timeline-lane { padding-block: 0 3px; }
+	.timeline-info { font-size: 10px; }
+}
+@container (width < 380px) {
+	.report-tools { padding-inline: 8px; gap: 4px; }
+	.report-panel th, .report-panel td { padding-inline: 6px; }
+	.report-panel .diff-step-pair { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: no-preference) {
+	.report-content, .report-scroll, .report-pair, .scope-bar, .report-panel tbody, .flame-plot { animation: workspace-in var(--motion-enter) var(--ease-enter); }
+	.timeline-plot svg, .report-hist span { transform-origin: bottom; animation: chart-rise var(--motion-enter) var(--ease-enter); }
+	@keyframes chart-rise { from { transform: scaleY(.45); opacity: .35; } }
+	.flame-plot button, .journal-row, .report-panel td { transition: background-color var(--motion-state) var(--ease-standard), opacity var(--motion-state) var(--ease-standard); }
+	.lane-current { transition: left var(--motion-state) var(--ease-standard); }
+}

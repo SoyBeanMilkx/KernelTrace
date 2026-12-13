@@ -1,6 +1,7 @@
 #include "session.h"
 #include "client.h"
 #include "resolve.h"
+#include "snaprules.h"
 #include "io.h"
 
 #include <stdio.h>
@@ -142,6 +143,7 @@ int kt_prepare(struct kt_session *session, const struct kt_options *o) {
 			fhdr->ranges[i] = cfg->ranges[i];
 		kt_capture_proc_maps(o->pid, &session->maps);
 	}
+	kt_snaprules_populate(cfg, o, session->maps.data);
 	return 0;
 
 invalid_range:

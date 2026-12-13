@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { inspectKtrEvent } from "../lib/client";
 import type { Inspection, InspectionValue, InspectionTarget } from "../lib/types";
+import { InspectionAddress } from "./InspectionAddress";
 
 function Value({ value }: { value: InspectionValue }) {
-	return <dd title={value.raw ?? undefined}>
-		<span>{value.text}</span>
-		{value.raw && value.raw !== value.text && !["NULL", "void"].includes(value.text)
-			&& <small>{value.raw}</small>}
-	</dd>;
+	const { text, raw, is_address } = value;
+	const detail = is_address && raw ? <InspectionAddress key={raw} address={raw} /> : raw;
+	if (raw === text) return <dd>{detail}</dd>;
+	return <dd><span>{text}</span>{raw && text !== "NULL" && text !== "void" && <small>{detail}</small>}</dd>;
 }
 
 interface Props {

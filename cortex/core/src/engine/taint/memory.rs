@@ -3,7 +3,7 @@ use super::instruction::{Flows, Registers, extend};
 use crate::arm64::{
 	Disasm,
 	flow::sign_extend,
-	mem::{decode_mem_accesses, pair_address, single_address},
+	mem::{pair_address, single_address},
 	registers::Effects,
 };
 use crate::engine::parsed::ParsedRow;
@@ -13,13 +13,12 @@ pub(super) fn transfers(
 	row: &ParsedRow,
 	op: &Disasm,
 	before: &Registers,
-	after: &Registers,
 	e: Effects,
 	live: &Frontier,
 	forward: bool,
 ) -> Result<Flows, &'static str> {
 	let word = row.insn;
-	let pair = word & 0x3e00_0000 == 0x2800_0000;
+	let pair = word & 0x3a00_0000 == 0x2800_0000;
 	let single = word & 0x3a00_0000 == 0x3800_0000;
 	let literal = word & 0x3b00_0000 == 0x1800_0000;
 	if !(pair || single || literal) || word & 0x3f20_0c00 == 0x3820_0000 {
@@ -70,16 +69,17 @@ pub(super) fn transfers(
 	}
 
 	let count = if pair { 2 } else { 1 };
-	if decode_mem_accesses(row.pc, word, before, Some(after)).len() != count || row.mem.len() < count {
+	let accesses = &row.mem[row.mem.partition_point(|m| m.kind == crate::model::AccessKind::Snapshot)..];
+	if accesses.len() != count || accesses.iter().any(|m| m.value.is_none()) {
 		return Err("Instruction memory access unavailable");
 	}
-	for (i, access) in row.mem[row.mem.len() - count..].iter().enumerate() {
+	for (i, access) in accesses.iter().enumerate() {
 		let reg = (if i == 0 { word } else { word >> 10 } & 31) as u8;
 		let bytes = Span(Byte::Mem(access.addr), access.size);
 		if access.size == 0 || access.size > 8 {
 			return Err("Unsupported memory access width");
 		}
-		if access.is_write {
+		if access.is_write() {
 			flows.push(if reg == 31 {
 				Transfer::value(Inputs::new(), bytes, "Zero register")
 			} else {

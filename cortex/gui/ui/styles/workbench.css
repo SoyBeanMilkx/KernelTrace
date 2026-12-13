@@ -15,7 +15,6 @@
 	border: 0;
 	background: transparent;
 	color: var(--color-body);
-	transition: background-color 110ms ease, color 110ms ease;
 }
 .window-control:hover {
 	background: color-mix(in srgb, var(--color-ink) 8%, transparent);
@@ -52,11 +51,17 @@
 md-menu {
 	--md-menu-container-color: var(--md-sys-color-surface-container-low);
 	--md-menu-container-shape: 12px;
+	--md-menu-top-space: 5px;
+	--md-menu-bottom-space: 5px;
 	--md-menu-item-one-line-container-height: 36px;
+	--md-menu-item-top-space: 6px;
+	--md-menu-item-bottom-space: 6px;
 	--md-menu-item-label-text-size: 13px;
+	--md-menu-item-label-text-line-height: 20px;
 }
 .call-list-tools md-menu { min-width: 176px; }
-.call-list-tools button { width: 30px; height: 30px; color: var(--color-muted); }
+.call-list-tools button { width: 30px; height: 30px; color: var(--color-muted); border-radius: 50%; }
+.call-list-tools button:hover { background: var(--color-hover); }
 .call-list-tools button[aria-expanded="true"] { background: var(--color-chosen); color: var(--color-accent); }
 .functions-panel { container: functions / inline-size; min-width: 0; }
 .functions-panel .thread-choices > [role="button"] { max-width: 100%; }
@@ -91,6 +96,24 @@ md-menu {
 .session-module { color: var(--color-ink); }
 .session-meta > svg { flex: none; color: var(--color-accent); }
 .status-line { color: var(--color-muted); }
+.welcome-panel { position: relative; border-radius: 14px; margin: 0 6px 6px; isolation: isolate; }
+.welcome-panel::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: radial-gradient(circle, var(--color-divider) .8px, transparent 1px) center / 22px 22px;
+	mask-image: radial-gradient(ellipse 430px 330px, transparent 25%, #0009 56%, transparent);
+}
+.welcome-mark {
+	width: 72px;
+	height: 72px;
+	margin-bottom: 16px;
+	border-radius: 24px;
+	color: var(--color-accent);
+	background: var(--md-sys-color-primary-container);
+}
+.welcome-mark circle { fill: var(--md-sys-color-primary-container); }
 .welcome-open {
 	--md-filled-button-container-height: 44px;
 	padding-inline: 20px 24px;
@@ -120,12 +143,12 @@ md-menu {
 	--dv-active-sash-color: var(--color-divider);
 	--dv-active-sash-transition-delay: .02s;
 	--dv-drag-over-background-color: color-mix(in srgb, var(--color-accent) 12%, transparent);
-	--dv-drag-over-border-color: var(--color-accent);
+	--dv-drag-over-border-color: transparent;
 	--dv-floating-box-shadow: var(--elevation-dialog);
 	--dv-icon-hover-background-color: var(--color-hover);
 	--dv-edge-dock-indicator-color: var(--color-accent);
-	--dv-tabs-container-scrollbar-color: var(--color-divider);
-	--dv-scrollbar-background-color: var(--color-divider);
+	--dv-tabs-container-scrollbar-color: var(--scroll-thumb);
+	--dv-scrollbar-background-color: var(--scroll-thumb);
 	--dv-floating-border: 1px solid var(--color-divider);
 	--dv-paneview-active-outline-color: transparent;
 }
@@ -156,14 +179,14 @@ md-menu {
 .cortex-dockview .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash { height: 6px; }
 
 .trace-panel { container-type: inline-size; }
-.trace-columns { grid-template-columns: 78px 86px 74px 220px minmax(0, 1fr); }
+.trace-columns { grid-template-columns: 86px 88px 74px clamp(220px, 29cqw, 340px) minmax(0, 1fr); }
 .table-heading.trace-columns { white-space: nowrap; overflow: hidden; }
 .trace-tools { flex-wrap: wrap; }
 .trace-tools > .search-field { flex: 1 1 155px; min-width: min(100%, 9rem); max-width: 320px; }
 .trace-navigation { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; margin-inline-start: auto; align-items: center; gap: 10px; }
 .trace-tools md-chip-set { gap: 4px; min-width: 0; max-width: 100%; }
-.trace-count { max-width: 260px; }
-.trace-scope { min-height: var(--cortex-compact-control-height); }
+.trace-count { max-width: min(100%, 380px); flex-wrap: wrap; }
+.trace-scope { max-width: 100%; flex-wrap: wrap; min-height: var(--cortex-compact-control-height); border-radius: 14px; }
 .trace-scope .scope-name { max-height: 2.5em; }
 .trace-count > :last-child { flex: none; white-space: nowrap; }
 .step-jump {
@@ -176,15 +199,23 @@ md-menu {
 }
 .step-jump input::-webkit-inner-spin-button { appearance: none; }
 .trace-row { font-size: var(--cortex-code-size); border-bottom: 1px solid var(--color-rule); }
-.scroll-rail > div { background: var(--color-divider); }
-.scroll-rail:is(:hover, :focus-visible) > div, :focus-visible + .scroll-rail > div { background: var(--md-sys-color-outline); }
+.scroll-rail { position: relative; flex: none; width: var(--scroll-width); touch-action: none; user-select: none; }
+.scroll-rail > div { position: absolute; inset-inline: var(--scroll-inset); border-radius: 100px; background: var(--scroll-thumb); }
+.scroll-rail:is(:hover, :focus-visible) > div { background: var(--scroll-hover); }
+.scroll-rail:active > div { background: var(--scroll-active); }
+.cortex-dockview .dv-scrollable .dv-scrollbar { border-radius: 100px; }
+.cortex-dockview .dv-scrollable .dv-scrollbar:hover { background-color: var(--scroll-hover); }
+.cortex-dockview .dv-scrollable .dv-scrollbar:active { background-color: var(--scroll-active); }
+@media (forced-colors: active) {
+	.scroll-rail > div { background: ButtonText; }
+}
 
 .graph-canvas { background: var(--color-subtle); }
 .graph-paper {
 	background-image: radial-gradient(circle, color-mix(in srgb, var(--md-sys-color-outline) 26%, transparent) .7px, transparent .9px);
 	background-size: 20px 20px;
 }
-.graph-card:hover > rect { stroke: var(--md-sys-color-outline); }
+.graph-card:is(:hover, [data-context-target]):not([aria-pressed="true"]) > rect { fill: var(--color-hover); }
 .graph-card:focus-visible > rect { fill: var(--color-chosen); }
 .graph-card[aria-pressed="true"] > text { font-weight: 650; }
 .graph-controls, .graph-controls > div { flex-wrap: wrap; }
@@ -198,5 +229,5 @@ md-menu {
 	.trace-tools { row-gap: 3px; }
 	.trace-tools > .search-field { max-width: none; }
 	.trace-navigation { flex: 1 0 100%; justify-content: flex-end; }
-	.trace-columns { grid-template-columns: 76px 68px 66px 160px minmax(0, 1fr); }
+	.trace-columns { grid-template-columns: 84px 76px 64px clamp(152px, 32cqw, 220px) minmax(0, 1fr); }
 }

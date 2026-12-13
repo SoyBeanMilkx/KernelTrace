@@ -8,14 +8,14 @@ import { TraceSide } from "./TraceSide";
 import { FunctionResult, PathResult } from "./DiffResults";
 import type { LoadedWorkspace } from "../lib/types";
 import { useIndexStatus } from "../state/fileIndex";
-import { selectThread, stepRange, type Diff, type FunctionDelta, type Selection } from "./model";
+import { nextJob, selectThread, stepRange, type Diff, type FunctionDelta, type Selection } from "./model";
 
 interface Props {
 	base: LoadedWorkspace; initialTid: number | null; visible: boolean;
 	onHide: () => void; onEnd: () => void; onReplace: () => void;
 	onJump: (file: LoadedWorkspace, tid: number, step: number) => void;
 }
-let sequence = Date.now() * 16;
+
 const empty: Selection = { start: "0", end: "" };
 
 export function TraceDiff({ base, initialTid, visible, onHide, onEnd, onReplace, onJump }: Props) {
@@ -71,7 +71,7 @@ export function TraceDiff({ base, initialTid, visible, onHide, onEnd, onReplace,
 	}
 	async function run(profile: boolean) {
 		if (!peer || !a || !b || busy || token.current !== null) return;
-		const job = sequence += 2;
+		const job = nextJob();
 		token.current = job;
 		setBusy(profile ? "Comparing functions" : "Comparing paths"); setError(""); setProgress("");
 		try {

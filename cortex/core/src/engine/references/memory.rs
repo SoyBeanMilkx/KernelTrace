@@ -1,8 +1,7 @@
 use super::{Access, AccessDetail, BLOCK_BUDGET, PAGE_HITS, Page, Workspace, hit};
-use crate::arm64::mem::decode_mem_accesses;
+use crate::model::AccessKind;
 use crate::engine::index::TRACE_PAGE_SIZE;
 use crate::error::Result;
-use crate::format::KTRACE_REG_COUNT;
 use std::collections::BTreeSet;
 
 pub(super) fn search(
@@ -18,6 +17,7 @@ pub(super) fn search(
 	if cursor >= thread.count {
 		return Ok(page);
 	}
+	let memory = thread.history(data)?;
 	let first_block = cursor as usize / TRACE_PAGE_SIZE;
 	let first_key = start >> 4;
 	let last_key = last >> 4;
@@ -40,14 +40,14 @@ pub(super) fn search(
 			}
 		}
 	};
-	if last_key - first_key < thread.memory.len() as u64 {
+	if last_key - first_key < memory.len() as u64 {
 		for key in first_key..=last_key {
-			if let Some(blocks) = thread.memory.get(&key) {
+			if let Some(blocks) = memory.get(&key) {
 				collect(key, blocks);
 			}
 		}
 	} else {
-		for (&key, blocks) in &thread.memory {
+		for (&key, blocks) in memory {
 			if (first_key..=last_key).contains(&key) {
 				collect(key, blocks);
 			}
@@ -59,16 +59,8 @@ pub(super) fn search(
 			page.next = Some(base);
 			break;
 		}
-		let mut regs = [0; KTRACE_REG_COUNT];
 		for (index, row) in thread.blocks[block].read(&data.backing, &data.assembly)?.into_iter().enumerate()
 		{
-			if let Some(reset) = &row.reset {
-				regs.copy_from_slice(reset);
-			}
-			let before = regs;
-			for &(r, value) in &row.changes {
-				regs[r as usize] = value;
-			}
 			let step = base + index as u64;
 			if step < cursor {
 				continue;
@@ -80,18 +72,11 @@ pub(super) fn search(
 			let overlaps = |m: &crate::model::MemAccess| {
 				m.size != 0 && m.addr <= last && m.addr.saturating_add(u64::from(m.size) - 1) >= start
 			};
-			if !row.mem.iter().any(overlaps) {
-				continue;
-			}
-			let executed = decode_mem_accesses(row.pc, row.insn, &before, Some(&regs)).len();
-			let snapshots = row.mem.len().saturating_sub(executed);
-			for (j, m) in row.mem.iter().enumerate().filter(|(_, m)| overlaps(m)) {
-				let (category, label) = if j < snapshots {
-					(Access::Snapshot, "Snapshot")
-				} else if m.is_write {
-					(Access::Write, "Write")
-				} else {
-					(Access::Read, "Read")
+			for m in row.mem.iter().filter(|m| overlaps(m)) {
+				let (category, label) = match m.kind {
+					AccessKind::Snapshot => (Access::Snapshot, "Snapshot"),
+					AccessKind::Write => (Access::Write, "Write"),
+					AccessKind::Read => (Access::Read, "Read"),
 				};
 				if access != Access::All && access != category {
 					continue;
@@ -100,7 +85,8 @@ pub(super) fn search(
 				entry.access = Some(AccessDetail {
 					address: format!("{:#x}", m.addr),
 					size: m.size,
-					value: format!("{:#x}", m.value),
+					value: m.value.map(|v| format!("{v:#x}")),
+					confidence: m.confidence(),
 				});
 				page.hits.push(entry);
 			}

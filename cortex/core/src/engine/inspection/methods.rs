@@ -55,10 +55,10 @@ pub(super) fn page(memory: &Memory, table: u64, count: usize, start: usize) -> R
 	let maps = memory.index.map_regions();
 	let session = memory.index.session_info();
 	let mut methods = Vec::with_capacity(size);
-	for (i, row) in cells.chunks_exact(24).enumerate() {
+	for (i, row) in cells.as_chunks::<24>().0.iter().enumerate() {
 		let string = |bytes: &[Option<u8>]| -> Result<Field> {
 			Ok(match pointer(bytes) {
-				Some(addr) => Field::value(memory.string(addr, true)?, addr),
+				Some(addr) => Field::address(memory.string(addr, true)?, addr),
 				None => Field::missing(),
 			})
 		};
@@ -67,7 +67,7 @@ pub(super) fn page(memory: &Memory, table: u64, count: usize, start: usize) -> R
 			name: string(&row[..8])?,
 			signature: string(&row[8..16])?,
 			function: pointer(&row[16..]).map_or_else(Field::missing, |addr| {
-				Field::value(function(addr, maps, session), addr)
+				Field::address(function(addr, maps, session), addr)
 			}),
 		});
 	}

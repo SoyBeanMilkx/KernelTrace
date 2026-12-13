@@ -1,4 +1,5 @@
 import { Check, ListFilter } from "lucide-react";
+import { menuProps } from "../chrome/material";
 import { useEffect, useId, useState } from "react";
 import type { CallSort } from "../lib/types";
 
@@ -45,7 +46,7 @@ export function CallListTools({ indent, sort, onIndent, onSort }: Props) {
 				if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); }
 			}}><ListFilter size={16} aria-hidden="true" /></button>
 		<md-menu anchor={anchor} positioning="popover" anchorCorner="end-end" menuCorner="start-end" yOffset={4}
-			aria-label="Function list options" open={open} defaultFocus="first-item" quick={window.matchMedia("(prefers-reduced-motion: reduce)").matches}
+			aria-label="Function list options" open={open} defaultFocus="first-item" {...menuProps()}
 			onclosed={event => { if (!(event.currentTarget as HTMLElementTagNameMap["md-menu"]).open) setOpen(false); }}>
 			<md-menu-item role="menuitemcheckbox" aria-checked={indent} onClick={() => { onIndent(); setOpen(false); }}>
 				<span slot="start" className="menu-check">{indent && <Check size={15}/>}</span>

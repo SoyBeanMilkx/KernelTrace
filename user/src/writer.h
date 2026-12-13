@@ -9,6 +9,7 @@
 #define KTRACE_FILE_MAGIC 0x4652544Bu
 #define KTRACE_FILE_VERSION 1u
 #define KT_WRITER_WRITEBACK_WINDOW (32u * 1024u * 1024u)
+#define KT_WRITER_PREFAULT_CHUNKS 8u
 #define KT_SYNC_RANGE_WRITE 2u
 
 struct kt_trace_file_header {

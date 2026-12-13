@@ -1,3 +1,4 @@
+import { useCallPanels } from "../state/panelContexts";
 import { invoke } from "@tauri-apps/api/core";
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import type { LoadedWorkspace, TraceStep } from "../lib/types";
@@ -10,12 +11,12 @@ import type { RoutedGraph } from "./routes";
 let generation = Date.now() * 16;
 const Context = createContext<ControlFlowCache | null>(null);
 
-async function readObservations(id: number, tid: number, callId: number, slot: number, signal: AbortSignal) {
+async function readObservations(id: number, tid: number, callId: number, includeChildren: boolean, slot: number, signal: AbortSignal) {
 	const token = generation += 2;
 	const cancel = () => { void invoke("cancel_control_flow", { slot, token }).catch(() => {}); };
 	signal.addEventListener("abort", cancel, { once: true });
 	try {
-		return await invoke<Observations>("get_control_flow", { id, tid, callId, slot, token });
+		return await invoke<Observations>("get_control_flow", { id, tid, callId, includeChildren, slot, token });
 	} finally {
 		signal.removeEventListener("abort", cancel);
 	}
@@ -42,9 +43,9 @@ async function runWorker(input: { saved: string } | { observations: Observations
 	}
 }
 
-async function analyze(file: number | undefined, rows: TraceStep[], tid: number, call: number, slot: number, signal: AbortSignal,
+async function analyze(file: number | undefined, rows: TraceStep[], includeChildren: boolean, tid: number, call: number, slot: number, signal: AbortSignal,
 	report: (message: string) => void) {
-	const key = { id: file, tid, callId: call, version: graphVersion };
+	const key = { id: file, tid, callId: call, version: graphVersion + Number(includeChildren) };
 	if (file !== undefined) {
 		const saved = await invoke<string | null>("get_saved_control_flow", key).catch(() => null);
 		if (saved) {
@@ -53,7 +54,7 @@ async function analyze(file: number | undefined, rows: TraceStep[], tid: number,
 		}
 	}
 	signal.throwIfAborted();
-	const observations = file === undefined ? demoObservations(rows, call) : await readObservations(file, tid, call, slot, signal);
+	const observations = file === undefined ? demoObservations(rows, call, includeChildren) : await readObservations(file, tid, call, includeChildren, slot, signal);
 	const { graph, saved } = await runWorker({ observations, persist: file !== undefined }, signal);
 	if (!graph) throw new Error("Could not build the control flow graph");
 	if (saved) {
@@ -64,9 +65,10 @@ async function analyze(file: number | undefined, rows: TraceStep[], tid: number,
 }
 
 export function ControlFlowWorkspace({ workspace, report, children }: { workspace: LoadedWorkspace; report: (message: string) => void; children: ReactNode }) {
+	const { includeChildren } = useCallPanels();
 	const file = workspace.file?.id, rows = workspace.stepsByTid;
 	const cache = useMemo(() => new ControlFlowCache((tid, call, slot, signal) =>
-		analyze(file, rows[tid] ?? [], tid, call, slot, signal, report)), [file, rows, report]);
+		analyze(file, rows[tid] ?? [], includeChildren, tid, call, slot, signal, report)), [file, rows, includeChildren, report]);
 	useEffect(() => () => cache.clear(), [cache]);
 	return <Context value={cache}>{children}</Context>;
 }

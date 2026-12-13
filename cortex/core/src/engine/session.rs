@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
+use crate::arm64::flow::{FlowKind, classify_flow};
 use crate::engine::callgraph::{CallGraphBuilder, StepCallMeta};
 use crate::engine::reorder::ReorderQueue;
 use crate::engine::replay::{ReplayEngine, ReplayedStep};
@@ -11,9 +12,22 @@ use crate::error::Result;
 use crate::format::reader::KtrFile;
 use crate::format::writer::KtrWriter;
 use crate::format::{
-	KTRACE_REC_MEM_SNAP, KTRACE_REG_COUNT, RawRecord,
+	KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN, KTRACE_REC_MEM_SNAP,
+	KTRACE_REG_COUNT, RawRecord,
 };
 use crate::model::{CallGraph, TraceStep};
+
+pub fn accepts_snapshot(pc: u64, insn: u32, flags: u16, after_svc: bool) -> bool {
+	after_svc || flags & (KTRACE_REC_EXT_RETURN | KTRACE_REC_CALL_RETURN | KTRACE_REC_FUNC_RETURN) != 0
+		|| matches!(
+			classify_flow(pc, insn),
+			FlowKind::CallDirect(_)
+				| FlowKind::CallIndirect(_)
+				| FlowKind::BranchDirect(_)
+				| FlowKind::BranchIndirect(_)
+				| FlowKind::Svc(_)
+		)
+}
 
 fn run_pipeline<F>(
 	ktr: &KtrFile,
@@ -25,9 +39,12 @@ fn run_pipeline<F>(
 where
 	F: FnMut(ReplayedStep, StepCallMeta) -> Result<bool>,
 {
+	if opts.max_steps == Some(0) {
+		return Ok(true);
+	}
 	let mut stream = ktr.record_stream()?;
 	let mut reorder = ReorderQueue::new(opts.reorder_window);
-	let mut replay = ReplayEngine::new(disassemble);
+	let mut replay = ReplayEngine::new(disassemble, ktr.trailer.capture.integrity != crate::model::Integrity::Complete);
 	let mut raw = empty_raw_record();
 	let mut stopped_early = false;
 
@@ -137,6 +154,9 @@ pub fn split_invocations<P: AsRef<Path>>(
 	out_dir: P,
 	max_steps: Option<u64>,
 ) -> Result<Vec<SplitEntry>> {
+	if max_steps == Some(0) {
+		return Ok(Vec::new());
+	}
 	let out_dir = out_dir.as_ref();
 	fs::create_dir_all(out_dir)?;
 
@@ -150,6 +170,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 	let mut writers: HashMap<(u32, u32), (String, KtrWriter)> = HashMap::new();
 	let mut raw = empty_raw_record();
 	let mut total = 0u64;
+	let mut limited = false;
 
 	while stream.next_record(&mut raw)? {
 		let is_snap = (raw.flags & KTRACE_REC_MEM_SNAP) != 0;
@@ -163,6 +184,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 		if let Some(limit) = max_steps
 			&& total >= limit
 		{
+			limited = true;
 			break;
 		}
 		let (_, writer) = match writers.entry(key) {
@@ -184,7 +206,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 	keys.sort_unstable();
 	for key in keys {
 		if let Some((path, writer)) = writers.remove(&key) {
-			let steps = writer.finish_with_trailer(&ktr.trailer)?;
+			let steps = writer.finish_with_trailer(ktr, Path::new(&path), limited)?;
 			results.push(SplitEntry {
 				tid: key.0,
 				invocation_id: key.1,

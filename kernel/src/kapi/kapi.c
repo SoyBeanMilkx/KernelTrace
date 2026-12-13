@@ -61,6 +61,10 @@ static int resolve_symbols(void) {
 		(kt_on_each_cpu_fn_t)kallsyms_lookup_name("on_each_cpu");
 	g_kapi.syms.smp_call_function =
 		(kt_on_each_cpu_fn_t)kallsyms_lookup_name("smp_call_function");
+	g_kapi.syms.task_work_add =
+		(kt_task_work_add_fn_t)kallsyms_lookup_name("task_work_add");
+	g_kapi.syms.msleep =
+		(kt_msleep_fn_t)kallsyms_lookup_name("msleep");
 
 	if (!g_kapi.syms.single_step_handler ||
 	    !g_kapi.syms.breakpoint_handler ||
@@ -116,9 +120,10 @@ int kapi_init(void) {
 	g_kapi.cpu_count = nr_cpus;
 
 	g_kapi.ready = 1;
-	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d btf=%d cpus=%u\n",
+	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d btf=%d cpus=%u bp=%d\n",
 		g_kapi.kernel_version, g_kapi.pid_offset,
-		g_kapi.tgid_offset, g_kapi.btf.ready, g_kapi.cpu_count);
+		g_kapi.tgid_offset, g_kapi.btf.ready, g_kapi.cpu_count,
+		kapi_can_sleep_bp());
 	return 0;
 }
 
@@ -368,4 +373,19 @@ int kapi_fd_basename(int32_t fd, char *out, size_t out_size) {
 	memcpy(out, base, len);
 	out[len] = '\0';
 	return 0;
+}
+
+int kapi_can_sleep_bp(void) {
+	return g_kapi.syms.task_work_add && g_kapi.syms.msleep;
+}
+
+int kapi_task_work_add_resume(struct task_struct *task, struct kt_callback_head *work) {
+	if (!task || !work || !g_kapi.syms.task_work_add)
+		return -ENOSYS;
+	return g_kapi.syms.task_work_add(task, work, KT_TWA_RESUME);
+}
+
+void kapi_msleep(unsigned int ms) {
+	if (g_kapi.syms.msleep)
+		g_kapi.syms.msleep(ms);
 }

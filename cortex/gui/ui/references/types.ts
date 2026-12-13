@@ -13,7 +13,7 @@ export interface Hit {
 	function: string;
 	instruction: string;
 	kind: string;
-	access: { address: string; size: number; value: string } | null;
+	access: { address: string; size: number; value: string | null; confidence: import("../lib/types").Confidence } | null;
 }
 
 export interface Page {

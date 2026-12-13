@@ -1,5 +1,6 @@
 #include "hooks.h"
 
+#include <asm/current.h>
 #include <hook.h>
 #include <linux/errno.h>
 #include <log.h>
@@ -79,11 +80,13 @@ static void schedule_tail_after(hook_fargs1_t *args, void *udata) {
 
 static void mmap_after(hook_fargs6_t *args, void *udata) {
 	(void)udata;
-	if (hook_gate_enter() && session_waiting_mmap()) {
+	if (hook_gate_enter() && session_running() &&
+	    (session_waiting_mmap() || session_target(kapi_task_tgid(current)))) {
 		struct kt_mapping mapping = {
 			.address = args->ret,
 			.length = syscall_argn(args, 1),
 			.prot = (uint32_t)syscall_argn(args, 2),
+			.flags = (uint32_t)syscall_argn(args, 3),
 			.fd = (int32_t)syscall_argn(args, 4),
 			.file_offset = syscall_argn(args, 5),
 		};

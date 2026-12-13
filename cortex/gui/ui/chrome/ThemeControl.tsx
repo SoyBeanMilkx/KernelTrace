@@ -42,22 +42,24 @@ export function ThemeControl({ settings, onUpdate }: {
 				</label>;
 			})}
 		</div>
-		{settings.theme === "Custom" && <div className="theme-custom">
-			<label htmlFor={group + "-hex"}>Seed color</label>
-			<div className="theme-seed-field search-field">
-				<input type="color" aria-label="Pick seed color" value={custom}
-					onInput={event => { setDraft(null); setInvalid(false); onUpdate({ customSeed: event.currentTarget.value }); }} />
-				<FitInput id={group + "-hex"} type="text" aria-label="Seed color hex" spellCheck={false}
-					autoComplete="off" aria-invalid={invalid} aria-describedby={invalid ? group + "-error" : undefined}
-					value={draft ?? custom.toUpperCase()} onChange={event => { setDraft(event.target.value); setInvalid(false); }}
-					onBlur={commit} onKeyDown={event => {
-						if (event.key === "Enter") { event.preventDefault(); commit(); }
-						if (event.key === "Escape" && draft !== null) {
-							event.preventDefault(); event.stopPropagation(); setDraft(null); setInvalid(false);
-						}
-					}} />
+		<div className="expand-fields" inert={settings.theme !== "Custom"}><div>
+			<div className="theme-custom">
+				<label htmlFor={group + "-hex"}>Seed color</label>
+				<div className="theme-seed-field search-field">
+					<input type="color" aria-label="Pick seed color" value={custom}
+						onInput={event => { setDraft(null); setInvalid(false); onUpdate({ customSeed: event.currentTarget.value }); }} />
+					<FitInput id={group + "-hex"} type="text" aria-label="Seed color hex" spellCheck={false}
+						autoComplete="off" aria-invalid={invalid} aria-describedby={invalid ? group + "-error" : undefined}
+						value={draft ?? custom.toUpperCase()} onChange={event => { setDraft(event.target.value); setInvalid(false); }}
+						onBlur={commit} onKeyDown={event => {
+							if (event.key === "Enter") { event.preventDefault(); commit(); }
+							if (event.key === "Escape" && draft !== null) {
+								event.preventDefault(); event.stopPropagation(); setDraft(null); setInvalid(false);
+							}
+						}} />
+				</div>
+				{invalid && <span id={group + "-error"} role="alert">Enter a six-digit hex color.</span>}
 			</div>
-			{invalid && <span id={group + "-error"} role="alert">Enter a six-digit hex color.</span>}
-		</div>}
+		</div></div>
 	</fieldset>;
 }

@@ -34,6 +34,9 @@ impl TraceIndex {
 				"Choose a .json file for the slice".into(),
 			));
 		}
+		if path.try_exists()? && same_file::is_same_file(path, &self.session_info().path)? {
+			return Err(CortexError::InvalidArg("Output would overwrite the source trace".into()));
+		}
 		let check = || {
 			if cancelled() || self.cancelled.load(Ordering::Relaxed) {
 				Err(CortexError::InvalidArg("Slice export cancelled".into()))
@@ -53,6 +56,7 @@ impl TraceIndex {
 			"scope": "recorded value dependencies within one thread and invocation",
 			"trace": Path::new(&session.path).file_name().and_then(|v| v.to_str()),
 			"module": session.module_name, "module_base": format!("{:#x}", session.module_base),
+			"capture": session.capture,
 			"dropped_records": session.meta.as_ref().map(|m| m.dropped_records),
 			"origin": { "step": anchor.step, "pc": format!("{:#x}", anchor.pc), "call_id": anchor.call_id,
 				"invocation_id": anchor.invocation_id, "instruction": format!("{} {}", anchor.mnemonic, anchor.operands).trim_end() }

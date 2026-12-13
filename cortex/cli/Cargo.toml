@@ -10,3 +10,17 @@ path = "src/main.rs"
 [dependencies]
 cortex-core = { path = "../core" }
 serde_json.workspace = true
+tempfile = "3"
+same-file = "1"
+base64 = "0.21.7"
+sha2 = "0.11"
+serde.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

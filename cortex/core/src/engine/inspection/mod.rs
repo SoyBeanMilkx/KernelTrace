@@ -24,6 +24,7 @@ pub enum Target {
 pub struct Field {
 	pub text: String,
 	pub raw: Option<String>,
+	pub is_address: bool,
 }
 
 impl Field {
@@ -31,12 +32,20 @@ impl Field {
 		Self {
 			text,
 			raw: Some(format!("{raw:#x}")),
+			is_address: false,
+		}
+	}
+	fn address(text: String, address: u64) -> Self {
+		Self {
+			is_address: address != 0,
+			..Self::value(text, address)
 		}
 	}
 	fn text(text: &str) -> Self {
 		Self {
 			text: text.into(),
 			raw: None,
+			is_address: false,
 		}
 	}
 	fn missing() -> Self {
@@ -81,9 +90,10 @@ fn field(
 			memory.returned_string(resume_step, value, kind == Kind::OutUtf)?
 		}
 		Kind::OutSizedStr => memory.returned_sized_string(resume_step, value, ret)?,
-		_ => scalar(kind, value),
+		Kind::Pointer => scalar(kind, value),
+		_ => return Ok(Field::value(scalar(kind, value), value)),
 	};
-	Ok(Field::value(text, value))
+	Ok(Field::address(text, value))
 }
 
 struct Frame<'a> {
@@ -158,7 +168,7 @@ fn describe(frame: Frame, entry: &Memory, resume_step: u64) -> Result<Inspection
 			};
 			Field::value(format!("-{errno} {name}").trim_end().into(), v)
 		}
-		(Kind::CString | Kind::Utf, Some(v)) => Field::value(
+		(Kind::CString | Kind::Utf, Some(v)) => Field::address(
 			entry.returned_string(resume_step, v, result_kind == Kind::Utf)?,
 			v,
 		),

@@ -237,6 +237,8 @@ pub fn print_usage(prog: &str) {
 		[--so <main.so>] [--full-regs] [--out <file.txt>]\n  \
 		{prog} calls <input.ktr> [--tid <tid>] [--inv <id>] [--limit <N>] [--so <main.so>]\n        \
 		[--max-depth <N>] [--json | --dot] [--out <file>]\n  \
-		{prog} split <input.ktr> [--out-dir <dir>] [--limit <N>]"
+		{prog} split <input.ktr> [--out-dir <dir>] [--limit <N>]\n\n  \
+		{prog} --api 1 schema [--command <name>] [--part args|result|errors]\n  \
+		{prog} --api 1 <command> <input.ktr|input.atr> [options]"
 	);
 }

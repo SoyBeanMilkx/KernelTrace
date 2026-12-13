@@ -80,7 +80,7 @@ impl ReorderQueue {
 }
 
 impl<T> ReorderQueue<T> {
-	pub(super) fn push_keyed<F: FnMut(T) -> Result<bool>>(
+	pub fn push_keyed<F: FnMut(T) -> Result<bool>>(
 		&mut self,
 		tid: u32,
 		timestamp: u64,

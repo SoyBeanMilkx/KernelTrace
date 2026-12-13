@@ -1,4 +1,4 @@
-use fs2::FileExt;
+use super::archive_lock::Lock;
 use lz4_flex::frame::{FrameDecoder, FrameEncoder, FrameInfo};
 use same_file::Handle;
 use std::collections::BTreeMap;
@@ -13,8 +13,9 @@ const COMMIT: &[u8; 8] = b"ATRGEND1";
 const HEADER_LEN: u64 = 24;
 const BASE_FOOTER: usize = 24;
 const TRAILER_LEN: u64 = 16 + BASE_FOOTER as u64;
-const MAX_GRAPH: u64 = 512 << 20;
-type Key = (u32, u32, u32);
+pub(super) const MAX_GRAPH: u64 = 512 << 20;
+pub(super) type Key = (u32, u32, u32);
+pub(super) type Attachments = BTreeMap<Key, Vec<u8>>;
 type Entries = BTreeMap<Key, (u64, u32)>;
 
 fn invalid() -> io::Error {
@@ -24,26 +25,8 @@ fn invalid() -> io::Error {
 	)
 }
 
-struct Lock(File);
-impl Lock {
-	fn new(file: &File, exclusive: bool) -> io::Result<Self> {
-		let handle = file.try_clone()?;
-		if exclusive {
-			FileExt::lock_exclusive(&handle)?;
-		} else {
-			FileExt::lock_shared(&handle)?;
-		}
-		Ok(Self(handle))
-	}
-}
-impl Drop for Lock {
-	fn drop(&mut self) {
-		let _ = FileExt::unlock(&self.0);
-	}
-}
-
 fn base_magic(bytes: &[u8]) -> bool {
-	matches!(bytes, b"CORTATR1" | b"CORTATR2" | b"CORTATR3" | b"CORTATR4")
+	matches!(bytes, b"CORTATR1" | b"CORTATR2" | b"CORTATR3" | b"CORTATR4" | b"CORTATR5")
 }
 
 fn base_end(file: &mut File) -> io::Result<u64> {
@@ -223,6 +206,7 @@ fn pack(text: &str) -> io::Result<Vec<u8>> {
 
 #[derive(Default)]
 pub(super) struct FlowStore {
+	pub(super) version: Option<u8>,
 	saved: Option<Saved>,
 	scratch: Option<File>,
 	staged: Entries,
@@ -257,7 +241,7 @@ impl FlowStore {
 		))
 	}
 
-	fn entry(&mut self, key: Key) -> io::Result<Option<Vec<u8>>> {
+	pub(super) fn entry(&mut self, key: Key) -> io::Result<Option<Vec<u8>>> {
 		let packed = if let Some(&entry) = self.staged.get(&key) {
 			read_blob(self.scratch.as_mut().unwrap(), entry)?
 		} else if let Some(saved) = &mut self.saved {
@@ -327,6 +311,7 @@ impl FlowStore {
 		&mut self,
 		mut tmp: NamedTempFile,
 		path: &Path,
+		attachments: Attachments,
 		cancelled: &AtomicBool,
 	) -> io::Result<()> {
 		let output = tmp.as_file_mut();
@@ -350,7 +335,7 @@ impl FlowStore {
 				if cancelled.load(Ordering::Relaxed) {
 					return Err(io::Error::other("save cancelled"));
 				}
-				if !self.staged.contains_key(&key) {
+				if !self.staged.contains_key(&key) && !attachments.contains_key(&key) {
 					entries.insert(
 						key,
 						append_record(output, base, key, &read_blob(&mut saved.file, entry)?)?,
@@ -372,12 +357,23 @@ impl FlowStore {
 				);
 			}
 		}
+		for (key, bytes) in attachments {
+			if cancelled.load(Ordering::Relaxed) {
+				return Err(io::Error::other("save cancelled"));
+			}
+			if !bytes.is_empty() {
+				entries.insert(key, append_record(output, base, key, &bytes)?);
+			}
+		}
 		let end = output.stream_position()?;
 		output.sync_all()?;
 		if cancelled.load(Ordering::Relaxed) {
 			return Err(io::Error::other("save cancelled"));
 		}
-		let file = tmp.persist(path)?;
+		let (file, source) = tmp.keep()?;
+		std::fs::rename(&source, path).inspect_err(|_| {
+			let _ = std::fs::remove_file(&source);
+		})?;
 		if replace {
 			self.saved = Some(Saved {
 				path: path.to_owned(),

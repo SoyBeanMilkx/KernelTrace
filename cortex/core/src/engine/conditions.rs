@@ -1,8 +1,7 @@
 use super::index::{TRACE_PAGE_SIZE, TraceIndex};
-use crate::arm64::mem::decode_mem_accesses;
 use crate::error::{CortexError, Result};
-use crate::format::KTRACE_REG_COUNT;
-use crate::model::MemAccess;
+use crate::format::{KTRACE_REC_FULL_REGS, KTRACE_REG_COUNT};
+use crate::model::{AccessKind, Confidence, MemAccess};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -19,6 +18,7 @@ pub enum Access {
 	Any,
 	Read,
 	Write,
+	Snapshot,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +37,8 @@ pub struct Query {
 	pub start: u64,
 	pub end: u64,
 	pub call: Option<u32>,
+	#[serde(default)]
+	pub include_children: bool,
 	pub register: Option<RegisterTest>,
 	pub memory: Option<MemoryTest>,
 }
@@ -48,7 +50,8 @@ pub struct Hit {
 	pub pc: String,
 	pub instruction: String,
 	pub function: String,
-	pub write: bool,
+	pub kind: Option<AccessKind>,
+	pub confidence: Confidence,
 	pub address: Option<String>,
 	pub size: u8,
 	pub value: Option<String>,
@@ -66,23 +69,27 @@ fn invalid(message: &str) -> CortexError {
 fn word(text: &str) -> Result<u64> {
 	let s = text.trim();
 	u64::from_str_radix(
-		s.strip_prefix("0x")
-			.or_else(|| s.strip_prefix("0X"))
-			.unwrap_or(s),
+		s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s),
 		16,
 	)
 	.map_err(|_| invalid("Enter a hexadecimal value of at most 64 bits"))
 }
 
-struct MemoryFilter {
+pub struct MemoryFilter {
 	access: Access,
 	range: Option<(u64, u64)>,
 	value: Option<u64>,
 	byte: bool,
 }
 
+pub enum MemoryMatch {
+	Miss,
+	Unknown,
+	Hit { start: u64, size: u8, byte_offsets: Vec<u8> },
+}
+
 impl MemoryFilter {
-	fn new(test: MemoryTest) -> Result<Self> {
+	pub fn new(test: MemoryTest) -> Result<Self> {
 		let range = test
 			.address
 			.map(|text| {
@@ -107,32 +114,52 @@ impl MemoryFilter {
 		})
 	}
 
-	fn matched_range(&self, access: &MemAccess) -> Option<(u64, u8)> {
-		if access.size == 0
-			|| (self.access == Access::Read && access.is_write)
-			|| (self.access == Access::Write && !access.is_write)
-		{
-			return None;
+	pub fn evaluate(&self, item: &MemAccess) -> MemoryMatch {
+		if !matches!(
+			(self.access, item.kind),
+			(Access::Any, _)
+				| (Access::Read, AccessKind::Read)
+				| (Access::Write, AccessKind::Write)
+				| (Access::Snapshot, AccessKind::Snapshot)
+		) {
+			return MemoryMatch::Miss;
 		}
 		let (lo, hi) = self.range.unwrap_or((0, u64::MAX));
-		let first = lo.max(access.addr);
-		let last = hi.min(access.addr.saturating_add(access.size as u64 - 1));
+		let first = lo.max(item.addr);
+		let last = hi.min(item.addr.saturating_add(u64::from(item.size) - 1));
 		if first > last {
-			return None;
+			return MemoryMatch::Miss;
 		}
-		if let Some(value) = self.value {
+		let mut byte_offsets = Vec::new();
+		if let Some(wanted) = self.value {
+			let Some(value) = item.value else { return MemoryMatch::Unknown };
 			if self.byte {
-				let at = (first..=last).find(|p| {
-					let offset = p - access.addr;
-					offset < 8 && (access.value >> (8 * offset)) & 255 == value
-				})?;
-				return Some((at, 1));
-			}
-			if access.value != value {
-				return None;
+				for at in first..=last {
+					let offset = (at - item.addr) as u8;
+					if value >> (8 * offset) & 255 == wanted {
+						byte_offsets.push(offset);
+					}
+				}
+				if byte_offsets.is_empty() {
+					return MemoryMatch::Miss;
+				}
+			} else if value != wanted {
+				return MemoryMatch::Miss;
 			}
 		}
-		Some((first, (last - first + 1) as u8))
+		MemoryMatch::Hit { start: first, size: (last - first + 1) as u8, byte_offsets }
+	}
+
+	fn matches(&self, item: &MemAccess, mut emit: impl FnMut(u64, u8, Option<u64>)) {
+		let MemoryMatch::Hit { start, size, byte_offsets } = self.evaluate(item) else { return };
+		if byte_offsets.is_empty() {
+			let value = item.value.map(|v| (v >> (8 * (start - item.addr))) & (u64::MAX >> (8 * (8 - size))));
+			emit(start, size, value);
+		} else {
+			for offset in byte_offsets {
+				emit(item.addr + u64::from(offset), 1, self.value);
+			}
+		}
 	}
 }
 
@@ -153,7 +180,7 @@ impl TraceIndex {
 				.calls
 				.node(query.tid, call)
 				.ok_or_else(|| invalid("Unknown call"))?;
-			start = start.max(node.start_step);
+			start = start.max(node.body_start());
 			end = end.min(node.end_step);
 		}
 		if query.register.is_none() && query.memory.is_none() {
@@ -181,11 +208,11 @@ impl TraceIndex {
 			if let Some((a, b)) = range
 				&& (b >> 4) - (a >> 4) < 64
 			{
+				let history = thread.history(data)?;
 				let next = ((a >> 4)..=(b >> 4))
 					.filter_map(|key| {
-						let list = thread.memory.get(&key)?;
-						list.get(list.partition_point(|&(i, _)| i < block))
-							.map(|v| v.0)
+						let list = history.get(&key)?;
+						list.get(list.partition_point(|&(i, _)| i < block)).map(|v| v.0)
 					})
 					.min();
 				let Some(next) = next else { break };
@@ -213,7 +240,10 @@ impl TraceIndex {
 					regs[r as usize] = v;
 				}
 				let step = base + i as u64;
-				if step < start || step > end || query.call.is_some_and(|call| call != row.call) {
+				if step < start
+					|| step > end
+					|| !query.include_children && query.call.is_some_and(|call| call != row.call)
+				{
 					continue;
 				}
 				if register.is_some_and(|(r, v, changed)| {
@@ -225,40 +255,42 @@ impl TraceIndex {
 				}) {
 					continue;
 				}
-				let mut access = None;
+				let register_confidence = if register.is_some_and(|(_, _, changed)| !changed)
+					&& row.flags & KTRACE_REC_FULL_REGS != 0
+				{
+					Confidence::Observed
+				} else {
+					Confidence::Derived
+				};
+				let mut emit = |item: Option<&MemAccess>, address: Option<u64>, size, value: Option<u64>| {
+					let op = &data.assembly[&row.insn];
+					page.hits.push(Hit {
+						step,
+						function: data
+							.calls
+							.nodes(query.tid)
+							.get(row.call as usize)
+							.map(|n| names.name(n).to_owned())
+							.unwrap_or_default(),
+						kind: item.map(|m| m.kind),
+						confidence: item.map_or(register_confidence, MemAccess::confidence),
+						call: row.call,
+						pc: format!("{:#x}", row.pc),
+						instruction: format!("{} {}", op.mnemonic, op.operands).trim_end().into(),
+						address: address.map(|addr| format!("{addr:#x}")),
+						size,
+						value: value.map(|v| format!("{v:#x}")),
+					});
+				};
 				if let Some(filter) = &memory {
-					if row.mem.is_empty() {
-						continue;
+					for item in &row.mem {
+						filter.matches(item, |addr, size, value| {
+							emit(Some(item), Some(addr), size, value)
+						});
 					}
-					let executed = decode_mem_accesses(row.pc, row.insn, &pre, Some(&regs)).len();
-					let hits = row.mem.iter().skip(row.mem.len().saturating_sub(executed));
-					access = hits
-						.filter_map(|item| {
-							let (address, size) = filter.matched_range(item)?;
-							Some((item, address, size))
-						})
-						.next();
-					if access.is_none() {
-						continue;
-					}
+				} else {
+					emit(None, None, 0, None);
 				}
-				let op = &data.assembly[&row.insn];
-				page.hits.push(Hit {
-					step,
-					function: data
-						.calls
-						.nodes(query.tid)
-						.get(row.call as usize)
-						.map(|n| names.name(n).to_owned())
-						.unwrap_or_default(),
-					write: access.is_some_and(|(item, _, _)| item.is_write),
-					call: row.call,
-					pc: format!("{:#x}", row.pc),
-					instruction: format!("{} {}", op.mnemonic, op.operands).trim_end().into(),
-					address: access.map(|(_, addr, _)| format!("{addr:#x}")),
-					size: access.map_or(0, |(_, _, size)| size),
-					value: access.map(|(item, _, _)| format!("{:#x}", item.value)),
-				});
 				if page.hits.len() >= limit.clamp(1, 64) {
 					page.next = (step < end).then_some(step + 1);
 					return Ok(page);

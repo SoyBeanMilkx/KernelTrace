@@ -1,22 +1,47 @@
+mod api;
 mod args;
 mod render;
 
 use std::env;
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process;
+use tempfile::NamedTempFile;
 
 use cortex_core::{DecodeOptions, KtrFile, build_call_graphs, split_invocations, stream_decode};
 
 use crate::args::{Command, parse_args, print_usage};
 use crate::render::{render_call_dot, render_call_tree, render_info, render_step};
 
-fn open_output(path: Option<&Path>) -> io::Result<Box<dyn Write>> {
-	match path {
-		Some(p) => Ok(Box::new(BufWriter::with_capacity(1024 * 1024, File::create(p)?))),
-		None => Ok(Box::new(BufWriter::new(io::stdout().lock()))),
+fn output<T>(
+	input: &Path,
+	path: Option<&Path>,
+	render: impl FnOnce(&mut dyn Write) -> Result<T, String>,
+) -> Result<T, String> {
+	let mut tmp = if let Some(path) = path {
+		if path.try_exists().map_err(|e| e.to_string())?
+			&& same_file::is_same_file(input, path).map_err(|e| e.to_string())?
+		{
+			return Err("Output would overwrite the source trace".into());
+		}
+		Some(NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?)
+	} else {
+		None
+	};
+	let mut stdout = io::stdout().lock();
+	let sink: &mut dyn Write = match &mut tmp {
+		Some(file) => file,
+		None => &mut stdout,
+	};
+	let mut writer = BufWriter::with_capacity(1 << 20, sink);
+	let result = render(&mut writer)?;
+	writer.flush().map_err(|e| e.to_string())?;
+	drop(writer);
+	if let (Some(file), Some(path)) = (tmp, path) {
+		file.as_file().sync_all().map_err(|e| e.to_string())?;
+		file.persist(path).map_err(|e| e.to_string())?;
 	}
+	Ok(result)
 }
 
 fn run(cmd: Command, prog: &str) -> Result<(), String> {
@@ -32,7 +57,7 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 			json,
 		} => {
 			let ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
-			let mut out = open_output(None).map_err(|e| e.to_string())?;
+			let mut out = BufWriter::new(io::stdout().lock());
 			if json {
 				let info = ktr.session_info();
 				let text = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
@@ -64,13 +89,13 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 				max_steps: limit,
 				..DecodeOptions::default()
 			};
-			let mut writer = open_output(out.as_deref()).map_err(|e| e.to_string())?;
-			let count = stream_decode(&ktr, &opts, |step| {
-				render_step(&mut writer, &step, full_regs)?;
-				Ok(true)
-			})
-			.map_err(|e| e.to_string())?;
-			writer.flush().map_err(|e| e.to_string())?;
+			let count = output(&input, out.as_deref(), |mut writer| {
+				stream_decode(&ktr, &opts, |step| {
+					render_step(&mut writer, &step, full_regs)?;
+					Ok(true)
+				})
+				.map_err(|e| e.to_string())
+			})?;
 			if out.is_some() {
 				eprintln!("decoded {count} steps");
 			}
@@ -98,19 +123,19 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 				disassemble: false,
 				..DecodeOptions::default()
 			};
-			let (graphs, processed) =
-				build_call_graphs(&ktr, &opts).map_err(|e| e.to_string())?;
-			let mut writer = open_output(out.as_deref()).map_err(|e| e.to_string())?;
-			if json {
-				let text = serde_json::to_string_pretty(&graphs).map_err(|e| e.to_string())?;
-				writeln!(writer, "{text}").map_err(|e| e.to_string())?;
-			} else if dot {
-				render_call_dot(&mut writer, &graphs).map_err(|e| e.to_string())?;
-			} else {
-				render_call_tree(&mut writer, &graphs, max_depth).map_err(|e| e.to_string())?;
-			}
-			writer.flush().map_err(|e| e.to_string())?;
-			eprintln!("analyzed {processed} steps across {} threads", graphs.len());
+			let (processed, threads) = output(&input, out.as_deref(), |mut writer| {
+				let (graphs, processed) = build_call_graphs(&ktr, &opts).map_err(|e| e.to_string())?;
+				if json {
+					serde_json::to_writer_pretty(&mut writer, &graphs).map_err(|e| e.to_string())?;
+					writeln!(writer).map_err(|e| e.to_string())?;
+				} else if dot {
+					render_call_dot(&mut writer, &graphs).map_err(|e| e.to_string())?;
+				} else {
+					render_call_tree(&mut writer, &graphs, max_depth).map_err(|e| e.to_string())?;
+				}
+				Ok((processed, graphs.len()))
+			})?;
+			eprintln!("analyzed {processed} steps across {threads} threads");
 			Ok(())
 		}
 		Command::Split {
@@ -134,6 +159,9 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 
 fn main() {
 	let args: Vec<String> = env::args().collect();
+	if args.get(1).is_some_and(|arg| arg == "--api") {
+		process::exit(api::run(&args[2..]));
+	}
 	let prog = args.first().map(String::as_str).unwrap_or("cortex");
 	let cmd = match parse_args(&args) {
 		Ok(c) => c,

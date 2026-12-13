@@ -9,12 +9,13 @@
 
 #define KTRACE_MAGIC 0x4B545243u
 #define KTRACE_ABI_MAJOR 2u
-#define KTRACE_ABI_MINOR 1u
+#define KTRACE_ABI_MINOR 3u
 #define KTRACE_PRCTL_RPC 0x54524301u
 
 #define KTRACE_MAX_RANGES 16u
 #define KTRACE_MAX_THREADS 64u
 #define KTRACE_MAX_MATCH_NAME 64u
+#define KTRACE_MAX_SNAP_RULES 64u
 
 #define KTRACE_REG_BIT_SP     (1ULL << 31)
 #define KTRACE_REG_BIT_PSTATE (1ULL << 32)
@@ -70,6 +71,33 @@ enum ktrace_cfg_flags {
 	KTRACE_CFG_MODULE_MODE = 1u << 4,
 	KTRACE_CFG_NO_SNAP = 1u << 5,
 	KTRACE_CFG_SNAP_RAW = 1u << 6,
+	KTRACE_CFG_NO_LOSSLESS = 1u << 7,
+};
+
+enum ktrace_snap_when {
+	KTRACE_SNAP_ENTER = 1u << 0,
+	KTRACE_SNAP_EXIT = 1u << 1,
+};
+
+enum ktrace_snap_rule_flags {
+	KTRACE_SNAP_LEN_RET = 1u << 0,
+	KTRACE_SNAP_LEN_MUL = 1u << 1,
+	KTRACE_SNAP_LEN_DEREF32 = 1u << 2,
+	KTRACE_SNAP_LEN_DEREF64 = 1u << 3,
+	KTRACE_SNAP_PTR_RET = 1u << 4,
+	KTRACE_SNAP_HEAD_TAIL = 1u << 5,
+	KTRACE_SNAP_NONZERO_FD = 1u << 6,
+};
+
+struct ktrace_snap_rule {
+	uint64_t target_va;
+	uint32_t max_bytes;
+	uint8_t when;
+	uint8_t ptr_reg;
+	uint8_t len_reg;
+	uint8_t mul_reg;
+	uint32_t flags;
+	uint32_t reserved;
 };
 
 struct ktrace_config_req {
@@ -81,12 +109,15 @@ struct ktrace_config_req {
 	uint32_t loop_limit;
 	uint32_t cfg_flags;
 	uint32_t target_uid;
-	uint32_t reserved;
+	uint32_t snap_rule_count;
 	uint64_t match_file_off;
 	uint64_t match_seg_vaddr;
 	uint64_t deferred_entry_off;
 	char match_name[KTRACE_MAX_MATCH_NAME];
 	struct ktrace_va_range ranges[KTRACE_MAX_RANGES];
+	uint32_t snap_cap;
+	uint32_t snap_reserved;
+	struct ktrace_snap_rule snap_rules[KTRACE_MAX_SNAP_RULES];
 };
 
 struct ktrace_drain_req {

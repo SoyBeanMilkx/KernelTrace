@@ -8,7 +8,7 @@ pub const KT_KSYM_VERSION: u32 = 1;
 pub const KT_KSYM_HEADER_SIZE: usize = 96;
 pub const KT_KSYM_ENTRY_SIZE: usize = 16;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SymbolEntry {
 	pub offset: u32,
 	pub size: u32,
@@ -22,7 +22,7 @@ pub struct SymbolHit<'a> {
 	pub in_sym_offset: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KsymTable {
 	pub so_name: String,
 	pub src_size: u64,
@@ -31,6 +31,10 @@ pub struct KsymTable {
 }
 
 impl KsymTable {
+	pub fn entries(&self) -> &[SymbolEntry] {
+		&self.entries
+	}
+
 	pub fn from_entries(so_name: String, mut entries: Vec<SymbolEntry>) -> Self {
 		entries.sort_by_key(|e| e.offset);
 		entries.dedup_by_key(|e| e.offset);
@@ -128,12 +132,16 @@ impl KsymTable {
 	}
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SymbolStore {
 	tables: HashMap<String, KsymTable>,
 }
 
 impl SymbolStore {
+	pub fn tables(&self) -> impl Iterator<Item = &KsymTable> {
+		self.tables.values()
+	}
+
 	pub fn insert(&mut self, table: KsymTable) {
 		self.tables.insert(table.so_name.clone(), table);
 	}

@@ -8,7 +8,7 @@ use crate::engine::replay::ReplayedStep;
 use crate::format::KTRACE_REG_COUNT;
 use crate::format::reader::KtrFile;
 use crate::format::{KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN};
-use crate::model::{CallEdge, CallGraph, CallNode};
+use crate::model::{CallArgs, CallEdge, CallGraph, CallNode};
 
 pub(super) struct CallStep<'a> {
 	pub step: u64,
@@ -28,6 +28,14 @@ pub struct StepCallMeta {
 	pub call_id: u32,
 	pub call_target: Option<String>,
 	pub call_is_external: bool,
+}
+
+pub fn target_at(nodes: &[CallNode], step: u64, active: u32) -> Option<&CallNode> {
+	let end = nodes.partition_point(|n| n.start_step <= step);
+	nodes[..end].last()
+		.filter(|n| n.start_step == step && n.parent_id == Some(active))
+		.or_else(|| nodes.get(active as usize)
+			.filter(|n| n.is_external && (n.start_step..=n.end_step).contains(&step)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,14 +94,10 @@ impl ThreadCallTracker {
 			depth: 0,
 			start_step: step.step,
 			end_step: step.step,
+			return_step: None,
 			self_steps: 0,
 			total_steps: 0,
-			args: [
-				step.pre_regs[0],
-				step.pre_regs[1],
-				step.pre_regs[2],
-				step.pre_regs[3],
-			],
+			args: CallArgs::Registers(*step.pre_regs.first_chunk().unwrap()),
 			ret_val: None,
 		});
 		self.stack.clear();
@@ -120,18 +124,6 @@ impl ThreadCallTracker {
 		}
 	}
 
-	fn active(&self, node: &CallNode) -> bool {
-		self.stack.get(node.depth as usize).is_some_and(|frame| frame.node_id == node.id)
-	}
-
-	fn node(&self, id: u32) -> Option<CallNode> {
-		let mut node = self.nodes.get(id as usize)?.clone();
-		if self.active(&node) {
-			Self::set_frame_end(&mut node, self.last_step);
-		}
-		Some(node)
-	}
-
 	fn unwind_to_current(&mut self, step: &CallStep<'_>) {
 		let cur_sp = step.pre_regs[31];
 		while self.stack.len() > 1 {
@@ -153,7 +145,7 @@ impl ThreadCallTracker {
 	}
 
 	fn on_step(&mut self, ktr: &KtrFile, step: &CallStep<'_>) -> StepCallMeta {
-		if self.last_inv != Some(step.invocation_id) || self.stack.is_empty() {
+		if self.last_inv != Some(step.invocation_id) || self.stack.is_empty() || step.flags & crate::format::REC_GAP != 0 {
 			self.close_frames();
 			self.last_inv = Some(step.invocation_id);
 			self.push_root(ktr, step);
@@ -164,7 +156,11 @@ impl ThreadCallTracker {
 		let active_id = self.stack.last().unwrap().node_id;
 		let active_depth = (self.stack.len() - 1) as u16;
 		self.last_step = step.step;
-		self.nodes[active_id as usize].self_steps += 1;
+		let node = &mut self.nodes[active_id as usize];
+		node.self_steps += 1;
+		if matches!(step.flow, FlowKind::Return) || step.flags & KTRACE_REC_FUNC_RETURN != 0 {
+			node.return_step = Some(step.step);
+		}
 
 		let mut call_target = None;
 		let mut call_is_external = false;
@@ -294,14 +290,10 @@ impl ThreadCallTracker {
 			depth: parent_depth + 1,
 			start_step: step.step,
 			end_step: step.step,
-			self_steps: if skipped_call { 1 } else { 0 },
-			total_steps: if skipped_call { 1 } else { 0 },
-			args: [
-				step.pre_regs[0],
-				step.pre_regs[1],
-				step.pre_regs[2],
-				step.pre_regs[3],
-			],
+			return_step: None,
+			self_steps: 0,
+			total_steps: 0,
+			args: CallArgs::Registers(*step.pre_regs.first_chunk().unwrap()),
 			ret_val: if skipped_call {
 				step.return_value
 			} else {
@@ -347,14 +339,10 @@ impl ThreadCallTracker {
 			depth: parent_depth + 1,
 			start_step: step.step,
 			end_step: step.step,
-			self_steps: 1,
-			total_steps: 1,
-			args: [
-				step.pre_regs[0],
-				step.pre_regs[1],
-				step.pre_regs[2],
-				step.pre_regs[3],
-			],
+			return_step: None,
+			self_steps: 0,
+			total_steps: 0,
+			args: CallArgs::Registers(*step.pre_regs.first_chunk().unwrap()),
 			ret_val: step.return_value,
 		});
 		self.ext_count += 1;
@@ -431,7 +419,7 @@ impl CallGraphBuilder {
 	}
 
 	pub(crate) fn node(&self, tid: u32, id: u32) -> Option<CallNode> {
-		self.threads.get(&tid)?.node(id)
+		self.nodes(tid).get(id as usize).cloned()
 	}
 
 	pub(super) fn label_jni(&mut self, tid: u32, id: u32, step: u64, label: String) {
@@ -444,21 +432,19 @@ impl CallGraphBuilder {
 	}
 
 	pub(super) fn jni_calls_before(&self, tid: u32, step: u64) -> impl Iterator<Item = (u64, &CallNode)> {
-		self.jni_sites.iter().filter_map(move |(&(thread, site), &id)| {
-			(thread == tid && site < step).then(|| (site, &self.nodes(tid)[id as usize]))
-		})
+		let nodes = self.nodes(tid);
+		self.jni_sites.iter()
+			.filter(move |&(&(thread, site), _)| thread == tid && site < step)
+			.map(move |(&(_, site), &id)| (site, &nodes[id as usize]))
 	}
 
 	pub(super) fn nodes(&self, tid: u32) -> &[CallNode] {
 		self.threads.get(&tid).map_or(&[], |thread| thread.nodes.as_slice())
 	}
 
-	pub(super) fn total_steps(&self, tid: u32, node: &CallNode) -> u64 {
-		let tracker = &self.threads[&tid];
-		if tracker.active(node) {
-			ThreadCallTracker::frame_steps(node, tracker.last_step)
-		} else {
-			node.total_steps
+	pub(super) fn close_frames(&mut self) {
+		for tracker in self.threads.values_mut() {
+			tracker.close_frames();
 		}
 	}
 

@@ -1,4 +1,4 @@
-import type { CallNode, TraceStep } from "../lib/types";
+import { REC_FLAG_GAP, type CallNode, type TraceStep } from "../lib/types";
 
 export type Motion = "over" | "reverse" | "out" | "caller";
 interface Reader {
@@ -33,7 +33,7 @@ export async function callDestination(current: TraceStep, mode: Motion, reader: 
 	}
 	const step = current.step + (mode === "reverse" ? -1 : 1);
 	const other = step >= 0 ? await reader.row(step) : undefined;
-	if (!sameInvocation(other)) return null;
+	if (!sameInvocation(other) || (mode === "reverse" ? current : other).flags & REC_FLAG_GAP) return null;
 	if (mode === "reverse" && other.depth > current.depth) {
 		let frame = await reader.frame(other.call_id);
 		while (frame && frame.parent_id !== null && frame.depth > current.depth) {

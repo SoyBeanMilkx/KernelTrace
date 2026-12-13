@@ -1,4 +1,5 @@
 import { ChoiceField } from "../chrome/ChoiceField";
+import { ListTree } from "lucide-react";
 import { FitButton } from "../chrome/FitText";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,12 +10,13 @@ import type { Access, Origin, Page, Query } from "./types";
 type Cursor = { thread: number; step: number | null };
 type Result = { tid: number; page: Page; next: Cursor | null };
 
-export function ReferenceDialog({ id, origin, threads, onClose, onJump, onTaint }: {
-	id: number; origin: Origin; threads: { tid: number }[]; onTaint?: (forward: boolean, after: boolean) => void; onClose: () => void; onJump: (tid: number, step: number) => void;
+export function ReferenceDialog({ id, origin, currentTid, currentStep, threads, onClose, onJump, onTaint }: {
+	id: number; origin: Origin; currentTid: number | null; currentStep: number; threads: { tid: number }[]; onTaint?: (forward: boolean, after: boolean, tid: number, step: number) => void; onClose: () => void; onJump: (tid: number, step: number) => void;
 }) {
 	const [access, setAccess] = useState<Access>("all");
 	const [source, setSource] = useState(true);
-	const [after, setAfter] = useState(false);
+	const [after, setAfter] = useState(!("register" in origin));
+	const [anchor, setAnchor] = useState("register" in origin ? { tid: origin.tid, step: origin.step } : { tid: currentTid, step: currentStep });
 	const [scope, setScope] = useState("all");
 	const [pages, setPages] = useState<Cursor[]>([]);
 	const [result, setResult] = useState<Result | null>(null);
@@ -51,9 +53,10 @@ export function ReferenceDialog({ id, origin, threads, onClose, onJump, onTaint 
 		void load().catch(e => { if (live) setError(String(e)); });
 		return () => { live = false; };
 	}, [id, query, tids, cursor]);
+	const tid = scope === "all" || Number(scope) === anchor.tid ? anchor.tid : null;
 	const title = "register" in origin ? REG_NAMES[origin.register] + " references" : origin.panel === "strings" ? "String cross-references" : "Memory history";
 	return <SurfaceDialog label={title} onDismiss={onClose} className="references-dialog">
-		<DialogHeader title={title} onClose={onClose} />
+		<DialogHeader title={title} icon={<ListTree size={21} />} onClose={onClose} />
 		<div className="reference-tools">
 			{"register" in origin ? <>
 				<span className="font-mono-code">T{origin.tid} · #{origin.step}</span>
@@ -75,17 +78,25 @@ export function ReferenceDialog({ id, origin, threads, onClose, onJump, onTaint 
 		</div>
 		<div ref={list} className="reference-results" aria-busy={!result && !error}>
 			{error ? <p role="alert">{error}</p> : !result ? <p role="status">Searching trace…</p>
-				: result.page.hits.length ? result.page.hits.map((h, i) => <button key={i} className="reference-hit" onClick={() => onJump(result.tid, h.step)}>
+				: result.page.hits.length ? result.page.hits.map((h, i) => <div key={i} className="reference-entry"><button className="reference-hit" onClick={() => onJump(result.tid, h.step)}>
 					<span className="text-accent">{h.kind}</span><span>#{h.step} · T{result.tid}</span><span>{h.instruction}</span>
-					<span className="reference-location">{h.pc} · {h.function}{h.access && ` · ${h.access.address} · ${h.access.size} B · ${h.access.value}`}</span>
-				</button>) : <p>No matching references.</p>}
+					<span className="reference-location">{h.pc} · {h.function}{h.access ? ` · ${h.access.address} · ${h.access.size} B · ${h.access.value ?? "?"} · ${h.access.confidence}` : " · derived"}</span>
+				</button>
+					{onTaint && h.access && <button className="text-action" type="button"
+						aria-pressed={tid === result.tid && anchor.step === h.step}
+						onClick={() => { setAnchor({ tid: result.tid, step: h.step }); setAfter(h.kind === "Write"); }}>Set origin</button>}
+				</div>) : <p>No matching references.</p>}
 		</div>
 		<footer className="reference-tools">
 			<span className="mr-auto text-muted">{result?.page.reason ?? (origin.panel === "strings" ? "References to this byte range across the recording." : "")}</span>
-			{onTaint && <div className="segments" aria-label="Taint analysis">
-				<FitButton onClick={() => onTaint(false, "register" in origin ? after : true)}>Backward taint</FitButton>
-				<FitButton onClick={() => onTaint(true, "register" in origin ? after : true)}>Forward taint</FitButton>
-			</div>}
+			{onTaint && (tid === null ? <span>Select an origin in this thread</span> : <>
+				<span className="font-mono-code">Origin T{tid} · #{anchor.step} · {after ? "after" : "before"}</span>
+				{!("register" in origin) && <button type="button" className="text-action" onClick={() => setAfter(!after)}>Use {after ? "before" : "after"}</button>}
+				<div className="segments" aria-label="Taint analysis">
+					<FitButton onClick={() => onTaint(false, after, tid, anchor.step)}>Backward taint</FitButton>
+					<FitButton onClick={() => onTaint(true, after, tid, anchor.step)}>Forward taint</FitButton>
+				</div>
+			</>)}
 			{result && result.page.stop !== null && <button className="text-action font-mono-code" title="Go to this step"
 				onClick={() => onJump(result.tid, result.page.stop!)}>#{result.page.stop}</button>}
 			{(pages.length > 0 || result?.next) && <>

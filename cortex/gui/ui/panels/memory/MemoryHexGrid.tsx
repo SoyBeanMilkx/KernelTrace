@@ -1,3 +1,4 @@
+import { History, Search } from "lucide-react";
 import { keyboardContextMenu, useContextMenu } from "../../chrome/ContextMenu";
 import { byteAt, rangeBetween, type ByteRange } from "../../references/byteRange";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -40,7 +41,8 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 		if (selection && addr >= selection.address && addr < selection.address + BigInt(selection.length)) return "bg-chosen text-ink";
 		const highlighted = highlight && addr >= highlight.addr && addr < highlight.addr + BigInt(highlight.length);
 		if (highlighted && highlight.kind === "match") return "bg-match text-on-match";
-		if (cell && snapshot.touchedAtStep.has(addr)) return cell.isWrite ? "memory-write" : "memory-read";
+		if (cell?.value === null) return "text-unobserved";
+		if (cell && snapshot.touchedAtStep.has(addr)) return cell.kind === "snapshot" ? "text-accent" : cell.kind === "write" ? "memory-write" : "memory-read";
 		if (highlighted) return "bg-chosen text-(color:--md-sys-color-on-secondary-container)";
 		if (!cell) return "text-unobserved";
 		return cell.lastStep === null && !ascii ? "text-muted" : "text-ink";
@@ -62,8 +64,8 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 				? selection : { address, length: 1 };
 			onSelect(range);
 			menu(e, [
-				onHistory && { label: "Access history…", run: () => onHistory(range) },
-				onSearch && { label: "Search accesses…", run: () => onSearch(range) },
+				onHistory && { icon: History, label: "Access history…", run: () => onHistory(range) },
+				onSearch && { icon: Search, label: "Search accesses…", run: () => onSearch(range) },
 			]);
 		}} role="region" aria-label="Memory bytes" tabIndex={0} className="hex-viewport min-w-0 flex-1 cursor-text overflow-auto overscroll-contain px-2.5 font-mono-code select-text">
 		<div className="hex-dump" style={{ "--address-width": `${addressWidth}ch` } as CSSProperties}>
@@ -83,15 +85,15 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 							{group.map(c => {
 								const cell = snapshot.bytes.get(addr + BigInt(c));
 								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), false)}
-									title={cell ? `${hex64(addr + BigInt(c))} = 0x${byteHex(cell.value)} · ${cell.lastStep === null ? "static" : "#" + cell.lastStep}` : `${hex64(addr + BigInt(c))} (unobserved)`}>
-									{cell ? byteHex(cell.value) : "--"}
+									title={cell ? `${hex64(addr + BigInt(c))} = ${cell.value === null ? "?" : "0x" + byteHex(cell.value)} · ${cell.kind} · ${cell.confidence} · ${cell.lastStep === null ? "static" : "#" + cell.lastStep}` : `${hex64(addr + BigInt(c))} (unobserved)`}>
+									{cell ? cell.value === null ? "??" : byteHex(cell.value) : "--"}
 								</span>;
 							})}
 						</div>)}
 						<span className="hex-ascii whitespace-pre">
 							{cols.map(c => {
 								const cell = snapshot.bytes.get(addr + BigInt(c));
-								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), true)}>{cell ? byteAscii(cell.value) : "·"}</span>;
+								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), true)}>{cell?.value != null ? byteAscii(cell.value) : "·"}</span>;
 							})}
 						</span>
 					</div>;

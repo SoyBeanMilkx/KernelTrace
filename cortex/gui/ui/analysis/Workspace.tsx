@@ -12,6 +12,8 @@ interface SearchSession {
 	call: CallNode | null;
 	seed?: RangeSeed;
 	visible: boolean;
+	includeChildren: boolean | null;
+	range?: [number,number];
 }
 const Search = createContext<((seed?: RangeSeed) => void) | null>(null);
 export const useConditionSearch = () => useContext(Search);
@@ -32,14 +34,15 @@ export function AnalysisWorkspace({ store, jump, taint, children }: {
 		if (!file || tid === null) return;
 		const token = ++request.current;
 		const pinned = store.calls.selectedCall;
-		if (!seed && search?.tid === tid && (!pinned || pinned.id === search.call?.id)) {
+		const row = store.instruction.currentRow;
+		const includeChildren = pinned ? store.calls.includeChildren : null;
+		if (search?.range === store.calls.range && !seed && !search?.seed && search?.tid === tid && (pinned?.id ?? row?.call_id) === search.call?.id && includeChildren === search.includeChildren) {
 			setSearch({ ...search, visible: true });
 			return;
 		}
-		const row = store.instruction.currentRow;
 		try {
 			const call = pinned ?? (row?.tid === tid ? (await getKtrCalls(file.id, tid, row.call_id, 1))[0] : null);
-			if (request.current === token) setSearch({ key: token, tid, call: call ?? null, seed, visible: true });
+			if (request.current === token) setSearch({ key: token, range: store.calls.range, tid, call: call ?? null, includeChildren, seed, visible: true });
 		} catch (error) {
 			if (request.current === token) store.setStatusMessage(String(error));
 		}
@@ -49,7 +52,7 @@ export function AnalysisWorkspace({ store, jump, taint, children }: {
 		<Search.Provider value={file && store.workspaceReady && tid !== null ? open : null}>
 			{children}
 			{workspace && search && <ConditionSearch key={search.key} workspace={workspace} initialTid={search.tid}
-				call={search.call} seed={search.seed} visible={search.visible} close={close}
+				call={search.call} includeChildren={search.includeChildren} seed={search.seed} visible={search.visible} close={close}
 				jump={(t, step) => { close(); jump(t, step); }} taint={start => { close(); taint(start); }}/>}
 		</Search.Provider>
 	</NotebookWorkspace>;

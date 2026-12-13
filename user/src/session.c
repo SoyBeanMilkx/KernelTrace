@@ -3,6 +3,8 @@
 #include "resolve.h"
 
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <sys/resource.h>
@@ -35,8 +37,9 @@ static void print_start(const struct kt_session *s, const struct kt_options *o) 
 		printf("tracing pid=%d module=%s base=0x%llx ", o->pid, o->so_name,
 			(unsigned long long)s->header.module_base);
 	}
-	printf("ranges=%u entry=0x%llx once=%d buf=%uMB -> %s\n", cfg->range_count,
+	printf("ranges=%u entry=0x%llx once=%d lossless=%d buf=%uMB -> %s\n", cfg->range_count,
 		(unsigned long long)cfg->entry_pc, !!(o->flags & KTRACE_CFG_ONCE),
+		!(o->flags & KTRACE_CFG_NO_LOSSLESS),
 		s->output.writer.chunk_count * KT_CHUNK_MB, o->out_path);
 	fflush(stdout);
 }
@@ -55,6 +58,13 @@ static int poll_status(struct kt_session *s, int *running) {
 	return 0;
 }
 
+static void boost_consumer_sched(void) {
+	struct sched_param sp;
+
+	sp.sched_priority = 1;
+	(void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+}
+
 static void consume(struct kt_session *s, const struct kt_options *o) {
 	struct kt_async_writer *writer = &s->output.writer;
 	uint64_t start = monotonic_ms();
@@ -66,6 +76,8 @@ static void consume(struct kt_session *s, const struct kt_options *o) {
 	uint8_t *buf = kt_writer_acquire(writer, &idx);
 	int running = 1;
 	int stopped = 0;
+
+	boost_consumer_sched();
 
 	while (buf) {
 		uint32_t written = 0;

@@ -10,12 +10,23 @@
 #define KT_PIDTYPE_PID 0
 #define KT_PIDTYPE_TGID 1
 #define KT_DAIF_IRQ_MASK (1ULL << 7)
+#define KT_TWA_RESUME 1
 
 struct task_struct;
 struct pt_regs;
 struct pid_namespace;
 struct file;
 struct path;
+struct kt_callback_head;
+
+typedef void (*kt_callback_fn_t)(struct kt_callback_head *head);
+
+struct kt_callback_head {
+	struct kt_callback_head *next;
+	kt_callback_fn_t func;
+};
+
+_Static_assert(sizeof(struct kt_callback_head) == 16, "callback_head ABI");
 
 typedef void (*kt_single_step_fn_t)(struct task_struct *task);
 typedef long (*kt_copy_from_user_nofault_fn_t)(void *dst, const void *src, size_t size);
@@ -32,6 +43,9 @@ typedef char *(*kt_file_path_fn_t)(struct file *filp, char *buf, int buflen);
 typedef char *(*kt_d_path_fn_t)(const struct path *path, char *buf, int buflen);
 typedef void (*kt_smp_call_fn_t)(void *info);
 typedef void (*kt_on_each_cpu_fn_t)(kt_smp_call_fn_t func, void *info, int wait);
+typedef int (*kt_task_work_add_fn_t)(struct task_struct *task,
+	struct kt_callback_head *work, int notify);
+typedef void (*kt_msleep_fn_t)(unsigned int msecs);
 
 struct kt_spinlock {
 	uint32_t held;
@@ -57,6 +71,8 @@ struct kt_kapi_syms {
 	kt_d_path_fn_t d_path;
 	kt_on_each_cpu_fn_t on_each_cpu;
 	kt_on_each_cpu_fn_t smp_call_function;
+	kt_task_work_add_fn_t task_work_add;
+	kt_msleep_fn_t msleep;
 };
 
 struct kt_kapi_ctx {
@@ -119,5 +135,8 @@ uint64_t kapi_timestamp(void);
 void kapi_sync_rcu(void);
 void kapi_on_each_cpu(kt_smp_call_fn_t fn, void *info);
 int kapi_fd_basename(int32_t fd, char *out, size_t out_size);
+int kapi_can_sleep_bp(void);
+int kapi_task_work_add_resume(struct task_struct *task, struct kt_callback_head *work);
+void kapi_msleep(unsigned int ms);
 
 #endif

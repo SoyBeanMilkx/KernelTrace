@@ -12,6 +12,7 @@
 #include "hooks.h"
 #include "kapi/kapi.h"
 #include "ring.h"
+#include "snap.h"
 
 static struct kt_spinlock g_session_lock;
 static struct ktrace_config_req g_saved_cfg;
@@ -56,6 +57,11 @@ void session_on_mmap(const struct kt_mapping *mapping) {
 	struct kt_trace_target target;
 	unsigned long flags;
 
+	if (!session_waiting_mmap()) {
+		if (session_running() && session_target(kapi_task_tgid(current)))
+			snap_prefault_mmap(mapping, session_config());
+		return;
+	}
 	if (!attach_resolve(&g_run_cfg, mapping, &target))
 		return;
 
@@ -94,6 +100,8 @@ int tracer_init(void) {
 void tracer_exit(void) {
 	tracer_stop();
 	hooks_uninstall();
+	engine_wait_bp_idle(0u);
+	kapi_sync_rcu();
 }
 
 static int validate_config(const struct ktrace_config_req *cfg) {
@@ -112,6 +120,15 @@ static int validate_config(const struct ktrace_config_req *cfg) {
 		return -EINVAL;
 	for (i = 0; i < cfg->range_count; i++) {
 		if (cfg->ranges[i].end <= cfg->ranges[i].start)
+			return -EINVAL;
+	}
+	if (cfg->snap_rule_count > KTRACE_MAX_SNAP_RULES)
+		return -EINVAL;
+	for (i = 0; i < cfg->snap_rule_count; i++) {
+		const struct ktrace_snap_rule *r = &cfg->snap_rules[i];
+		if (!r->target_va || !r->when)
+			return -EINVAL;
+		if (r->ptr_reg >= 8u || r->len_reg >= 8u || r->mul_reg >= 8u)
 			return -EINVAL;
 	}
 	return 0;
@@ -221,6 +238,7 @@ int tracer_stop(void) {
 			(unsigned long long)engine_total_steps(),
 			(unsigned long long)ring_dropped_total());
 	hwbp_clear_all_cpus();
+	engine_wait_bp_idle(500u);
 
 	flags = kapi_spin_lock_irqsave(&g_session_lock);
 	g_stops_in_progress--;
@@ -230,6 +248,7 @@ int tracer_stop(void) {
 
 void tracer_prepare_unload(void) {
 	tracer_stop();
+	engine_wait_bp_idle(5000u);
 }
 
 void tracer_get_status(struct ktrace_status_rsp *out) {

@@ -16,6 +16,7 @@ static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
 static uint32_t g_drain_cursor;
 static uint32_t g_backpressure_paused;
+static uint64_t g_last_drain_ts;
 
 static void ring_write_bytes(struct kt_cpu_ring *r, uint64_t pos,
 	const void *src, uint32_t len) {
@@ -99,6 +100,7 @@ int ring_init(void) {
 	g_drain_cursor = 0;
 	__atomic_store_n(&g_record_errors, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_last_drain_ts, kapi_timestamp(), __ATOMIC_RELEASE);
 
 	per_cpu = (uint64_t)cpus * KT_RING_CPU_BYTES_LARGE <= KT_RING_MAX_TOTAL_BYTES ?
 		KT_RING_CPU_BYTES_LARGE : KT_RING_CPU_BYTES_MED;
@@ -153,6 +155,7 @@ int ring_reset(void) {
 	g_drain_cursor = 0;
 	__atomic_store_n(&g_record_errors, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_last_drain_ts, kapi_timestamp(), __ATOMIC_RELEASE);
 	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
 		__atomic_store_n(&g_rings[i].read_pos, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_rings[i].write_pos, 0, __ATOMIC_RELEASE);
@@ -226,6 +229,80 @@ int ring_try_push_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 
 	__atomic_store_n(&r->write_pos, w + rec_len, __ATOMIC_RELEASE);
 	return 0;
+}
+
+int ring_has_headroom_irqoff(uint16_t cpu, uint32_t need_bytes, uint32_t reserve_shift) {
+	struct kt_cpu_ring *r;
+	uint64_t w;
+	uint64_t rd;
+	uint64_t req;
+
+	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE) || cpu >= KT_MAX_CPU_MAP)
+		return 0;
+	r = &g_rings[cpu];
+	if (!r->data)
+		return 0;
+	req = (uint64_t)need_bytes + (uint64_t)(r->ring_bytes >> reserve_shift);
+	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
+	rd = r->cached_read_pos;
+	if (r->ring_bytes - (w - rd) >= req)
+		return 1;
+	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	r->cached_read_pos = rd;
+	return r->ring_bytes - (w - rd) >= req;
+}
+
+int ring_above_high_water_irqoff(uint16_t cpu) {
+	struct kt_cpu_ring *r;
+	uint64_t w;
+	uint64_t rd;
+	uint64_t high;
+
+	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE) || cpu >= KT_MAX_CPU_MAP)
+		return 0;
+	r = &g_rings[cpu];
+	if (!r->data)
+		return 0;
+	high = (uint64_t)(r->ring_bytes >> 1) + (uint64_t)(r->ring_bytes >> 3);
+	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
+	rd = r->cached_read_pos;
+	if (w - rd < high)
+		return 0;
+	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	r->cached_read_pos = rd;
+	return w - rd >= high;
+}
+
+int ring_above_low_water(uint16_t cpu) {
+	struct kt_cpu_ring *r;
+	uint64_t w;
+	uint64_t rd;
+	uint64_t low;
+
+	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE) || cpu >= g_ring_count)
+		return 0;
+	r = &g_rings[cpu];
+	if (!r->data)
+		return 0;
+	low = (uint64_t)(r->ring_bytes >> KT_RING_BP_LOW_SHIFT);
+	w = __atomic_load_n(&r->write_pos, __ATOMIC_ACQUIRE);
+	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	return w > rd && (w - rd) > low;
+}
+
+int ring_drain_stalled(uint64_t max_stall_ms) {
+	uint64_t freq;
+	uint64_t max_ticks;
+	uint64_t last;
+
+	if (!max_stall_ms)
+		return 0;
+	freq = kapi_cntfrq();
+	if (!freq)
+		freq = KT_RING_FALLBACK_CNTFRQ;
+	max_ticks = (freq * max_stall_ms) / 1000ULL;
+	last = __atomic_load_n(&g_last_drain_ts, __ATOMIC_ACQUIRE);
+	return kapi_timestamp() - last >= max_ticks;
 }
 
 void ring_account_drop_irqoff(uint16_t cpu, uint16_t flags) {
@@ -310,6 +387,7 @@ int ring_drain_to_user(void *user_buf, uint32_t user_buf_size,
 		return -EBUSY;
 
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_last_drain_ts, kapi_timestamp(), __ATOMIC_RELEASE);
 	start_cpu = g_drain_cursor;
 	for (i = 0; i < g_ring_count; i++) {
 		uint32_t cpu = (start_cpu + i) % g_ring_count;

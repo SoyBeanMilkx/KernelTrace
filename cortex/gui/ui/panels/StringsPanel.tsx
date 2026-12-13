@@ -86,7 +86,7 @@ function StringList() {
 					<SelectableAction aria-pressed={index === selected?.index} onClick={() => setSelected({ row, index })}
 						className="string-result flex h-full w-full flex-col justify-center px-2.5 text-left font-mono-code">
 						<span className="block w-full truncate text-[11.5px] text-ink"><StringSnippet text={row.text} query={query} /></span>
-						<span className="block w-full truncate text-[10px] text-dim">{row.address} · {row.step === null ? `${workspace.session.module_name}+${row.offset}` : `#${row.step} · T${row.tid}`}</span>
+						<span className="block w-full truncate text-[10px] text-dim">{row.history && `${row.history.confidence} · ×${row.history.occurrences} · `}{row.address} · {row.step === null ? `${workspace.session.module_name}+${row.offset}` : `#${row.step} · T${row.tid}`}</span>
 					</SelectableAction>} />
 				<SurfacePresence>{selected && <StringReader key={selected.index} query={query} row={selected.row} onClose={() => setSelected(null)} />}</SurfacePresence>
 			</div>}

@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Copy, type LucideIcon } from "lucide-react";
+import { afterSurfaceTransition } from "./surfaceMotion";
 
 export interface ContextAction {
+	icon: LucideIcon;
 	label: string;
 	run: () => void;
 	shortcut?: string;
@@ -13,6 +16,7 @@ interface Menu {
 	x: number;
 	y: number;
 	groups: ContextAction[][];
+	closing?: boolean;
 }
 
 const Context = createContext<(event: MouseEvent<Element>, ...groups: ContextGroup[]) => void>(() => {});
@@ -26,7 +30,7 @@ export function ContextMenus({ children }: { children: ReactNode }) {
 		const selection = target.ownerDocument.getSelection();
 		if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(target)) {
 			const text = selection.toString();
-			groups.push([{ label: "Copy selection", run: () => { void navigator.clipboard.writeText(text); } }]);
+			groups.push([{ icon: Copy, label: "Copy selection", run: () => { void navigator.clipboard.writeText(text); } }]);
 		}
 		const actions = groups.map(group => group.filter((a): a is ContextAction => !!a)).filter(group => group.length);
 		if (!actions.length) return;
@@ -37,8 +41,11 @@ export function ContextMenus({ children }: { children: ReactNode }) {
 		const trigger = (event.target as Element).closest?.("button, [tabindex]") ?? target;
 		setMenu({ target, trigger, x: pointer ? event.clientX : bounds.left + 8, y: pointer ? event.clientY : bounds.bottom, groups: actions });
 	}, []);
-	const close = useCallback(() => setMenu(undefined), []);
-	return <Context.Provider value={show}>{children}{menu && createPortal(<ActionMenu menu={menu} close={close}/>, menu.target.closest("dialog[open]") ?? menu.target.ownerDocument.body)}</Context.Provider>;
+	const close = useCallback(() => setMenu(m => m && !m.closing ? { ...m, closing: true } : m), []);
+	const remove = useCallback(() => setMenu(m => m?.closing ? undefined : m), []);
+	return <Context.Provider value={show}>{children}{menu && createPortal(
+		<ActionMenu menu={menu} close={close} remove={remove}/>, menu.target.closest("dialog[open]") ?? menu.target.ownerDocument.body
+	)}</Context.Provider>;
 }
 
 export function keyboardContextMenu(e: React.KeyboardEvent<Element>) {
@@ -52,7 +59,7 @@ export function keyboardContextMenu(e: React.KeyboardEvent<Element>) {
 	return true;
 }
 
-function ActionMenu({ menu, close }: { menu: Menu; close: () => void }) {
+function ActionMenu({ menu, close, remove }: { menu: Menu; close: () => void; remove: () => void }) {
 	const box = useRef<HTMLDivElement>(null);
 	const restore = () => {
 		const target = menu.trigger as HTMLElement | SVGElement;
@@ -60,10 +67,13 @@ function ActionMenu({ menu, close }: { menu: Menu; close: () => void }) {
 	};
 	useLayoutEffect(() => {
 		const el = box.current!, doc = el.ownerDocument, win = doc.defaultView!;
+		if (menu.closing) return afterSurfaceTransition(el, remove);
 		const pad = 6;
 		const fit = (point: number, extent: number, limit: number) => Math.max(pad, Math.min(point, limit - extent - pad));
-		el.style.left = fit(menu.x, el.offsetWidth, win.innerWidth) + "px";
-		el.style.top = fit(menu.y, el.offsetHeight, win.innerHeight) + "px";
+		const x = fit(menu.x, el.offsetWidth, win.innerWidth), y = fit(menu.y, el.offsetHeight, win.innerHeight);
+		el.style.left = x + "px";
+		el.style.top = y + "px";
+		el.style.transformOrigin = (menu.x - x) + "px " + (menu.y - y) + "px";
 		menu.target.setAttribute("data-context-target", "");
 		el.querySelector("button")?.focus({ preventScroll: true });
 		const outside = (e: Event) => { if (!el.contains(e.target as Node)) close(); };
@@ -78,8 +88,8 @@ function ActionMenu({ menu, close }: { menu: Menu; close: () => void }) {
 			win.removeEventListener("blur", close);
 			win.removeEventListener("resize", close);
 		};
-	}, [menu, close]);
-	return <div ref={box} role="menu" aria-label="Context actions" className="context-actions"
+	}, [menu, close, remove]);
+	return <div ref={box} role="menu" aria-label="Context actions" className="context-actions" inert={menu.closing}
 		onContextMenu={e => e.preventDefault()} onKeyDown={e => {
 			e.stopPropagation();
 			if (e.key === "Escape" || e.key === "Tab") {
@@ -101,7 +111,7 @@ function ActionMenu({ menu, close }: { menu: Menu; close: () => void }) {
 		{menu.groups.map(group => <div role="group" key={group[0].label}>{group.map(action =>
 			<button type="button" role="menuitem" tabIndex={-1} key={action.label}
 				onClick={() => { restore(); close(); action.run(); }}>
-				{action.label}{action.shortcut && <kbd>{action.shortcut}</kbd>}
+				<action.icon size={16} aria-hidden="true" />{action.label}{action.shortcut && <kbd>{action.shortcut}</kbd>}
 			</button>)}</div>)}
 	</div>;
 }

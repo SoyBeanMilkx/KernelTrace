@@ -2,12 +2,9 @@
 	width: min(740px, 94vw);
 	max-height: min(88vh, 860px);
 	color: var(--color-ink);
-	--md-filled-button-container-height: 34px;
-	--md-filled-tonal-button-container-height: 34px;
-	--md-filled-button-label-text-size: 12px;
+	display: flex;
+	flex-direction: column;
 }
-.diff-dialog { display: flex; flex-direction: column; }
-.diff-dialog .dialog-heading { flex: none; padding: 22px 24px 18px; }
 .diff-body { min-height: 0; overflow: auto; padding: 0 24px; font-size: 13px; }
 .diff-sources, .diff-step-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .diff-sources { gap: 12px; }
@@ -29,7 +26,7 @@
 	min-height: 120px; padding: 14px; border: 1px dashed var(--color-divider);
 	color: var(--color-accent); background: var(--color-subtle);
 }
-.diff-picker:enabled:is(:hover, :focus-visible) { background: var(--color-hover); border-color: var(--color-accent); }
+.diff-picker:enabled:is(:hover, :focus-visible) { background: var(--color-hover); }
 .diff-picker-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px; margin-bottom: 5px; background: var(--color-chosen); color: var(--md-sys-color-on-secondary-container); }
 .diff-picker-label { font-size: 13px; font-weight: 600; }
 .diff-picker-types, .diff-notice, .diff-loading, .diff-job { color: var(--color-muted); font-size: 12px; }
@@ -41,9 +38,7 @@
 .diff-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 6px; }
 .diff-range > svg { margin-bottom: 10px; color: var(--color-muted); }
 .diff-option { display: flex; align-items: center; gap: 10px; width: fit-content; min-height: 48px; margin: 4px 0; color: var(--color-body); cursor: pointer; }
-.diff-option md-switch { --md-switch-track-width: 40px; --md-switch-track-height: 24px; --md-switch-selected-handle-width: 16px; --md-switch-selected-handle-height: 16px; --md-switch-handle-width: 12px; --md-switch-handle-height: 12px; }
 .diff-footer { display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: 8px; padding: 12px 24px 16px; border-top: 1px solid var(--color-divider); }
-.diff-footer :is(md-filled-button, md-filled-tonal-button) { padding-inline: 16px; }
 .diff-footer md-text-button, .diff-job md-text-button { padding-inline: 10px; }
 .diff-end { margin-inline: -10px auto; --md-text-button-label-text-color: var(--color-muted); }
 .diff-loading { display: grid; gap: 8px; }
@@ -59,7 +54,6 @@
 .diff-step { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 10px 13px; text-align: start; overflow-wrap: anywhere; }
 .diff-step + .diff-step { border-inline-start: 1px solid var(--color-rule); }
 button.diff-step:is(:hover, :focus-visible) { background: var(--color-chosen); }
-.diff-picker:focus-visible, .diff-step:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .diff-step-heading { display: flex; align-items: center; gap: 7px; color: var(--color-muted); font-size: 11px; }
 .diff-step-heading strong, .diff-step-heading svg { color: var(--color-accent); }
 .diff-step-heading svg { margin-inline-start: auto; }

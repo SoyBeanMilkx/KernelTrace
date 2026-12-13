@@ -6,8 +6,8 @@ fn pointer_read(rows: &[TraceStep], address: u64) -> Option<u64> {
 	let access = rows.iter().flat_map(|row| &row.mem).find(|m| {
 		m.addr < address.saturating_add(8) && address < m.addr.saturating_add(u64::from(m.size))
 	})?;
-	(!access.is_write && access.size == 8 && access.addr == address && access.value != 0)
-		.then_some(access.value)
+	(access.kind == crate::model::AccessKind::Read && access.size == 8 && access.addr == address && access.value? != 0)
+		.then_some(access.value?)
 }
 
 // Trace the two pointer loads independently. A matching value read into an
@@ -42,7 +42,7 @@ fn pointer_load(
 		} else {
 			None
 		};
-		if let Some(m) = access.filter(|m| !m.is_write && m.size == 8 && op & (1 << 26) == 0) {
+		if let Some(m) = access.filter(|m| m.kind == crate::model::AccessKind::Read && m.size == 8 && op & (1 << 26) == 0) {
 			return Some((i, m));
 		}
 		if row.deltas.iter().any(|d| d.index == reg) {
@@ -86,13 +86,13 @@ pub(super) fn dispatch(
 	})?;
 	let call = &rows[call_index];
 	let (slot_load, entry) = pointer_load(&rows[..call_index], reg, call.invocation_id, false)?;
-	if entry.value != node.target_va {
+	if entry.value? != node.target_va {
 		return None;
 	}
 	let base_reg = ((rows[slot_load].insn >> 5) & 31) as u8;
 	let (_, handle) = pointer_load(&rows[..slot_load], base_reg, call.invocation_id, true)?;
 	let receiver = call.regs[0];
-	let table = handle.value;
+	let table = handle.value?;
 	if handle.addr != receiver || table % 8 != 0 {
 		return None;
 	}

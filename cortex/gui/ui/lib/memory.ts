@@ -29,7 +29,7 @@ export function buildMemorySnapshot(
 			bytes.set(seg.base + BigInt(i), {
 				value: seg.bytes[i] & 0xff,
 				lastStep: null,
-				isWrite: false,
+				kind: "static", confidence: "observed",
 			});
 		}
 	}
@@ -39,13 +39,13 @@ export function buildMemorySnapshot(
 			break;
 		}
 		for (const m of row.mem) {
-			let v = BigInt(m.value);
+			let v = BigInt(m.value ?? 0);
 			for (let b = 0; b < m.size; b++) {
 				const addr = BigInt(m.addr) + BigInt(b);
 				bytes.set(addr, {
-					value: Number(v & 0xffn),
+					value: m.value === null ? null : Number(v & 0xffn),
 					lastStep: row.step,
-					isWrite: m.is_write,
+					kind: m.kind, confidence: m.value !== null && row.step < upToStep ? "inferred" : m.confidence,
 				});
 				if (row.step === upToStep) {
 					touchedAtStep.add(addr);
@@ -108,11 +108,11 @@ function parseHexPattern(input: string): (number | null)[] | null {
 }
 
 function formatAsciiPreview(bytes: Map<bigint, MemoryByte>, addr: bigint, len: number): string {
-	const total = Math.max(len, 16);
+	const total = Math.min(Math.max(len, 16), 48);
 	let out = "";
 	for (let i = 0; i < total; i++) {
 		const cell = bytes.get(addr + BigInt(i));
-		if (!cell) {
+		if (cell?.value == null) {
 			out += ".";
 		} else if (cell.value >= 0x20 && cell.value <= 0x7e) {
 			out += String.fromCharCode(cell.value);
@@ -123,12 +123,16 @@ function formatAsciiPreview(bytes: Map<bigint, MemoryByte>, addr: bigint, len: n
 	return out;
 }
 
+export function memoryPattern(mode: MemorySearchMode, query: string) {
+	return mode === "hex" ? parseHexPattern(query) : Array.from(new TextEncoder().encode(query));
+}
+
 export function searchMemory(
 	snapshot: MemorySnapshot,
 	mode: MemorySearchMode,
 	query: string,
 ): MemorySearchHit[] {
-	const trimmed = query.trim();
+	const trimmed = mode === "text" ? query : query.trim();
 	if (!trimmed) {
 		return [];
 	}
@@ -149,15 +153,7 @@ export function searchMemory(
 		];
 	}
 
-	let pattern: (number | null)[] | null = null;
-	if (mode === "hex") {
-		pattern = parseHexPattern(trimmed);
-	} else {
-		pattern = [];
-		for (let i = 0; i < trimmed.length; i++) {
-			pattern.push(trimmed.charCodeAt(i) & 0xff);
-		}
-	}
+	const pattern = memoryPattern(mode, trimmed);
 	if (!pattern || pattern.length === 0) {
 		return [];
 	}
@@ -170,7 +166,7 @@ export function searchMemory(
 		let lastStep: number | null = null;
 		for (let i = 0; i < pattern.length; i++) {
 			const cell = snapshot.bytes.get(startAddr + BigInt(i));
-			if (!cell) {
+			if (cell?.value == null) {
 				matched = false;
 				break;
 			}
@@ -190,9 +186,6 @@ export function searchMemory(
 				preview: formatAsciiPreview(snapshot.bytes, startAddr, pattern.length),
 				lastStep,
 			});
-			if (hits.length >= 64) {
-				break;
-			}
 		}
 	}
 

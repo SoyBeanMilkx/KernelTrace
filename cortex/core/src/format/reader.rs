@@ -7,13 +7,13 @@ use crate::format::elf::MainSoSymbols;
 use crate::format::ksym::KsymTable;
 use crate::format::maps::ProcMaps;
 use crate::format::{
-	KT_TLV_MAPS, KT_TLV_META, KT_TLV_SYMS, KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V1,
+	KT_TLV_MAPS, KT_TLV_META, KT_TLV_SUBSET, KT_TLV_SYMS, KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V1,
 	KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE, KTRACE_MAX_RANGES, KTRACE_RECORD_HDR_SIZE,
 	KTRACE_REG_COUNT, KTRACE_TLV_HDR_SIZE, KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC,
 	KTRACE_TRAILER_VERSION, KtrHeader, KtrTrailer, KtrTrailerFooter, RawRecord, read_cstr,
 	read_i32_le, read_u16_le, read_u32_le, read_u64_le,
 };
-use crate::model::{ResolvedAddr, SymbolLibInfo, TraceSessionInfo, TrailerMetaInfo, VaRange};
+use crate::model::{ResolvedAddr, SymbolLibInfo, TraceSessionInfo, VaRange};
 
 const STREAM_BUF_BYTES: usize = 4 * 1024 * 1024;
 
@@ -61,6 +61,9 @@ impl KtrFile {
 			}
 		}
 
+		if header.version == KTRACE_FILE_VERSION_V2 && footer.is_none() {
+			return Err(CortexError::InvalidFormat("Truncated KTR or invalid v2 footer".into()));
+		}
 		Ok(Self {
 			path: path_buf,
 			file_bytes,
@@ -85,6 +88,7 @@ impl KtrFile {
 			.meta
 			.as_ref()
 			.map(|m| m.total_steps)
+			.or_else(|| self.trailer.capture.subset.as_ref().map(|s| s.steps))
 			.unwrap_or(0);
 		TraceSessionInfo {
 			path: self.path.to_string_lossy().into_owned(),
@@ -102,16 +106,27 @@ impl KtrFile {
 			map_count: self.trailer.maps.len() as u32,
 			sym_libs: self.trailer.sym_libs.clone(),
 			loaded_steps: 0,
-			truncated: false,
+			capture: self.trailer.capture.clone(),
 		}
 	}
 
 	pub fn record_stream(&self) -> Result<RecordStream> {
+		self.open_stream(self.records_start, STREAM_BUF_BYTES)
+	}
+
+	pub fn record_stream_at(&self, offset: u64) -> Result<RecordStream> {
+		self.open_stream(offset, 128 << 10)
+	}
+
+	fn open_stream(&self, offset: u64, capacity: usize) -> Result<RecordStream> {
+		if !(self.records_start..=self.records_end).contains(&offset) {
+			return Err(CortexError::InvalidArg("Record offset outside KTR body".into()));
+		}
 		let mut file = File::open(&self.path)?;
-		file.seek(SeekFrom::Start(self.records_start))?;
+		file.seek(SeekFrom::Start(offset))?;
 		Ok(RecordStream {
-			reader: BufReader::with_capacity(STREAM_BUF_BYTES, file),
-			pos: self.records_start,
+			reader: BufReader::with_capacity(capacity, file),
+			pos: offset,
 			end: self.records_end,
 		})
 	}
@@ -211,28 +226,32 @@ impl RecordStream {
 				for (slot, bytes) in out
 					.reg_vals
 					.iter_mut()
-					.zip(bytes[KTRACE_RECORD_HDR_SIZE..].chunks_exact(8))
+					.zip(bytes[KTRACE_RECORD_HDR_SIZE..].as_chunks::<8>().0)
 				{
-					*slot = u64::from_le_bytes(bytes.try_into().unwrap());
+					*slot = u64::from_le_bytes(*bytes);
 				}
 			})?
 			.is_some())
 	}
 
-	pub(crate) fn read_record<T>(
+	pub fn read_record<T>(
 		&mut self,
 		decode: impl FnOnce(&[u8], u64) -> T,
 	) -> Result<Option<T>> {
 		let remaining = self.end - self.pos;
-		if remaining < KTRACE_RECORD_HDR_SIZE as u64 {
+		if remaining == 0 {
 			return Ok(None);
+		}
+		let truncated = || CortexError::InvalidFormat(format!("Truncated record at byte {}", self.pos));
+		if remaining < KTRACE_RECORD_HDR_SIZE as u64 {
+			return Err(truncated());
 		}
 		let buf = self.reader.fill_buf()?;
 		if buf.len() >= KTRACE_RECORD_HDR_SIZE {
 			let mask = read_u64_le(buf, 0x10);
 			let size = record_size_at(mask, self.pos)?;
 			if size as u64 > remaining {
-				return Ok(None);
+				return Err(truncated());
 			}
 			if buf.len() >= size {
 				let value = decode(&buf[..size], mask);
@@ -247,8 +266,7 @@ impl RecordStream {
 		let mask = read_u64_le(&bytes, 0x10);
 		let size = record_size_at(mask, self.pos)?;
 		if size as u64 > remaining {
-			self.pos = self.end;
-			return Ok(None);
+			return Err(truncated());
 		}
 		self.reader
 			.read_exact(&mut bytes[KTRACE_RECORD_HDR_SIZE..size])?;
@@ -353,27 +371,22 @@ fn parse_trailer(file: &mut File, footer: &KtrTrailerFooter) -> Result<KtrTraile
 	let mut trailer = KtrTrailer::default();
 	let mut pos = 0usize;
 
-	while pos + KTRACE_TLV_HDR_SIZE <= buf.len() {
+	for _ in 0..footer.tlv_count {
+		if pos + KTRACE_TLV_HDR_SIZE > buf.len() {
+			return Err(CortexError::InvalidFormat("Truncated TLV header".into()));
+		}
 		let tlv_type = read_u32_le(&buf, pos);
 		let tlv_len = read_u32_le(&buf, pos + 4) as usize;
 		pos += KTRACE_TLV_HDR_SIZE;
-		if pos + tlv_len > buf.len() {
-			break;
+		if tlv_len > buf.len() - pos {
+			return Err(CortexError::InvalidFormat("Truncated TLV payload".into()));
 		}
 		let payload = &buf[pos..pos + tlv_len];
 		pos += tlv_len;
 
 		match tlv_type {
-			KT_TLV_META if payload.len() >= 48 => {
-				trailer.meta = Some(TrailerMetaInfo {
-					cntfrq: read_u64_le(payload, 0x00),
-					total_steps: read_u64_le(payload, 0x08),
-					dropped_records: read_u64_le(payload, 0x10),
-					atomic_skips: read_u64_le(payload, 0x18),
-					ext_skips: read_u64_le(payload, 0x20),
-					cfg_flags: read_u32_le(payload, 0x28),
-				});
-			}
+			KT_TLV_META => trailer.parse_meta(payload, footer.trailer_offset - KTRACE_HEADER_SIZE as u64)?,
+			KT_TLV_SUBSET => trailer.parse_subset(payload)?,
 			KT_TLV_MAPS => {
 				let text = String::from_utf8_lossy(payload).into_owned();
 				trailer.maps = ProcMaps::parse(&text);
@@ -388,11 +401,16 @@ fn parse_trailer(file: &mut File, footer: &KtrTrailerFooter) -> Result<KtrTraile
 					});
 					trailer.symbols.insert(table);
 					trailer.raw_sym_blobs.push(payload.to_vec());
+				} else {
+					trailer.invalid_symbols.push(footer.trailer_offset + (pos - tlv_len - KTRACE_TLV_HDR_SIZE) as u64);
 				}
 			}
 			_ => {}
 		}
 	}
 
+	if pos != buf.len() {
+		return Err(CortexError::InvalidFormat("Incorrect TLV count".into()));
+	}
 	Ok(trailer)
 }

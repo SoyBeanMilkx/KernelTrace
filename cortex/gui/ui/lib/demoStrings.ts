@@ -42,6 +42,7 @@ export function demoStrings(workspace: LoadedWorkspace, source: StringSource): T
 		const bytes = new Map<bigint, number>();
 		for (const row of steps) {
 			for (const access of row.mem) {
+				if (access.value === null) continue;
 				let v = BigInt.asUintN(64, BigInt(access.value));
 				for (let i = 0; i < access.size; i++) {
 					bytes.set(BigInt(access.addr) + BigInt(i), Number(v & 255n));

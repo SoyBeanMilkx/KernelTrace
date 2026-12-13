@@ -1,6 +1,6 @@
 .cfg-panel { display: flex; height: 100%; min-height: 0; flex-direction: column; background: var(--color-panel); color: var(--color-ink); font-size: 12px; }
 .cfg-panel header, .cfg-tools { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
-.cfg-panel header { padding-bottom: 2px; }
+.cfg-panel header { padding-bottom: 2px; flex-wrap: wrap; }
 .cfg-panel header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfg-panel header span, .cfg-totals, .cfg-node text, .cfg-link text, .cfg-jump, .cfg-panel td { font-family: var(--font-mono-code), monospace; }
 .cfg-panel header span, .cfg-totals { color: var(--color-muted); font-size: 11px; }
@@ -8,6 +8,9 @@
 .cfg-tools { border-bottom: 1px solid var(--color-divider); flex-wrap: wrap; }
 .cfg-scroll { overflow: auto; flex: 1; min-height: 0; }
 .cfg-panel p, .cfg-empty { padding: 12px; color: var(--color-muted); font-size: 12px; }
+.cfg-empty { display: grid; height: 100%; place-content: center; justify-items: center; gap: 5px; text-align: center; background-color: var(--color-subtle); }
+.cfg-empty svg { margin-bottom: 8px; color: var(--color-accent); }
+.cfg-empty strong { font-size: 15px; font-weight: 550; color: var(--color-ink); }
 .cfg-panel table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cfg-panel th, .cfg-panel td { border-bottom: 1px solid var(--color-divider); text-align: right; padding: 6px 10px; }
 .cfg-panel th { position: sticky; top: 0; background: var(--color-panel); color: var(--color-muted); font-weight: 500; }
@@ -17,7 +20,7 @@
 .cfg-jump:hover { text-decoration: underline; }
 .cfg-node { cursor: pointer; }
 .cfg-node rect { fill: var(--color-panel); stroke: var(--color-divider); }
-.cfg-node:hover rect, .cfg-node:focus rect { fill: var(--color-chosen); stroke: var(--color-accent); }
+.cfg-node:is(:hover, :focus) rect { fill: var(--color-chosen); }
 .cfg-node text, .cfg-link text { fill: var(--color-muted); font-size: 10px; }
 .cfg-node .cfg-address { fill: var(--color-ink); font-size: 12px; font-weight: 600; }
 .cfg-link path { fill: none; stroke: var(--color-accent); stroke-width: 1.25; }

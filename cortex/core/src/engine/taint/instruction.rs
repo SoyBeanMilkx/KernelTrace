@@ -52,7 +52,6 @@ pub(super) fn transfers(
 	row: &ParsedRow,
 	op: &Disasm,
 	before: &Registers,
-	after: &Registers,
 	e: Effects,
 	live: &Frontier,
 	forward: bool,
@@ -66,7 +65,7 @@ pub(super) fn transfers(
 		if matches!(name, "prfm" | "prfum") {
 			return Ok(smallvec![Transfer::sink(operands(e.reads, e.narrow_reads), "Prefetch address")]);
 		}
-		return super::memory::transfers(row, op, before, after, e, live, forward);
+		return super::memory::transfers(row, op, before, e, live, forward);
 	}
 	let mut inputs = operands(e.reads, e.narrow_reads);
 	let outputs = operands(e.writes, e.narrow_writes);

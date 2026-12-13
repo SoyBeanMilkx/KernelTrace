@@ -1,7 +1,8 @@
+import { GitBranch } from "lucide-react";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { TraceStep } from "../lib/types";
-import { REC_FLAG_ATOMIC_SKIP, REC_FLAG_CALL_RETURN, REC_FLAG_EXT_RETURN, REC_FLAG_FUNC_RETURN, REC_FLAG_LOOP_BREAK } from "../lib/types";
+import { REC_FLAG_GAP, REC_FLAG_ATOMIC_SKIP, REC_FLAG_CALL_RETURN, REC_FLAG_EXT_RETURN, REC_FLAG_FUNC_RETURN, REC_FLAG_LOOP_BREAK } from "../lib/types";
 import { getKtrSteps } from "../lib/client";
 import type { Page } from "../references/types";
 import { useSessionPanel, useTraceView } from "../state/panelContexts";
@@ -14,7 +15,7 @@ interface BranchProps {
 	file?: number;
 	jump: (step: number) => void;
 }
-const gap = REC_FLAG_ATOMIC_SKIP | REC_FLAG_CALL_RETURN | REC_FLAG_EXT_RETURN | REC_FLAG_FUNC_RETURN | REC_FLAG_LOOP_BREAK;
+const gap = REC_FLAG_GAP | REC_FLAG_ATOMIC_SKIP | REC_FLAG_CALL_RETURN | REC_FLAG_EXT_RETURN | REC_FLAG_FUNC_RETURN | REC_FLAG_LOOP_BREAK;
 
 function BranchDetail({ row, next, file, jump }: BranchProps) {
 	const decision = branchDecision(row);
@@ -80,7 +81,7 @@ export function BranchDialog({ row, close }: { row: TraceStep; close: () => void
 	const { jumpToStep } = useTraceView();
 	const jump = (step: number) => { close(); jumpToStep(step); };
 	return <SurfaceDialog label="Branch decision" className="annotation-editor" onDismiss={close}>
-		<DialogHeader title="Branch decision" onClose={close}/>
+		<DialogHeader title="Branch decision" icon={<GitBranch size={21} />} onClose={close}/>
 		<div className="annotation-fields"><p className="annotation-target">T{row.tid} · #{row.step.toLocaleString()} · {row.mnemonic} {row.operands}</p>
 			{workspace.file ? <BranchAt file={workspace.file.id} tid={row.tid} step={row.step} jump={jump}/>
 				: <BranchDetail row={row} next={workspace.stepsByTid[row.tid]?.[row.step + 1]} jump={jump}/>}

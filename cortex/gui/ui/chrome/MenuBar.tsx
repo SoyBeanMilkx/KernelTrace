@@ -1,3 +1,4 @@
+import { useReports } from "../reports/Workspace";
 import { useNotebook } from "../analysis/Notebook";
 import { useConditionSearch } from "../analysis/Workspace";
 import type { Motion } from "../analysis/navigation";
@@ -7,6 +8,7 @@ import { formatBytes } from "../lib/format";
 import { isTauriRuntime } from "../lib/client";
 import { PanelId, TraceSessionInfo } from "../lib/types";
 import { WindowControls } from "./WindowControls";
+import { menuProps } from "./material";
 
 export interface MenuBarProps {
 	session?: TraceSessionInfo;
@@ -32,7 +34,7 @@ export interface MenuBarProps {
 	onShowSettings: () => void;
 }
 
-type MenuKey = "file" | "view" | "navigate" | "settings";
+type MenuKey = "analysis" | "file" | "view" | "navigate" | "settings";
 
 interface MenuItem {
 	label: string;
@@ -55,6 +57,8 @@ const PANEL_LABELS: { id: PanelId; label: string }[] = [
 
 export function MenuBar(props: MenuBarProps) {
 	const { session } = props;
+	const reports = useReports();
+	const { history, go } = reports.journal;
 	const notebook = useNotebook().actions;
 	const search = useConditionSearch();
 	const entryOffset = session ? BigInt(session.entry_pc) - BigInt(session.module_base) : 0n;
@@ -73,6 +77,11 @@ export function MenuBar(props: MenuBarProps) {
 			}
 		}
 		function handleKeyDown(e: KeyboardEvent) {
+			if (e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key) && !document.querySelector('dialog[open], [role="dialog"]')) {
+				e.preventDefault();
+				go(history.cursor + (e.key === "ArrowLeft" ? -1 : 1));
+				return;
+			}
 			if (document.querySelector("dialog[open]")) return;
 			if (e.key === "Escape") {
 				barRef.current?.querySelector<HTMLButtonElement>(".menu-trigger[aria-expanded=true]")?.focus();
@@ -129,9 +138,23 @@ export function MenuBar(props: MenuBarProps) {
 			],
 		},
 		{
+			key: "analysis",
+			label: "Analysis",
+			items: [
+				...([["profiler","Function Profiler / Flame Graph"],["timeline","Trace Timeline"],["compare","Compare Invocations"],
+					["diagnostics","Recording Diagnostics"],["journal","Analysis Workspace"]] as const).map(([id,label]) =>
+					({ label, checked: props.openPanels[id], disabled: !reports.ready, onClick: () => reports.reveal(id) })),
+				{ label: "", divider: true },
+				{ label: "Condition search…", disabled: !search, onClick: () => search?.() },
+				{ label: "Trace Diff…", disabled: !props.canCompare, onClick: props.onCompare },
+			],
+		},
+		{
 			key: "navigate",
 			label: "Navigate",
 			items: [
+				{ label: "Back", shortcut: "Alt+←", disabled: history.cursor <= 0, onClick: () => go(history.cursor - 1) },
+				{ label: "Forward", shortcut: "Alt+→", disabled: history.cursor >= history.rows.length - 1, onClick: () => go(history.cursor + 1) },
 				{ label: "Condition search…", disabled: !search, onClick: () => search?.() },
 				{ label: "Bookmarks and notes…", disabled: !notebook, onClick: notebook?.list },
 				{ label: "", divider: true },
@@ -168,7 +191,7 @@ export function MenuBar(props: MenuBarProps) {
 						<div key={m.key} className="relative">
 							<button
 								id={`menu-trigger-${m.key}`} type="button" aria-haspopup="menu"
-								disabled={!session && (m.key === "view" || m.key === "navigate")}
+								disabled={!session && (m.key === "view" || m.key === "navigate" || m.key === "analysis")}
 								onClick={e => {
 									setKeyboardMenu(e.detail === 0);
 									setOpenMenu(active ? null : m.key);
@@ -193,7 +216,7 @@ export function MenuBar(props: MenuBarProps) {
 
 							<md-menu anchor={`menu-trigger-${m.key}`} open={active} yOffset={5}
 								aria-label={m.label} defaultFocus={keyboardMenu ? "first-item" : "none"}
-								skipRestoreFocus quick={window.matchMedia("(prefers-reduced-motion: reduce)").matches}
+								skipRestoreFocus {...menuProps()}
 								onclosed={event => {
 									if (!(event.currentTarget as HTMLElementTagNameMap["md-menu"]).open)
 										setOpenMenu(current => current === m.key ? null : current);

@@ -4,7 +4,7 @@ use std::sync::{OnceLock, RwLock};
 use super::index::TraceIndex;
 use super::strings::{StringFilter, printable_strings};
 use crate::error::{CortexError, Result};
-use crate::format::elf::StaticImage;
+use crate::format::elf::{MainSoSymbols, StaticImage};
 
 #[derive(Clone)]
 pub struct SoString {
@@ -15,6 +15,7 @@ pub struct SoString {
 #[derive(Default)]
 pub(super) struct SoStrings {
 	pub image: StaticImage,
+	pub replacement: Option<MainSoSymbols>,
 	rows: OnceLock<Vec<SoString>>,
 	filter: StringFilter,
 }
@@ -52,7 +53,8 @@ impl SoStrings {
 impl TraceIndex {
 	pub fn attach_so_image(&self, path: &Path) -> Result<()> {
 		let data = self.workspace()?;
-		let image = StaticImage::load(path)?;
+		let mut symbols = MainSoSymbols::load_file(path, &self.session_info().module_name)?;
+		let image = std::mem::take(&mut symbols.static_segments);
 		if image.segments().next().is_none() {
 			return Err(CortexError::InvalidFormat(
 				"SO has no file-backed load segments".into(),
@@ -60,6 +62,7 @@ impl TraceIndex {
 		}
 		*data.so.write().unwrap() = SoStrings {
 			image,
+			replacement: Some(symbols),
 			..SoStrings::default()
 		};
 		Ok(())

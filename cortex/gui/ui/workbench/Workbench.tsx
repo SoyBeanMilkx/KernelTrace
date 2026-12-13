@@ -8,8 +8,9 @@ import {
 	IDockviewPanelProps,
 	themeLight,
 } from "dockview-react";
-import { Binary, Workflow, Braces, CaseSensitive, Cpu, GitFork, ListTree, PictureInPicture2 } from "lucide-react";
-import { memo, useCallback, useEffect, useImperativeHandle, useRef, useSyncExternalStore } from "react";
+
+import { Activity, ChartNoAxesColumn, Columns2, History, ListChecks, Binary, Workflow, Braces, CaseSensitive, Cpu, GitFork, ListTree, PictureInPicture2 } from "lucide-react";
+import { lazy, Suspense, memo, useCallback, useEffect, useImperativeHandle, useRef, useSyncExternalStore } from "react";
 import {
 	addPanelAtDefaultSlot,
 	applyDefaultLayout,
@@ -55,11 +56,13 @@ function showPanel(api: DockviewApi, id: PanelId) {
 
 function CallTreeDockPanel({ containerApi }: IDockviewPanelProps) {
 	const store = useCallPanels();
+	const { jumpToStep } = useTraceView();
 	const { workspace } = useSessionPanel();
 	return (
 		<CallTreePanel
 			key={workspace.file?.id ?? "demo"}
 			threads={workspace.session.threads}
+			range={store.range}
 			activeTid={store.activeTid}
 			source={store.callRows}
 			fileId={workspace.file?.id}
@@ -67,7 +70,7 @@ function CallTreeDockPanel({ containerApi }: IDockviewPanelProps) {
 			selectedCall={store.selectedCall}
 			onSelectTid={store.setActiveTid}
 			onSelectCall={store.selectCall}
-			onJumpStep={store.setSelectedStep}
+			onJumpStep={jumpToStep}
 			onControlFlow={() => showPanel(containerApi, "controlflow")}
 		/>
 	);
@@ -83,6 +86,8 @@ function TraceDockPanel(_props: IDockviewPanelProps) {
 			ordinal={store.rowOrdinal}
 			stepNavigation={store.stepNavigation}
 			searching={store.searching}
+			searchError={store.searchError}
+			onRetrySearch={store.retrySearch}
 			stepCount={store.stepCount}
 			onJump={store.jumpToStep}
 			selectedStep={store.selectedStep}
@@ -124,11 +129,15 @@ function ControlFlowDockPanel({ api, containerApi }: IDockviewPanelProps) {
 	const { workspace } = useSessionPanel();
 	const { selectedCall } = useCallPanels();
 	const { jumpToStep } = useTraceView();
-	if (!selectedCall) return <p className="cfg-empty">Select a function invocation in Functions to view its control flow.</p>;
+	if (!selectedCall) return <div className="cfg-empty graph-paper">
+		<Workflow size={34} strokeWidth={1.5} aria-hidden="true" />
+		<strong>No function selected</strong>
+		<p>Select a call in Functions to view its control flow.</p>
+	</div>;
 	return <ControlFlowPanel key={`${workspace.file?.id ?? "demo"}/${selectedCall.tid}/${selectedCall.id}`}
 		call={selectedCall}
-		base={workspace.session.module_base} hz={workspace.session.meta?.cntfrq}
-		lost={Boolean(workspace.session.meta?.dropped_records)} visible={visible}
+		base={workspace.session.module_base} hz={workspace.session.meta?.cntfrq ?? workspace.session.capture?.subset?.cntfrq ?? undefined}
+		lost={workspace.session.capture?.integrity === "partial"} visible={visible}
 		onJump={step => { jumpToStep(step, true); showPanel(containerApi, "trace"); }}/>;
 }
 
@@ -173,7 +182,7 @@ function MemoryDockPanel({ api }: IDockviewPanelProps) {
 }
 
 const workbenchTheme = { ...themeLight, gap: 6 };
-const tabIcons = { calltree: ListTree, trace: Braces, callgraph: GitFork, controlflow: Workflow, registers: Cpu, memory: Binary, strings: CaseSensitive };
+const tabIcons = { calltree: ListTree, trace: Braces, callgraph: GitFork, controlflow: Workflow, registers: Cpu, memory: Binary, strings: CaseSensitive, profiler: ChartNoAxesColumn, timeline: Activity, compare: Columns2, diagnostics: ListChecks, journal: History };
 
 function PanelTab(props: IDockviewPanelHeaderProps) {
 	const Icon = tabIcons[props.api.id as PanelId];
@@ -217,6 +226,11 @@ function GroupHeaderActions(props: IDockviewHeaderActionsProps) {
 	);
 }
 
+const Report = lazy(() => import("../reports/ReportDock"));
+function ReportDock(props: IDockviewPanelProps) {
+	return <Suspense fallback={<p className="report-message">Loading tools…</p>}><Report {...props}/></Suspense>;
+}
+
 const DOCK_COMPONENTS: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
 	calltree: CallTreeDockPanel,
 	trace: TraceDockPanel,
@@ -225,6 +239,7 @@ const DOCK_COMPONENTS: Record<string, React.FunctionComponent<IDockviewPanelProp
 	registers: RegistersDockPanel,
 	memory: MemoryDockPanel,
 	strings: StringsPanel,
+	profiler: ReportDock, timeline: ReportDock, compare: ReportDock, diagnostics: ReportDock, journal: ReportDock,
 };
 
 export const Workbench = memo(function Workbench({

@@ -1,6 +1,17 @@
 use crate::arm64::flow::sign_extend;
 use crate::format::KTRACE_REG_COUNT;
-use crate::model::MemAccess;
+use crate::model::{AccessKind, MemAccess};
+
+mod simd;
+
+pub(crate) fn is_simd_memory(insn: u32) -> bool {
+	match insn & 0x3e00_0000 {
+		0x0c00_0000 => insn >> 31 == 0,
+		0x1c00_0000 => insn & (1 << 24) == 0,
+		0x2c00_0000 | 0x3c00_0000 => true,
+		_ => false,
+	}
+}
 
 fn base_reg(regs: &[u64; KTRACE_REG_COUNT], rn: usize) -> u64 {
 	if rn == 31 { regs[31] } else { regs[rn] }
@@ -16,6 +27,27 @@ fn mask_value(val: u64, size: u8) -> u64 {
 		2 => val & 0xffff,
 		4 => val & 0xffff_ffff,
 		_ => val,
+	}
+}
+
+fn transfer(
+	addr: u64,
+	size: u8,
+	rt: usize,
+	store: bool,
+	pre: &[u64; KTRACE_REG_COUNT],
+	post: Option<&[u64; KTRACE_REG_COUNT]>,
+) -> MemAccess {
+	let (kind, value) = if store {
+		(AccessKind::Write, Some(gp_reg(pre, rt)))
+	} else {
+		(AccessKind::Read, post.filter(|_| rt != 31).map(|regs| regs[rt]))
+	};
+	MemAccess {
+		kind,
+		addr,
+		size,
+		value: value.map(|v| mask_value(v, size)),
 	}
 }
 
@@ -36,6 +68,9 @@ pub fn decode_mem_accesses(
 	pre_regs: &[u64; KTRACE_REG_COUNT],
 	post_regs: Option<&[u64; KTRACE_REG_COUNT]>,
 ) -> Vec<MemAccess> {
+	if is_simd_memory(insn) {
+		return simd::decode(pc, insn, pre_regs).unwrap_or_default();
+	}
 	let mut out = Vec::new();
 
 	if decode_lse_atomic(insn, pre_regs, post_regs, &mut out) {
@@ -47,7 +82,7 @@ pub fn decode_mem_accesses(
 	if decode_pair(insn, pre_regs, post_regs, &mut out) {
 		return out;
 	}
-	if decode_literal(pc, insn, post_regs, &mut out) {
+	if decode_literal(pc, insn, pre_regs, post_regs, &mut out) {
 		return out;
 	}
 	if decode_exclusive_ordered(insn, pre_regs, post_regs, &mut out) {
@@ -63,7 +98,7 @@ pub(crate) fn single_address(insn: u32, pre_regs: &[u64; KTRACE_REG_COUNT], size
 	Some(if (insn & 0x0100_0000) != 0 {
 		let imm12 = ((insn >> 10) & 0xfff) as u64;
 		base.wrapping_add(imm12 << size_bits)
-	} else if (insn & 0x0020_0c00) == 0x0020_0800 {
+	} else if (insn & 0x0020_4c00) == 0x0020_4800 {
 		let rm = ((insn >> 16) & 0x1f) as usize;
 		let option = (insn >> 13) & 7;
 		let s = (insn >> 12) & 1;
@@ -74,6 +109,7 @@ pub(crate) fn single_address(insn: u32, pre_regs: &[u64; KTRACE_REG_COUNT], size
 		let mode = (insn >> 10) & 3;
 		let simm9 = sign_extend(((insn >> 12) & 0x1ff) as u64, 9) as u64;
 		match mode {
+			0b10 if is_simd_memory(insn) => return None,
 			0b00 | 0b10 => base.wrapping_add(simm9),
 			0b01 => base,
 			0b11 => base.wrapping_add(simm9),
@@ -90,11 +126,7 @@ fn decode_single_reg(
 	post_regs: Option<&[u64; KTRACE_REG_COUNT]>,
 	out: &mut Vec<MemAccess>,
 ) -> bool {
-	if (insn & 0x3a00_0000) != 0x3800_0000 {
-		return false;
-	}
-	let v = (insn >> 26) & 1;
-	if v != 0 {
+	if (insn & 0x3e00_0000) != 0x3800_0000 {
 		return false;
 	}
 
@@ -108,28 +140,19 @@ fn decode_single_reg(
 
 	let access_size = 1u8 << size_bits;
 	let rt = (insn & 0x1f) as usize;
-	let Some(addr) = single_address(insn, pre_regs, size_bits) else { return false };
-
-	let value = if is_store {
-		mask_value(gp_reg(pre_regs, rt), access_size)
-	} else if let Some(post) = post_regs {
-		mask_value(gp_reg(post, rt), access_size)
-	} else {
-		0
+	let Some(addr) = single_address(insn, pre_regs, size_bits) else {
+		return false;
 	};
 
-	out.push(MemAccess {
-		is_write: is_store,
-		addr,
-		size: access_size,
-		value,
-	});
+	out.push(transfer(addr, access_size, rt, is_store, pre_regs, post_regs));
 	true
 }
 
 pub(crate) fn pair_address(insn: u32, regs: &[u64; KTRACE_REG_COUNT], scale: u32) -> u64 {
 	let base = base_reg(regs, ((insn >> 5) & 31) as usize);
-	if (insn >> 23) & 3 == 1 { return base; }
+	if (insn >> 23) & 3 == 1 {
+		return base;
+	}
 	let offset = sign_extend(u64::from((insn >> 15) & 127), 7) << scale;
 	base.wrapping_add(offset as u64)
 }
@@ -141,10 +164,6 @@ fn decode_pair(
 	out: &mut Vec<MemAccess>,
 ) -> bool {
 	if (insn & 0x3e00_0000) != 0x2800_0000 {
-		return false;
-	}
-	let v = (insn >> 26) & 1;
-	if v != 0 {
 		return false;
 	}
 	let opc = (insn >> 30) & 3;
@@ -164,38 +183,20 @@ fn decode_pair(
 	let addr0 = pair_address(insn, pre_regs, scale);
 	let addr1 = addr0.wrapping_add(access_size as u64);
 
-	let (v0, v1) = if is_store {
-		(
-			mask_value(gp_reg(pre_regs, rt), access_size),
-			mask_value(gp_reg(pre_regs, rt2), access_size),
-		)
-	} else if let Some(post) = post_regs {
-		(
-			mask_value(gp_reg(post, rt), access_size),
-			mask_value(gp_reg(post, rt2), access_size),
-		)
-	} else {
-		(0, 0)
-	};
-
-	out.push(MemAccess {
-		is_write: is_store,
-		addr: addr0,
-		size: access_size,
-		value: v0,
-	});
-	out.push(MemAccess {
-		is_write: is_store,
-		addr: addr1,
-		size: access_size,
-		value: v1,
-	});
+	out.push(transfer(addr0, access_size, rt, is_store, pre_regs, post_regs));
+	out.push(transfer(addr1, access_size, rt2, is_store, pre_regs, post_regs));
 	true
+}
+
+fn literal_address(pc: u64, insn: u32) -> u64 {
+	let imm19 = sign_extend(u64::from((insn >> 5) & 0x7_ffff), 19);
+	pc.wrapping_add_signed(imm19 << 2)
 }
 
 fn decode_literal(
 	pc: u64,
 	insn: u32,
+	pre_regs: &[u64; KTRACE_REG_COUNT],
 	post_regs: Option<&[u64; KTRACE_REG_COUNT]>,
 	out: &mut Vec<MemAccess>,
 ) -> bool {
@@ -208,18 +209,9 @@ fn decode_literal(
 		1 => 8,
 		_ => return false,
 	};
-	let imm19 = sign_extend(((insn >> 5) & 0x7_ffff) as u64, 19);
-	let addr = pc.wrapping_add((imm19 << 2) as u64);
+	let addr = literal_address(pc, insn);
 	let rt = (insn & 0x1f) as usize;
-	let value = post_regs
-		.map(|post| mask_value(gp_reg(post, rt), access_size))
-		.unwrap_or(0);
-	out.push(MemAccess {
-		is_write: false,
-		addr,
-		size: access_size,
-		value,
-	});
+	out.push(transfer(addr, access_size, rt, false, pre_regs, post_regs));
 	true
 }
 
@@ -259,47 +251,19 @@ fn decode_exclusive_ordered(
 	let is_store = l == 0;
 
 	if is_pair {
-		let (v0, v1) = if is_store {
-			(
-				mask_value(gp_reg(pre_regs, rt), access_size),
-				mask_value(gp_reg(pre_regs, rt2), access_size),
-			)
-		} else if let Some(post) = post_regs {
-			(
-				mask_value(gp_reg(post, rt), access_size),
-				mask_value(gp_reg(post, rt2), access_size),
-			)
-		} else {
-			(0, 0)
-		};
-		out.push(MemAccess {
-			is_write: is_store,
-			addr,
-			size: access_size,
-			value: v0,
-		});
-		out.push(MemAccess {
-			is_write: is_store,
-			addr: addr.wrapping_add(access_size as u64),
-			size: access_size,
-			value: v1,
-		});
+		out.push(transfer(addr, access_size, rt, is_store, pre_regs, post_regs));
+		out.push(transfer(
+			addr.wrapping_add(access_size as u64),
+			access_size,
+			rt2,
+			is_store,
+			pre_regs,
+			post_regs,
+		));
 		return true;
 	}
 
-	let value = if is_store {
-		mask_value(gp_reg(pre_regs, rt), access_size)
-	} else if let Some(post) = post_regs {
-		mask_value(gp_reg(post, rt), access_size)
-	} else {
-		0
-	};
-	out.push(MemAccess {
-		is_write: is_store,
-		addr,
-		size: access_size,
-		value,
-	});
+	out.push(transfer(addr, access_size, rt, is_store, pre_regs, post_regs));
 	true
 }
 
@@ -317,21 +281,15 @@ fn decode_lse_atomic(
 		let rt = (insn & 0x1f) as usize;
 		let addr = base_reg(pre_regs, rn);
 		let expected = mask_value(gp_reg(pre_regs, rs), access_size);
-		let old_val = post_regs
-			.map(|post| mask_value(gp_reg(post, rs), access_size))
-			.unwrap_or(expected);
-		out.push(MemAccess {
-			is_write: false,
-			addr,
-			size: access_size,
-			value: old_val,
-		});
-		if old_val == expected {
+		let read = transfer(addr, access_size, rs, false, pre_regs, post_regs);
+		let success = read.value == Some(expected);
+		out.push(read);
+		if success {
 			out.push(MemAccess {
-				is_write: true,
+				kind: AccessKind::Write,
 				addr,
 				size: access_size,
-				value: mask_value(gp_reg(pre_regs, rt), access_size),
+				value: Some(mask_value(gp_reg(pre_regs, rt), access_size)),
 			});
 		}
 		return true;
@@ -350,46 +308,38 @@ fn decode_lse_atomic(
 	let addr = base_reg(pre_regs, rn);
 	let src_val = mask_value(gp_reg(pre_regs, rs), access_size);
 
-	let old_val = if rt != 31 {
-		post_regs
-			.map(|post| mask_value(gp_reg(post, rt), access_size))
-			.unwrap_or(0)
-	} else {
-		0
-	};
-
+	let read = transfer(addr, access_size, rt, false, pre_regs, post_regs);
+	let old_val = read.value;
 	if rt != 31 {
-		out.push(MemAccess {
-			is_write: false,
-			addr,
-			size: access_size,
-			value: old_val,
-		});
+		out.push(read);
 	}
-
 	let new_val = if is_swp {
-		src_val
-	} else if rt != 31 {
-		let computed = match opc {
-			0 => old_val.wrapping_add(src_val),
-			1 => old_val & !src_val,
-			2 => old_val ^ src_val,
-			3 => old_val | src_val,
-			4 => (sign_extend(old_val, (access_size as u32) * 8)
-				.max(sign_extend(src_val, (access_size as u32) * 8))) as u64,
-			5 => (sign_extend(old_val, (access_size as u32) * 8)
-				.min(sign_extend(src_val, (access_size as u32) * 8))) as u64,
-			6 => old_val.max(src_val),
-			7 => old_val.min(src_val),
-			_ => src_val,
-		};
-		mask_value(computed, access_size)
+		Some(src_val)
 	} else {
-		src_val
+		old_val.map(|old_val| {
+			let computed = match opc {
+				0 => old_val.wrapping_add(src_val),
+				1 => old_val & !src_val,
+				2 => old_val ^ src_val,
+				3 => old_val | src_val,
+				4 => {
+					(sign_extend(old_val, (access_size as u32) * 8)
+						.max(sign_extend(src_val, (access_size as u32) * 8))) as u64
+				}
+				5 => {
+					(sign_extend(old_val, (access_size as u32) * 8)
+						.min(sign_extend(src_val, (access_size as u32) * 8))) as u64
+				}
+				6 => old_val.max(src_val),
+				7 => old_val.min(src_val),
+				_ => src_val,
+			};
+			mask_value(computed, access_size)
+		})
 	};
 
 	out.push(MemAccess {
-		is_write: true,
+		kind: AccessKind::Write,
 		addr,
 		size: access_size,
 		value: new_val,

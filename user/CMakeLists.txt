@@ -17,6 +17,7 @@ add_executable(ktrace
 	src/report.c
 	src/session.c
 	src/resolve.c
+	src/snaprules.c
 	src/symbols.c
 	src/trailer.c
 	src/writer.c

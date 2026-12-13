@@ -1,3 +1,4 @@
+mod capture;
 pub mod elf;
 pub mod ksym;
 pub mod maps;
@@ -22,6 +23,7 @@ pub const KTRACE_TLV_HDR_SIZE: usize = 8;
 pub const KT_TLV_META: u32 = 1;
 pub const KT_TLV_MAPS: u32 = 2;
 pub const KT_TLV_SYMS: u32 = 3;
+pub const KT_TLV_SUBSET: u32 = 0x4354_5801;
 
 pub const KTRACE_REC_FULL_REGS: u16 = 1 << 0;
 pub const KTRACE_REC_ATOMIC_SKIP: u16 = 1 << 1;
@@ -30,6 +32,14 @@ pub const KTRACE_REC_LOOP_BREAK: u16 = 1 << 3;
 pub const KTRACE_REC_CALL_RETURN: u16 = 1 << 4;
 pub const KTRACE_REC_FUNC_RETURN: u16 = 1 << 5;
 pub const KTRACE_REC_MEM_SNAP: u16 = 1 << 6;
+pub const REC_GAP: u16 = 1 << 15;
+pub const DISCONTINUITY: u16 = REC_GAP | KTRACE_REC_ATOMIC_SKIP | KTRACE_REC_LOOP_BREAK;
+
+pub fn mark_gap(flags: &mut u16, uncertain: bool) {
+	if uncertain && *flags & KTRACE_REC_FULL_REGS != 0 {
+		*flags |= REC_GAP;
+	}
+}
 
 #[derive(Debug, Clone)]
 pub struct KtrHeader {
@@ -67,12 +77,14 @@ pub struct KtrTrailerFooter {
 
 #[derive(Debug, Clone, Default)]
 pub struct KtrTrailer {
+	pub capture: crate::model::Capture,
 	pub meta: Option<TrailerMetaInfo>,
 	pub maps_raw: Option<String>,
 	pub maps: maps::ProcMaps,
 	pub symbols: ksym::SymbolStore,
 	pub sym_libs: Vec<SymbolLibInfo>,
 	pub raw_sym_blobs: Vec<Vec<u8>>,
+	pub invalid_symbols: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,9 +130,9 @@ pub fn decode_snap_accesses(va: u64, byte_len: usize, words: &[u64]) -> Vec<MemA
 		}
 		out.push(MemAccess {
 			addr: va.wrapping_add(off as u64),
-			value,
+			value: Some(value),
 			size: size as u8,
-			is_write: false,
+			kind: crate::model::AccessKind::Snapshot,
 		});
 		off += size;
 	}

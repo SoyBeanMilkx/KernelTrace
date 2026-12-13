@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getKtrStatus, filterKtrSteps, cancelFilter } from "../lib/client";
 import { FilterKind, IndexStatus } from "../lib/types";
 
@@ -37,26 +37,46 @@ export function useIndexStatus(id: number | undefined, report: (message: string)
 
 let nextQuery = 1;
 
-export function useTraceFilter(id: number | undefined, tid: number | null, kind: FilterKind, text: string, start: number, end: number, report: (s: string) => void) {
-	const key = id !== undefined && tid !== null && (kind !== "all" || text.trim()) ? JSON.stringify([id, tid, kind, text, start, end]) : "";
+export function useTraceFilter(id: number | undefined, tid: number | null, kind: FilterKind, input: string, start: number, end: number, call: number | null) {
+	const text = input.trim();
+	const key = id !== undefined && tid !== null && (kind !== "all" || text || call !== null) ? JSON.stringify([id, tid, kind, text, start, end, call]) : "";
 	const completed = useRef("");
-	const [result, setResult] = useState<{ key: string; token: number; count: number }>();
+	const [outcome, setOutcome] = useState<{ key: string; result: { token: number; count: number } } | { key: string; error: string }>();
+	const [attempt, setAttempt] = useState(0);
+	const retry = useCallback(() => setAttempt(n => n + 1), []);
 	useEffect(() => {
 		if (!key || id === undefined || tid === null || key === completed.current) return;
 		completed.current = "";
-		setResult(undefined);
+		setOutcome(undefined);
 		const token = nextQuery++;
 		let active = true;
+		let running = false;
 		const timer = setTimeout(() => {
-			void filterKtrSteps(id, tid, token, kind, text, start, end).then((count) => {
-				if (active) { completed.current = key; setResult({ key, token, count }); }
-			}, (err) => { if (active) report(String(err)); });
+			running = true;
+			void filterKtrSteps(id, tid, token, kind, text, start, end, call).then((count) => {
+				running = false;
+				if (!active) return;
+				completed.current = key;
+				setOutcome({ key, result: { token, count } });
+			}, err => {
+				running = false;
+				if (active) setOutcome({ key, error: String(err) || "Search failed" });
+			});
 		}, 180);
 		return () => {
 			active = false;
 			clearTimeout(timer);
-			if (completed.current !== key) void cancelFilter(token).catch(() => {});
+			if (running) void cancelFilter(token).catch(() => {});
 		};
-	}, [key, id, tid, kind, text, start, end, report]);
-	return { searching: Boolean(key && result?.key !== key), result: key && result?.key === key ? result : undefined };
+	}, [key, id, tid, kind, text, start, end, call, attempt]);
+	const current = outcome?.key === key ? outcome : undefined;
+	const result = current && "result" in current ? current.result : undefined;
+	return {
+		filtered: !!key,
+		searching: Boolean(key && !current),
+		count: key ? result?.count ?? 0 : Math.max(0, end - start),
+		token: result?.token,
+		error: current && "error" in current ? current.error : undefined,
+		retry,
+	};
 }

@@ -3,6 +3,7 @@
 
 #include <abi.h>
 
+#define KT_PROT_READ 1u
 #define KT_PROT_EXEC 4u
 
 struct kt_mapping {
@@ -10,6 +11,7 @@ struct kt_mapping {
 	uint64_t length;
 	uint64_t file_offset;
 	uint32_t prot;
+	uint32_t flags;
 	int32_t fd;
 };
 

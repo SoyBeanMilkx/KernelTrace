@@ -5,6 +5,8 @@ import { App } from "./app";
 import "./chrome/material";
 import "./styles.css";
 
+document.addEventListener("contextmenu", event => event.preventDefault());
+
 createRoot(document.getElementById("root")!).render(
 	<StrictMode>
 		<DialogLayer><App /></DialogLayer>

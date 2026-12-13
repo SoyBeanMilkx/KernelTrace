@@ -64,6 +64,7 @@ export function TraceSide({ label, file, status, selection, thread, disabled, ch
 							<FitInput className="field-control font-mono-code" aria-label={label + " end step"} inputMode="numeric" value={selection.end}
 								placeholder={String(thread.step_count - 1)} disabled={disabled} onChange={e => change({ ...selection, end: e.target.value })}/></label>
 					</div>
+					{file.session.capture && file.session.capture.integrity !== "complete" && <p className="diff-notice">Recording · {file.session.capture.integrity}</p>}
 					{!!file.session.meta?.dropped_records && <p className="diff-notice">{file.session.meta.dropped_records.toLocaleString()} dropped records</p>}
 				</>}
 		</div>}

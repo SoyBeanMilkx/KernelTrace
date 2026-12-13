@@ -1,6 +1,7 @@
 import {
 	type HexWord,
 	REC_FLAG_ATOMIC_SKIP,
+	REC_FLAG_GAP,
 	REC_FLAG_CALL_RETURN,
 	REC_FLAG_EXT_RETURN,
 	REC_FLAG_FUNC_RETURN,
@@ -90,6 +91,7 @@ export function mnemonicTone(mnem: string, isExternalCall: boolean): string {
 
 export function eventBadges(flags: number): EventBadge[] {
 	const out: EventBadge[] = [];
+	if (flags & REC_FLAG_GAP) out.push({ label: "GAP", cls: "bg-event-surface text-event" });
 	if (flags & REC_FLAG_FUNC_RETURN) {
 		out.push({ label: "FUNC_RET", cls: "bg-branch-surface text-branch" });
 	}

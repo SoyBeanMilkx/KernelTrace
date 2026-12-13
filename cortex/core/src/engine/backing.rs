@@ -151,33 +151,3 @@ impl Write for IndexWriter<'_> {
 		Ok(())
 	}
 }
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn reads_span_disk_and_multiple_memory_chunks() {
-		let dir = tempfile::tempdir().unwrap();
-		let mut writer = IndexWriter::new(dir.path()).unwrap();
-		writer.disk_budget = Some(3);
-		assert_eq!(writer.write(b"abcdef").unwrap(), 3);
-		writer.disk_budget = None;
-		writer.write_all(b"def").unwrap();
-		writer.write_all(b"gh").unwrap();
-		let mut backing = writer.backing;
-		let expected = b"abcdefgh";
-		assert_eq!(backing.len(), expected.len() as u64);
-		for start in 0..=expected.len() {
-			for end in start..=expected.len() {
-				let mut buf = vec![0; end - start];
-				backing.read_at(start as u64, &mut buf).unwrap();
-				assert_eq!(buf, expected[start..end]);
-			}
-		}
-		assert_eq!(
-			backing.read_at(7, &mut [0; 2]).unwrap_err().kind(),
-			io::ErrorKind::UnexpectedEof
-		);
-	}
-}

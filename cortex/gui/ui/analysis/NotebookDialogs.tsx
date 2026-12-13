@@ -1,4 +1,4 @@
-import { Bookmark, MessageSquare } from "lucide-react";
+import { ArrowRight, Bookmark, MessageSquare, PencilLine } from "lucide-react";
 import { useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
 import { FitInput } from "../chrome/FitText";
@@ -24,7 +24,7 @@ export function AnnotationEditor({ kind, target, initial, original, save, close 
 	}
 	const dismiss = () => { if (!busy) close(); };
 	return <SurfaceDialog label={title} className="annotation-editor" initialFocus={field} onDismiss={dismiss}>
-		<DialogHeader title={title} onClose={dismiss}/>
+		<DialogHeader title={title} icon={rename ? <PencilLine size={21} /> : <MessageSquare size={21} />} onClose={dismiss}/>
 		<form onSubmit={e => { e.preventDefault(); void submit(); }}>
 			<div className="annotation-fields"><p className="annotation-target">{target}</p>
 				{rename ? <FitInput ref={el => { field.current = el; }} aria-label="Function name" className="field-control"
@@ -45,14 +45,14 @@ export function MarksDialog({ marks, jump, edit, toggle, close }: {
 }) {
 	const menu = useContextMenu();
 	return <SurfaceDialog label="Bookmarks and notes" className="marks-dialog" onDismiss={close}>
-		<DialogHeader title="Bookmarks and notes" onClose={close}/>
+		<DialogHeader title="Bookmarks and notes" icon={<Bookmark size={21} />} onClose={close}/>
 		{marks.length ? <div className="marks-list">{marks.map(mark => {
 			const Icon = mark.bookmark ? Bookmark : MessageSquare;
 			return <button type="button" key={mark.tid + "/" + mark.step} aria-haspopup="menu" onClick={() => jump(mark)}
 				onKeyDown={keyboardContextMenu} onContextMenu={e => menu(e, [
-					{ label: "Go to step", run: () => jump(mark) },
-					{ label: mark.note ? "Edit note…" : "Add note…", run: () => edit(mark) },
-					{ label: mark.bookmark ? "Remove bookmark" : "Add bookmark", run: () => toggle(mark) },
+					{ icon: ArrowRight, label: "Go to step", run: () => jump(mark) },
+					{ icon: MessageSquare, label: mark.note ? "Edit note…" : "Add note…", run: () => edit(mark) },
+					{ icon: Bookmark, label: mark.bookmark ? "Remove bookmark" : "Add bookmark", run: () => toggle(mark) },
 				])}>
 				<Icon size={15}/><span><strong>#{mark.step.toLocaleString()}</strong> · T{mark.tid} · call #{mark.call}
 					{mark.note && <small>{mark.note}</small>}</span>

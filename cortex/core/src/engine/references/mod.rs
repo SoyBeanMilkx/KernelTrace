@@ -39,7 +39,8 @@ pub struct Hit {
 pub struct AccessDetail {
 	pub address: String,
 	pub size: u8,
-	pub value: String,
+	pub value: Option<String>,
+	pub confidence: crate::model::Confidence,
 }
 
 #[derive(Default, Serialize)]

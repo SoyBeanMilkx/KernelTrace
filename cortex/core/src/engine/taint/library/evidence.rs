@@ -1,7 +1,5 @@
 use super::super::{GAP, ParsedRow, TraceIndex};
 use super::effects::{Checked, MAX_EXPANSION};
-use crate::arm64::mem::decode_mem_accesses;
-use crate::format::KTRACE_REG_COUNT;
 use crate::model::MemAccess;
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
@@ -9,29 +7,14 @@ use std::cell::OnceCell;
 type Bytes = FxHashMap<u64, u8>;
 
 fn observe(bytes: &mut Bytes, accesses: &[MemAccess], inputs_only: bool) {
-	for m in accesses.iter().rev().filter(|m| !inputs_only || !m.is_write) {
-		for (i, value) in m.value.to_le_bytes().into_iter().take(m.size as usize).enumerate() {
+	for m in accesses.iter().rev().filter(|m| !inputs_only || !m.is_write()) {
+		let Some(value) = m.value else { continue };
+		for (i, value) in value.to_le_bytes().into_iter().take(m.size as usize).enumerate() {
 			if let Some(addr) = m.addr.checked_add(i as u64) {
 				bytes.entry(addr).or_insert(value);
 			}
 		}
 	}
-}
-
-// Parsed rows store capture-time snapshots first, followed by reconstructed instruction accesses.
-fn snapshots(insn: u32, accesses: &[MemAccess]) -> &[MemAccess] {
-	if insn & 0x0a00_0000 != 0x0800_0000 {
-		return accesses;
-	}
-	let ordinary = insn & 0x3a00_0000 == 0x3800_0000 && insn & 0x3f20_0c00 != 0x3820_0000
-		|| insn & 0x3e00_0000 == 0x2800_0000
-		|| insn & 0x3b00_0000 == 0x1800_0000;
-	if !ordinary {
-		return &[];
-	}
-	let regs = [0; KTRACE_REG_COUNT];
-	let count = decode_mem_accesses(0, insn, &regs, Some(&regs)).len();
-	&accesses[..accesses.len().saturating_sub(count)]
 }
 
 pub(super) struct Evidence<'a> {
@@ -104,18 +87,14 @@ impl<'a> Evidence<'a> {
 			// A store whose bytes the trace decoder could not reconstruct invalidates older evidence.
 			if row.insn & 0x0a00_0000 == 0x0800_0000
 				&& row.insn & (1 << 22) == 0
-				&& !row.mem.iter().any(|m| m.is_write)
+				&& !row.mem.iter().any(|m| m.is_write())
 			{
 				break;
 			}
-			let discards_load =
-				row.insn & 31 == 31 || row.insn & 0x3e00_0000 == 0x2800_0000 && (row.insn >> 10) & 31 == 31;
-			let accesses = if discards_load && !row.mem.iter().any(|m| m.is_write) {
-				snapshots(row.insn, &row.mem)
-			} else {
-				&row.mem
-			};
-			observe(&mut bytes, accesses, false);
+			if row.mem.iter().any(|m| m.value.is_none()) {
+				break;
+			}
+			observe(&mut bytes, &row.mem, false);
 			if row.flags & GAP != 0 {
 				break;
 			}
@@ -128,7 +107,8 @@ impl<'a> Evidence<'a> {
 			.get_or_init(|| {
 				let mut bytes = Bytes::default();
 				if let Some(row) = self.resume {
-					observe(&mut bytes, snapshots(row.insn, &row.mem), true);
+					let count = row.mem.partition_point(|m| m.kind == crate::model::AccessKind::Snapshot);
+					observe(&mut bytes, &row.mem[..count], true);
 				}
 				bytes
 			})

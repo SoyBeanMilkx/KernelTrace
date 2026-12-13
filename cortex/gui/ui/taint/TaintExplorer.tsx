@@ -1,5 +1,5 @@
 import { FitButton } from "../chrome/FitText";
-import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, Workflow } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
 import { useOpenSlice } from "./SliceDialog";
@@ -41,7 +41,7 @@ function Run({ id, start, visible, onJump, onClose, setForward, setAfter }: Prop
 	function show(page: number) { scroll.current = 0; scan.setPage(page); }
 	if (!visible) return null;
 	return <SurfaceDialog label="Taint analysis" className="references-dialog taint-dialog" onDismiss={onClose}>
-		<DialogHeader title="Taint analysis" onClose={onClose} />
+		<DialogHeader title="Taint analysis" icon={<Workflow size={21} />} onClose={onClose} />
 		<div className="reference-tools">
 			<strong className="font-mono-code">{name}</strong><span className="font-mono-code text-muted">T{start.tid} · #{start.step}</span>
 			<div className="segments" aria-label="Propagation direction">

@@ -1,4 +1,7 @@
-import type { ThreadSummary } from "../lib/types";
+import type { Confidence, ThreadSummary } from "../lib/types";
+
+let sequence = Date.now() * 16;
+export const nextJob = () => sequence += 2;
 
 export interface Selection { tid?: number; start: string; end: string }
 export interface Site { step: number; location: string; instruction: string; function: string; target: string | null }
@@ -14,9 +17,9 @@ export const reasons = {
 	right_end: "Right range ended first",
 	equal: "Recorded paths match",
 };
-export interface Diff { reason: keyof typeof reasons; matched: number; previous: Pair | null; at: Pair }
+export interface Diff { confidence: Confidence; reason: keyof typeof reasons; matched: number; previous: Pair | null; at: Pair }
 interface Counts { calls: number; child_calls: number; self_steps: number; first: number | null }
-export interface FunctionDelta { location: string; name: string; left: Counts; right: Counts }
+export interface FunctionDelta { confidence: Confidence; location: string; name: string; left: Counts; right: Counts }
 
 export function selectThread(threads: ThreadSummary[], chosen?: number, preferred?: number) {
 	return threads.find(t => t.tid === chosen) ?? threads.find(t => t.tid === preferred) ?? threads[0];

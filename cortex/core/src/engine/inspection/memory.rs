@@ -32,7 +32,7 @@ impl<'a> Memory<'a> {
 			.rows(self.tid, lo, (self.step - lo) as usize + 1, None)?;
 		let start = rows
 			.iter()
-			.rposition(|r| r.invocation_id != self.invocation)
+			.rposition(|r| r.invocation_id != self.invocation || r.flags & crate::format::DISCONTINUITY != 0)
 			.map_or(0, |i| i + 1);
 		let mut writes = observations::writes(&rows[start..]);
 		writes.retain(|w| w.step < self.step);
@@ -41,9 +41,11 @@ impl<'a> Memory<'a> {
 
 	pub fn bytes(&self, address: u64, size: usize) -> Result<Vec<Option<u8>>> {
 		let mut bytes = vec![(None, 0); size];
+		let mut observed = vec![false; size];
 		if address != 0 {
 			for cell in self.index.memory(self.tid, self.step, address, size)? {
-				bytes[cell.offset] = (Some(cell.value), cell.step);
+				bytes[cell.offset] = (cell.value, cell.step);
+				observed[cell.offset] = true;
 			}
 		}
 		for write in self.recent_writes()? {
@@ -51,7 +53,7 @@ impl<'a> Memory<'a> {
 		}
 		if address != 0 {
 			for (i, cell) in bytes.iter_mut().enumerate() {
-				if cell.0.is_none() && cell.1 == 0 {
+				if !observed[i] && cell.0.is_none() && cell.1 == 0 {
 					cell.0 = self.index.static_byte(address.wrapping_add(i as u64));
 				}
 			}
@@ -80,7 +82,7 @@ impl<'a> Memory<'a> {
 			.into_iter()
 			.enumerate()
 		{
-			if row.invocation_id != self.invocation {
+			if row.invocation_id != self.invocation || row.flags & crate::format::DISCONTINUITY != 0 {
 				break;
 			}
 			let boundary = row.call_target.is_some()
@@ -91,15 +93,16 @@ impl<'a> Memory<'a> {
 			}
 			for access in row.mem {
 				let off = access.addr.wrapping_sub(address);
-				if access.is_write
+				if access.is_write()
 					&& access.addr < address.saturating_add(len as u64)
 					&& address < access.addr.saturating_add(u64::from(access.size))
 				{
 					return Ok(bytes);
 				}
+				let Some(value) = access.value else { continue };
 				for i in 0..access.size {
 					if let Some(dst) = bytes.get_mut(off.wrapping_add(u64::from(i)) as usize) {
-						dst.get_or_insert(access.value.to_le_bytes()[i as usize]);
+						dst.get_or_insert(value.to_le_bytes()[i as usize]);
 					}
 				}
 			}

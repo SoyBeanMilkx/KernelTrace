@@ -5,8 +5,7 @@ use crate::arm64::mem::decode_mem_accesses;
 use crate::arm64::syscall::syscall_name;
 use crate::arm64::{disassemble, reg_name};
 use crate::format::{
-	KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FULL_REGS, KTRACE_REC_FUNC_RETURN,
-	KTRACE_REC_MEM_SNAP, KTRACE_REG_COUNT, RawRecord, decode_snap_accesses,
+	KTRACE_REC_FULL_REGS, KTRACE_REC_MEM_SNAP, KTRACE_REG_COUNT, RawRecord, decode_snap_accesses,
 };
 use crate::model::{MemAccess, RegDelta, SvcInfo};
 
@@ -61,40 +60,26 @@ impl Default for ThreadReplay {
 }
 
 pub struct ReplayEngine {
+	uncertain: bool,
 	disassemble: bool,
 	threads: HashMap<u32, ThreadReplay>,
 }
 
 fn can_attach_snap(prev: &PendingRecord, snap: &RawRecord) -> bool {
-	if prev.raw.invocation_id != snap.invocation_id {
-		return false;
-	}
-	if prev.after_svc
-		|| (prev.raw.flags
-			& (KTRACE_REC_EXT_RETURN | KTRACE_REC_CALL_RETURN | KTRACE_REC_FUNC_RETURN))
-			!= 0
-	{
-		return true;
-	}
-	matches!(
-		classify_flow(prev.raw.pc, prev.raw.insn),
-		FlowKind::CallDirect(_)
-			| FlowKind::CallIndirect(_)
-			| FlowKind::BranchDirect(_)
-			| FlowKind::BranchIndirect(_)
-			| FlowKind::Svc(_)
-	)
+	prev.raw.invocation_id == snap.invocation_id
+		&& super::session::accepts_snapshot(prev.raw.pc, prev.raw.insn, prev.raw.flags, prev.after_svc)
 }
 
 impl ReplayEngine {
-	pub fn new(disassemble: bool) -> Self {
+	pub fn new(disassemble: bool, uncertain: bool) -> Self {
 		Self {
+			uncertain,
 			disassemble,
 			threads: HashMap::new(),
 		}
 	}
 
-	pub fn push(&mut self, raw: RawRecord) -> Option<ReplayedStep> {
+	pub fn push(&mut self, mut raw: RawRecord) -> Option<ReplayedStep> {
 		let state = self.threads.entry(raw.tid).or_default();
 		if (raw.flags & KTRACE_REC_MEM_SNAP) != 0 {
 			if let Some(prev) = state.pending.as_mut()
@@ -128,6 +113,8 @@ impl ReplayEngine {
 		let mut after_svc = false;
 		let finished = if let Some(prev) = state.pending.take() {
 			let same_inv = prev.raw.invocation_id == raw.invocation_id;
+			crate::format::mark_gap(&mut raw.flags, same_inv && self.uncertain);
+			let same_inv = same_inv && raw.flags & crate::format::DISCONTINUITY == 0;
 			let post = if same_inv { Some(&cur_regs) } else { None };
 			let next_pc = if same_inv { Some(raw.pc) } else { None };
 			let next_flags = if same_inv { raw.flags } else { 0 };

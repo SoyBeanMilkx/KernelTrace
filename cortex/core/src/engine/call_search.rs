@@ -14,12 +14,27 @@ pub enum CallSort {
 	Steps,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallSearchRequest {
+	pub tid: u32,
+	pub query: String,
+	pub fold_libraries: bool,
+	#[serde(default)]
+	pub sort: CallSort,
+	pub start: usize,
+	pub count: usize,
+	pub call_id: Option<u32>,
+	pub range: Option<[u64; 2]>,
+}
+
 #[derive(Default)]
 pub(super) struct CallSearch {
 	revision: u64,
 	tid: u32,
 	folded: bool,
 	query: Option<String>,
+	range: Option<[u64; 2]>,
 	sort: CallSort,
 	ordinals: Vec<u32>,
 	ids: Vec<u32>,
@@ -33,20 +48,40 @@ pub struct CallSearchPage<T = CallNode> {
 }
 
 impl CallSearch {
-	pub fn update(&mut self, calls: &CallGraphBuilder, tid: u32, folded: bool, text: &str, sort: CallSort, names: &super::annotations::Names) {
-		let query = text.trim().to_lowercase();
-		if self.revision == names.revision && self.tid == tid && self.folded == folded && self.sort == sort && self.query.as_ref() == Some(&query) {
+	pub fn update(
+		&mut self,
+		calls: &CallGraphBuilder,
+		request: &CallSearchRequest,
+		names: &super::annotations::Names,
+	) {
+		let (tid, folded, sort, range) = (
+			request.tid,
+			request.fold_libraries,
+			request.sort,
+			request.range,
+		);
+		let query = request.query.trim().to_lowercase();
+		if self.range == range
+			&& self.revision == names.revision
+			&& self.tid == tid
+			&& self.folded == folded
+			&& self.sort == sort
+			&& self.query.as_ref() == Some(&query)
+		{
 			return;
 		}
 		let nodes = calls.nodes(tid);
 		let mut symbols = FxHashMap::default();
 		let mut ids = Vec::new();
 		let visit = |id: u32| {
+			let node = &nodes[id as usize];
+			if range.is_some_and(|[start, end]| node.start_step >= end || node.end_step < start) {
+				return;
+			}
 			if query.is_empty() {
 				ids.push(id);
 				return;
 			}
-			let node = &nodes[id as usize];
 			let module = node.module.as_str();
 			let name = names.name(node);
 			let matches = symbols.entry((module, name)).or_insert_with(|| {
@@ -78,7 +113,10 @@ impl CallSearch {
 				for &id in &ids {
 					ranks.entry(names.name(&nodes[id as usize])).or_insert(0u32);
 				}
-				let mut ordered: Vec<_> = ranks.keys().map(|&name| (name.to_lowercase(), name)).collect();
+				let mut ordered: Vec<_> = ranks
+					.keys()
+					.map(|&name| (name.to_lowercase(), name))
+					.collect();
 				ordered.sort_unstable();
 				for (rank, (_, name)) in ordered.into_iter().enumerate() {
 					ranks.insert(name, rank as u32);
@@ -86,7 +124,7 @@ impl CallSearch {
 				ids.sort_by_cached_key(|&id| ranks[names.name(&nodes[id as usize])]);
 			}
 			CallSort::Steps => {
-				ids.sort_by_cached_key(|&id| Reverse(calls.total_steps(tid, &nodes[id as usize])));
+				ids.sort_by_cached_key(|&id| Reverse(nodes[id as usize].total_steps));
 			}
 		}
 		let mut ordinals = Vec::new();
@@ -101,6 +139,7 @@ impl CallSearch {
 			tid,
 			folded,
 			query: Some(query),
+			range,
 			sort,
 			ordinals,
 			ids,
@@ -132,7 +171,11 @@ impl CallSearch {
 			Some(CallLocation {
 				ordinal,
 				id,
-				depth: if self.folded { calls.folded(self.tid)?.depths[id as usize] } else { calls.nodes(self.tid)[id as usize].depth },
+				depth: if self.folded {
+					calls.folded(self.tid)?.depths[id as usize]
+				} else {
+					calls.nodes(self.tid)[id as usize].depth
+				},
 			})
 		});
 		let rows = self

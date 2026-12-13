@@ -7,5 +7,7 @@
 @import "./styles/inspectors.css";
 @import "./styles/controlFlow.css";
 @import "./styles/diff.css";
-@import "./styles/motion.css";
 @import "./styles/analysis.css";
+@import "./styles/reports.css";
+@import "./styles/scrollbars.css";
+@import "./styles/motion.css";

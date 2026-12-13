@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaRange {
 	pub start: u64,
 	pub end: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
 	pub tid: u32,
 	pub step_count: u64,
@@ -14,7 +14,7 @@ pub struct ThreadSummary {
 	pub ext_call_count: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrailerMetaInfo {
 	pub cntfrq: u64,
 	pub total_steps: u64,
@@ -24,7 +24,44 @@ pub struct TrailerMetaInfo {
 	pub cfg_flags: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Integrity {
+	Complete,
+	Partial,
+	#[default]
+	Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accounting {
+	pub produced_bytes: u64,
+	pub slot_failures: u64,
+	pub record_errors: u64,
+	pub loop_breaks: u64,
+	pub stop_reason: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subset {
+	pub steps: u64,
+	pub limited: bool,
+	pub cntfrq: Option<u64>,
+	pub cfg_flags: Option<u32>,
+	pub source_integrity: Integrity,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capture {
+	pub integrity: Integrity,
+	pub result_flags: Option<u32>,
+	pub written_bytes: Option<u64>,
+	pub dropped_snap: Option<u64>,
+	pub accounting: Option<Accounting>,
+	pub subset: Option<Subset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapRegionInfo {
 	pub start: u64,
 	pub end: u64,
@@ -33,14 +70,14 @@ pub struct MapRegionInfo {
 	pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolLibInfo {
 	pub so_name: String,
 	pub sym_count: u32,
 	pub bytes: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceSessionInfo {
 	pub path: String,
 	pub version: u32,
@@ -62,7 +99,7 @@ pub struct TraceSessionInfo {
 	#[serde(default)]
 	pub loaded_steps: u64,
 	#[serde(default)]
-	pub truncated: bool,
+	pub capture: Capture,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,12 +110,43 @@ pub struct RegDelta {
 	pub after: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+	Observed,
+	Derived,
+	Inferred,
+	Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessKind {
+	Read,
+	Write,
+	Snapshot,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemAccess {
-	pub is_write: bool,
+	pub kind: AccessKind,
 	pub addr: u64,
 	pub size: u8,
-	pub value: u64,
+	pub value: Option<u64>,
+}
+
+impl MemAccess {
+	pub fn is_write(&self) -> bool {
+		self.kind == AccessKind::Write
+	}
+
+	pub fn confidence(&self) -> Confidence {
+		match (self.value, self.kind) {
+			(None, _) => Confidence::Unknown,
+			(_, AccessKind::Snapshot) => Confidence::Observed,
+			_ => Confidence::Derived,
+		}
+	}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +181,42 @@ pub struct TraceStep {
 	pub call_is_external: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CallArgs {
+	Registers([u64; 8]),
+	Archived([u64; 4]),
+}
+
+impl std::ops::Deref for CallArgs {
+	type Target = [u64];
+
+	fn deref(&self) -> &[u64] {
+		match self {
+			Self::Registers(args) => args,
+			Self::Archived(args) => args,
+		}
+	}
+}
+
+impl CallArgs {
+	fn save<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		if serializer.is_human_readable() {
+			self.serialize(serializer)
+		} else {
+			self.first_chunk::<4>().unwrap().serialize(serializer)
+		}
+	}
+
+	fn load<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		if deserializer.is_human_readable() {
+			Self::deserialize(deserializer)
+		} else {
+			<[u64; 4]>::deserialize(deserializer).map(Self::Archived)
+		}
+	}
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallNode {
 	pub id: u32,
@@ -128,10 +232,28 @@ pub struct CallNode {
 	pub depth: u16,
 	pub start_step: u64,
 	pub end_step: u64,
+	pub return_step: Option<u64>,
 	pub self_steps: u64,
 	pub total_steps: u64,
-	pub args: [u64; 4],
+	#[serde(serialize_with = "CallArgs::save", deserialize_with = "CallArgs::load")]
+	pub args: CallArgs,
 	pub ret_val: Option<u64>,
+}
+
+impl CallNode {
+	pub fn body_confidence(&self) -> Confidence {
+		if self.total_steps == 0 {
+			Confidence::Unknown
+		} else if self.return_step.is_none() || self.is_external {
+			Confidence::Inferred
+		} else {
+			Confidence::Derived
+		}
+	}
+
+	pub fn body_start(&self) -> u64 {
+		self.start_step + u64::from(self.parent_id.is_some())
+	}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

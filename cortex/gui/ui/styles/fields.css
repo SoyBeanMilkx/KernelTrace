@@ -12,15 +12,19 @@
 	appearance: none;
 }
 .field-control:is(:enabled, :has(input:enabled)):hover { border-color: var(--md-sys-color-outline); }
-.field-control:is(:focus-visible, [aria-expanded="true"]), .fit-field.field-control:focus-within {
+.fit-field.field-control:focus-within {
 	border-color: var(--color-accent);
 	outline: 2px solid var(--color-accent);
 	outline-offset: -2px;
 }
-.field-control:disabled, .field-control:has(input:disabled) { opacity: .55; }
+.field-control:disabled, .field-control:has(input:disabled) { opacity: .55; cursor: default; }
+.expand-fields { display: grid; grid-template-rows: 1fr; }
+.expand-fields > div { min-height: 0; overflow: hidden; }
+.expand-fields[inert] { grid-template-rows: 0fr; opacity: 0; }
 .field-control input::placeholder { color: var(--color-muted); }
 .choice-field { display: grid; min-width: 0; gap: 4px; container-type: inline-size; }
 .choice-trigger { display: flex; align-items: center; gap: 8px; text-align: start; }
+.choice-trigger:is(:focus-visible, [aria-expanded="true"]) { background: var(--color-chosen); }
 .choice-trigger svg { flex: none; }
 .choice-trigger > svg:last-child { margin-inline-start: auto; color: var(--color-muted); }
 .choice-trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); color: var(--color-accent); }

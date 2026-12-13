@@ -23,6 +23,7 @@ compile_commands.json
 *.so
 *.ktr
 *.atr
+*.atr.cidx
 *.ktr.idx
 target/
 node_modules/

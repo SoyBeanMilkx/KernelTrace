@@ -1,11 +1,12 @@
+import { Confidence } from "../chrome/Confidence";
 import { keyboardContextMenu, useContextMenu } from "../chrome/ContextMenu";
 import { useOpenReferences } from "../references/ReferenceWorkspace";
 import type { HexWord } from "../lib/types";
 import { SelectableAction } from "../workbench/SelectableAction";
-import { Check } from "lucide-react";
+import { Binary, Check, Copy, ListTree } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { decodePstateFlags, hex64, hexCompact, rawHex12 } from "../lib/format";
-import { REG_NAMES, TraceStep } from "../lib/types";
+import { REC_FLAG_FULL_REGS, REG_NAMES, TraceStep } from "../lib/types";
 
 import { CallInspection } from "./CallInspection";
 import { demoInspection } from "../lib/demoInspection";
@@ -78,6 +79,7 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 						className="max-h-[45%] min-h-0 overflow-y-auto overscroll-contain space-y-1.5 border-b border-divider bg-subtle px-2.5 py-2 text-[11px]">
 						{row.deltas.length > 0 && (
 							<div className="space-y-0.5 font-mono-code">
+								<span>Changes · <Confidence level="derived" /></span>
 								{row.deltas.map((d) => (
 									<div key={d.index} className="flex items-center justify-between">
 										<span className="text-accent">{d.name}</span>
@@ -100,12 +102,12 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 									>
 										<span className="text-body">
 											<span className="font-semibold text-body">
-												{m.is_write ? "W" : "R"}
-												{m.size}
+												{m.kind} · {m.size} B
 											</span>{" "}
 											{hexCompact(m.addr)}
 										</span>
-										<span className="text-ink">{hexCompact(m.value)}</span>
+										<Confidence level={m.confidence} />
+										<span className="text-ink">{m.value === null ? "?" : hexCompact(m.value)}</span>
 									</SelectableAction>
 								))}
 							</div>
@@ -120,7 +122,7 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 				)}
 
 				<div className="table-heading flex shrink-0 flex-wrap items-center justify-between gap-x-2 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-					<span>Registers (33)</span>
+					<span>Before step · <Confidence level={row.flags & REC_FLAG_FULL_REGS ? "observed" : "derived"} /></span>
 					<span>{openReferences ? "Name · refs / Value · memory" : "Value · memory"}</span>
 				</div>
 
@@ -134,9 +136,9 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 
 							return (
 								<div key={name} onKeyDown={keyboardContextMenu} onContextMenu={e => menu(e, [
-									{ label: "Copy value", run: () => copyValue(idx, val) },
-									canInspect && { label: "Show in Memory", run: () => onInspectMemory?.(BigInt(val), 1) },
-									openReferences && { label: "Register references…", run: () => openReferences({ panel: "registers", tid: row.tid, step: row.step, register: idx }) },
+									{ icon: Copy, label: "Copy value", run: () => copyValue(idx, val) },
+									canInspect && { icon: Binary, label: "Show in Memory", run: () => onInspectMemory?.(BigInt(val), 1) },
+									openReferences && { icon: ListTree, label: "Register references…", run: () => openReferences({ panel: "registers", tid: row.tid, step: row.step, register: idx }) },
 								])} className={`flex min-w-0 items-center justify-between rounded-xs px-1.5 py-0.5 text-left transition ${
 										changed
 											? "bg-chosen text-accent hover:bg-hover"

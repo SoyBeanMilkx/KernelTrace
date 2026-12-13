@@ -9,15 +9,21 @@
 
 .surface-slot { display: contents; }
 .surface-slot[data-exiting] > * { pointer-events: none; }
+.context-actions[inert] { opacity: 0; pointer-events: none; }
 
 @media (prefers-reduced-motion: no-preference) {
-	.welcome-content { animation: workspace-in var(--motion-enter) var(--ease-enter); }
+	.welcome-content { animation: workspace-in 320ms var(--ease-enter); }
+	.welcome-mark path { stroke-dasharray: 1; animation: draw-path 640ms var(--ease-standard); }
+	@keyframes draw-path { from { stroke-dashoffset: 1; } }
 	.cortex-dockview[data-ready="false"] { opacity: .3; }
 	.cortex-dockview[data-ready="true"] { animation: workspace-in 320ms var(--ease-enter); }
 	@keyframes workspace-in { from { opacity: .3; transform: translateY(8px); } }
 	.menu-trigger, .segments > button, .thread-choices > [role="button"], .text-action,
-	.search-field, .string-toolbar button, .reader-address, .panel-tab {
-		transition-property: background-color, color, box-shadow;
+	.search-field, .string-toolbar button, .reader-address, .panel-tab, .window-control,
+	.field-control, .notebook-note, .marks-list button, .context-actions button, .theme-option,
+	.analysis-hit button, .reference-hit, .call-list-tools button, .scroll-rail > div,
+	.diff-picker, .diff-step, .slice-export, .inspection-address {
+		transition-property: background-color, color, box-shadow, border-color;
 		transition-duration: var(--motion-state);
 		transition-timing-function: var(--ease-standard);
 	}
@@ -29,20 +35,42 @@
 	}
 	.search-field:has(input:focus) > svg { transform: scale(1.08); }
 	.text-action:active > svg { transform: scale(.9); }
+	.choice-trigger > svg:last-child, .theme-swatch, .diff-picker-icon {
+		transition: transform var(--motion-enter) var(--ease-standard), color var(--motion-state), background-color var(--motion-state);
+	}
+	.theme-option:hover .theme-swatch, .diff-picker:enabled:hover .diff-picker-icon { transform: translateY(-2px); }
+	.theme-option:active .theme-swatch, .diff-picker:enabled:active .diff-picker-icon { transform: scale(.93); }
+	.theme-option:has(input:checked) svg { animation: check-in var(--motion-enter) var(--ease-enter); }
+	@keyframes check-in { from { opacity: 0; transform: scale(.5); } }
+	.expand-fields { transition: grid-template-rows var(--motion-enter) var(--ease-standard), opacity var(--motion-enter); }
+	.expand-fields[inert] { transition-duration: var(--motion-exit); }
+	.cfg-node rect, .graph-card > rect { transition: fill var(--motion-state); }
 	.dock-panel-enter { animation: dock-panel-in var(--motion-enter) var(--ease-enter); }
 	@keyframes dock-panel-in { from { opacity: .35; transform: translateX(var(--panel-offset)); } }
 	.list-content { animation: results-in var(--motion-state) var(--ease-standard); }
 	@keyframes results-in { from { opacity: .8; } }
+	.analysis-results, .analysis-scope, .trace-scope, .diff-source, .diff-result, .cfg-empty,
+	.call-inspector, .surface-dialog [role="alert"] {
+		animation: details-in var(--motion-enter) var(--ease-enter);
+	}
+	@keyframes details-in { from { opacity: 0; transform: translateY(5px); } }
+	.address-hint { animation: details-in var(--motion-state) var(--ease-enter) 320ms backwards; }
 
 	.dialog-layer { transition: background-color var(--motion-exit) var(--ease-standard); }
 	.dialog-layer[data-visible] { transition-duration: var(--motion-enter); }
-	.surface-dialog { transition: opacity var(--motion-exit) var(--ease-standard); }
-	.surface-dialog[data-active] {
-		transition: opacity var(--motion-enter) var(--ease-enter);
+	.surface-dialog, .context-actions {
+		transition: opacity var(--motion-enter) var(--ease-enter), transform var(--motion-enter) var(--ease-enter);
 	}
+	.surface-dialog:not([data-active]), .context-actions[inert] {
+		transition-duration: var(--motion-exit);
+		transition-timing-function: var(--ease-exit);
+	}
+	.surface-dialog:not([data-active]) { transform: translateY(6px) scale(.98); }
+	.context-actions[inert] { transform: scale(.96); }
 	@starting-style {
 		.dialog-layer[open][data-visible] { background-color: transparent; }
-		.dialog-layer[open] .surface-dialog[data-active] { opacity: 0; }
+		.dialog-layer[open] .surface-dialog[data-active] { opacity: 0; transform: translateY(12px) scale(.965); }
+		.context-actions { opacity: 0; transform: scale(.94); }
 	}
 	.memory-regions { --surface-offset: translateX(12px); }
 	.reader-pane { --surface-offset: translateY(6px); }
@@ -61,5 +89,9 @@
 		transition-timing-function: var(--ease-exit);
 		transform: var(--surface-offset);
 	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.cortex-dockview .dv-scrollbar, .cortex-dockview .transition { transition: none; }
 }
 

@@ -7,10 +7,12 @@ use std::sync::{
 };
 use tauri::State;
 
+type SharedScan = Arc<Mutex<Scan>>;
+
 #[derive(Default)]
 pub struct Jobs {
 	next: AtomicU32,
-	scans: Mutex<HashMap<(u32, u32), Arc<Mutex<Scan>>>>,
+	scans: Mutex<HashMap<(u32, u32), SharedScan>>,
 }
 
 #[tauri::command]

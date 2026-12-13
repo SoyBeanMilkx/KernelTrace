@@ -26,7 +26,6 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 				...source.session,
 				threads: index.threads,
 				loaded_steps: loaded,
-				total_steps: index.done && !index.error ? loaded : Math.max(loaded, source.session.total_steps),
 			},
 		};
 	}, [source, index]);
@@ -126,7 +125,7 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 		if (index?.error) {
 			report(index.error);
 		} else if (index?.done) {
-			report(`${index.phase === "restoring" ? "已从 ATR 载入" : "已解析 KTR"} ${(workspace?.session.loaded_steps ?? 0).toLocaleString()} 步 · ${path}`);
+			report(`${index.phase === "restoring" ? "已从 ATR 载入" : "已解析 KTR"} ${(workspace?.session.loaded_steps ?? 0).toLocaleString()} 步 · ${workspace?.session.capture?.integrity ?? "unknown"} · ${path}`);
 		}
 	}, [index?.done, index?.error, index?.phase, workspace?.session.loaded_steps, path, report]);
 

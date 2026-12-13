@@ -1,3 +1,4 @@
+import { Settings } from "lucide-react";
 import { FitButton } from "./FitText";
 import { DialogHeader, SurfaceDialog } from "./SurfaceDialog";
 import { ThemeControl } from "./ThemeControl";
@@ -18,11 +19,11 @@ export function SettingsModal({
 }: SettingsModalProps) {
 	return (
 		<SurfaceDialog label="Settings" className="settings-dialog" onDismiss={onClose}>
-			<DialogHeader title="Settings" onClose={onClose} />
+			<DialogHeader title="Settings" icon={<Settings size={21} />} onClose={onClose} />
 			<div className="settings-body">
 				<ThemeControl settings={settings} onUpdate={onUpdate} />
 				<div className="flex items-center justify-between">
-					<span>Code Font Size</span>
+					<span>Code font size</span>
 					<div className="segments">
 						{([11, 12, 13] as const).map((sz) => (
 							<FitButton
@@ -38,12 +39,12 @@ export function SettingsModal({
 				</div>
 
 				<label className="flex cursor-pointer items-center justify-between">
-					<span>Remember Dock Layout</span>
+					<span>Remember dock layout</span>
 					<md-switch aria-label="Remember Dock Layout" selected={settings.rememberLayout}
 						onInput={event => onUpdate({ rememberLayout: event.currentTarget.selected })} />
 				</label>
 
-				<div className="flex items-center justify-between border-t border-rule pt-3">
+				<div className="flex items-center justify-between">
 					<span className="text-muted">Default workspace layout</span>
 					<md-text-button
 						onClick={() => {
@@ -51,7 +52,7 @@ export function SettingsModal({
 							onClose();
 						}}
 					>
-						Reset Layout
+						Reset layout
 					</md-text-button>
 				</div>
 			</div>

@@ -1,3 +1,4 @@
+import { CallScope } from "../chrome/CallScope";
 import { useNotebook } from "../analysis/Notebook";
 import { FitButton } from "../chrome/FitText";
 import { useControlFlowCache } from "./workspace";
@@ -40,12 +41,12 @@ export function ControlFlowPanel({ call, base, hz, lost, visible, onJump }: Prop
 			{modes.map(m => <FitButton key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>{m}</FitButton>)}
 	</div>;
 	return <section className="cfg-panel">
-		<header><strong title={notebook.name(call)}>{notebook.name(call)}</strong><span>T{call.tid} · call #{call.id}</span></header>
+		<header><strong title={notebook.name(call)}>{notebook.name(call)}</strong><span>T{call.tid} · call #{call.id}</span><CallScope /></header>
 		{!graph ? error ? <p role="alert">{error}</p> : <div className="cfg-loading graph-paper" role="status">
 			<div><span className="cfg-spinner" aria-hidden="true"/><span>Loading control flow…</span></div>
 		</div> : <>
 			<div className="cfg-totals">{graph.blocks.length.toLocaleString()} blocks · {graph.edges.length.toLocaleString()} edges · {graph.instructions.toLocaleString()} instructions</div>
-			{lost && <p>Recording contains dropped records. Counts cover observed instructions only.</p>}
+			{lost && <p>Partial recording. Counts cover observed instructions only.</p>}
 			{mode === "Graph" && graph.blocks.length > 0 ? <Diagram graph={graph} base={base} jump={jump} tools={tools}/> : <>
 				<div className="cfg-tools">{tools}</div>
 				{!graph.blocks.length ? <p>No function-body instructions recorded for this call.</p>

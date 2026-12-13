@@ -27,14 +27,14 @@ export function useMemorySnapshot(visible: boolean, selectedStep: number): Memor
 				const bytes = await getSoMemory(fileId, base, size);
 				if (!active) return;
 				bytes.forEach((value, i) => {
-					if (value !== null) snapshot.bytes.set(base + BigInt(i), { value, lastStep: null, isWrite: false });
+					if (value !== null) snapshot.bytes.set(base + BigInt(i), { value, lastStep: null, kind: "static", confidence: "observed" });
 				});
 			} else if (tid !== null) {
 				const cells = await getKtrMemory(fileId, tid, step, base, size);
 				if (!active) return;
 				for (const cell of cells) {
 					const address = BigInt(cell.address);
-					snapshot.bytes.set(address, { value: cell.value, lastStep: cell.step, isWrite: cell.write });
+					snapshot.bytes.set(address, { value: cell.value, lastStep: cell.step, kind: cell.kind, confidence: cell.confidence });
 					if (cell.step === step) snapshot.touchedAtStep.add(address);
 				}
 				if (cells.length) snapshot.regionBases.push(BigInt(cells[0].address));

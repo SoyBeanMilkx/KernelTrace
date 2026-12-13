@@ -109,6 +109,8 @@ uint32_t kt_symbols_find_in_maps(const char *maps_text,
 	struct kt_sym_target *out, uint32_t max_out);
 int kt_symbols_ensure(const char *sym_dir, const char *so_path,
 	const char *so_name, uint8_t **out_buf, size_t *out_len);
+int kt_symbols_lookup(const uint8_t *blob, size_t len,
+	const char *sym_name, uint32_t *out_off);
 int kt_symbols_init_system(const char *sym_dir);
 
 #endif

@@ -4,11 +4,11 @@ use crate::engine::index::TRACE_PAGE_SIZE;
 use crate::engine::parsed::ParsedRow;
 use crate::error::Result;
 use crate::format::{
-	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN,
+	DISCONTINUITY, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FUNC_RETURN,
 	KTRACE_REC_LOOP_BREAK,
 };
 
-const GAP: u16 = KTRACE_REC_ATOMIC_SKIP
+const GAP: u16 = DISCONTINUITY
 	| KTRACE_REC_CALL_RETURN
 	| KTRACE_REC_EXT_RETURN
 	| KTRACE_REC_FUNC_RETURN
@@ -59,7 +59,7 @@ pub(super) fn search(
 			loaded += 1;
 		}
 		let row = &rows[step as usize % TRACE_PAGE_SIZE];
-		let recorded_after_anchor = after && step == origin + 1;
+		let recorded_after_anchor = after && step == origin + 1 && row.flags & DISCONTINUITY == 0;
 		if row.invocation != invocation
 			|| (!source && step != origin && !recorded_after_anchor && row.flags & GAP != 0)
 		{

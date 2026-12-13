@@ -72,6 +72,9 @@ int record_emit(struct kt_reg_history *history, uint32_t tid,
 	struct ktrace_record_hdr hdr;
 	int full;
 	int push_rc;
+	int lossless = !(session_config()->cfg_flags & KTRACE_CFG_NO_LOSSLESS) &&
+		kapi_can_sleep_bp();
+	int high_water = 0;
 
 	irq_flags = kapi_irq_save();
 	cpu = kapi_cpu_id();
@@ -110,16 +113,24 @@ int record_emit(struct kt_reg_history *history, uint32_t tid,
 	hdr.invocation_id = invocation_id;
 
 	push_rc = ring_try_push_irqoff(cpu, &hdr, vals, count);
+	if (__builtin_expect(push_rc == 0 && lossless, 1))
+		high_water = ring_above_high_water_irqoff(cpu);
 	kapi_irq_restore(irq_flags);
 
-	if (__builtin_expect(push_rc == -ENOSPC, 0))
+	if (__builtin_expect(push_rc == -ENOSPC, 0)) {
+		if (lossless) {
+			history->last_cpu = cpu;
+			history->has_prev_regs = 0;
+			return -ENOSPC;
+		}
 		push_rc = push_record_with_retry(cur, &hdr, vals, count, cpu, irq_flags);
+	}
 
 	if (push_rc == 0) {
 		history->last_cpu = hdr.cpu;
 		history->has_prev_regs = 1;
-	} else {
-		history->has_prev_regs = 0;
+		return high_water ? KT_REC_HIGH_WATER : KT_REC_OK;
 	}
+	history->has_prev_regs = 0;
 	return push_rc;
 }

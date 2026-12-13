@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { createDemoWorkspace } from "./demo";
-import { HexWord, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
+import { AccessKind, Confidence, HexWord, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
 
 interface WorkspacePayload {
+	archiveVersion?: number;
 	id: number;
 	session: TraceSessionInfo;
 }
@@ -62,14 +63,14 @@ export function getFoldedCallPosition(id: number, tid: number, callId?: number) 
 	return invoke<{ count: number; location: CallLocation | null }>("get_folded_call_position", { id, tid, callId });
 }
 
-export function searchKtrCalls(id: number, tid: number, query: string, foldLibraries: boolean, start: number, count: number, callId?: number, sort: CallSort = "call") {
+export function searchKtrCalls(id: number, tid: number, query: string, foldLibraries: boolean, start: number, count: number, callId?: number, sort: CallSort = "call", range?: [number, number]) {
 	return invoke<{ count: number; location: CallLocation | null; rows: CallNode[] }>("search_ktr_calls", {
-		id, request: { tid, query, foldLibraries, start, count, callId, sort },
+		id, request: { tid, query, foldLibraries, start, count, callId, sort, range },
 	});
 }
 
-export function filterKtrSteps(id: number, tid: number, token: number, kind: FilterKind, text: string, start: number, end: number) {
-	return invoke<number>("filter_ktr_steps", { id, token, request: { tid, kind, text, start, end } });
+export function filterKtrSteps(id: number, tid: number, token: number, kind: FilterKind, text: string, start: number, end: number, call: number | null) {
+	return invoke<number>("filter_ktr_steps", { id, token, request: { tid, kind, text, start, end, call } });
 }
 
 export function filteredPosition(id: number, token: number, step: number) {
@@ -99,8 +100,9 @@ export interface HistoryByte {
 	offset: number;
 	address: HexWord;
 	step: number;
-	value: number;
-	write: boolean;
+	value: number | null;
+	kind: AccessKind;
+	confidence: Confidence;
 }
 
 export function getKtrMemory(id: number, tid: number, step: number, base: bigint, size: number) {

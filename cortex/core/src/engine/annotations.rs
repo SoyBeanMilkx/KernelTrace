@@ -51,21 +51,24 @@ pub enum Edit {
 pub(super) struct Names {
 	book_revision: u64,
 	pub revision: u64,
+	session: FxHashMap<u64, String>,
 	modules: FxHashMap<String, FxHashMap<(bool, u64), String>>,
 }
 
 impl Names {
 	pub fn name<'a>(&'a self, node: &'a CallNode) -> &'a str {
-		self.modules
-			.get(&node.module)
-			.and_then(|m| {
-				m.get(&(
-					node.target_offset.is_some(),
-					node.target_offset.unwrap_or(node.target_va),
-				))
-			})
-			.map(String::as_str)
-			.unwrap_or(&node.name)
+		self.alias(node).unwrap_or(&node.name)
+	}
+
+	pub fn alias(&self, node: &CallNode) -> Option<&str> {
+		self.lookup(&node.module, node.target_offset, node.target_va)
+	}
+
+	fn lookup(&self, module: &str, offset: Option<u64>, va: u64) -> Option<&str> {
+		self.session.get(&va).or_else(|| {
+			let m = self.modules.get(module)?;
+			offset.and_then(|n| m.get(&(true, n))).or_else(|| m.get(&(false, va)))
+		}).map(String::as_str)
 	}
 
 	fn sync(&mut self, book: &Notebook) {
@@ -95,6 +98,18 @@ fn decode(text: Option<String>) -> io::Result<Notebook> {
 		.map(Option::unwrap_or_default)
 }
 impl TraceIndex {
+	pub fn has_session_aliases(&self) -> bool {
+		!self.names.read().unwrap().session.is_empty()
+	}
+
+	pub fn set_session_aliases(&self, entries: Vec<(u64, String)>) {
+		self.names.write().unwrap().session = entries.into_iter().collect();
+	}
+
+	pub fn location_alias(&self, module: &str, offset: u64, va: u64) -> Option<String> {
+		self.names.read().unwrap().lookup(module, Some(offset), va).map(str::to_owned)
+	}
+
 	pub fn notebook(&self) -> Result<Notebook> {
 		let mut store = self.flows.lock().unwrap();
 		let book = decode(store.document(DOCUMENT)?)?;

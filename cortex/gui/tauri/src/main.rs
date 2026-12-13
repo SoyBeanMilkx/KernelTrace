@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analysis;
+mod reports;
 mod commands;
 mod diff;
 mod taint;
@@ -8,7 +9,7 @@ mod slice;
 mod wire;
 
 use commands::{
-	AppState, attach_so_image, get_so_memory, cancel_ktr_filter, close_ktr_workspace, filter_ktr_steps, get_call_at_step,
+	AppState, attach_so_image, find_memory, get_so_memory, cancel_ktr_filter, close_ktr_workspace, filter_ktr_steps, get_call_at_step,
 	get_folded_call_position, get_ktr_calls, get_ktr_memory, get_ktr_status, get_ktr_steps,
 	get_trace_strings, inspect_ktr_event, open_ktr_workspace, save_atr_workspace, search_ktr_calls,
 };
@@ -19,6 +20,7 @@ fn main() {
 		.manage(taint::Jobs::default())
 		.manage(slice::Export::default())
 		.manage(diff::Job::default())
+		.manage(reports::Scan::default())
 		.plugin(tauri_plugin_dialog::init())
 		.setup(|_app| {
 			#[cfg(target_os = "windows")]
@@ -32,12 +34,17 @@ fn main() {
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
+			reports::analysis_report,
+			reports::scan_recording,
+			reports::cancel_recording_scan,
+			reports::export_report,
 			analysis::condition_page,
 			analysis::get_notebook,
 			analysis::edit_notebook,
 			inspect_ktr_event,
 			attach_so_image,
 			get_so_memory,
+			find_memory,
 			open_ktr_workspace,
 			save_atr_workspace,
 			close_ktr_workspace,

@@ -446,8 +446,16 @@ dependencies = [
 name = "cortex-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.21.7",
  "cortex-core",
+ "libc",
+ "rustix",
+ "same-file",
+ "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -466,6 +474,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+ "windows-sys 0.61.2",
  "yaxpeax-arch",
  "yaxpeax-arm",
 ]
@@ -480,6 +489,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 import type { Edge, Graph } from "./analysis";
 import type { RoutedGraph } from "./routes";
 
-export const graphVersion = 1;
+export const graphVersion = 2;
 
 type StoredGraph = Omit<Graph, "control"> & {
 	control: { postdom: number[]; arms: Graph["control"]["arms"] };

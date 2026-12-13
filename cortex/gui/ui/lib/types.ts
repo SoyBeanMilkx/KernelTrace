@@ -1,3 +1,4 @@
+export const REC_FLAG_GAP = 1 << 15;
 export const REC_FLAG_FULL_REGS = 1 << 0;
 export const REC_FLAG_ATOMIC_SKIP = 1 << 1;
 export const REC_FLAG_EXT_RETURN = 1 << 2;
@@ -41,6 +42,18 @@ export interface SymbolLibInfo {
 	bytes: number;
 }
 
+export type Confidence = "observed" | "derived" | "inferred" | "unknown";
+export type AccessKind = "read" | "write" | "snapshot";
+type Integrity = "complete" | "partial" | "unknown";
+export interface Capture {
+	integrity: Integrity;
+	result_flags: number | null;
+	written_bytes: number | null;
+	dropped_snap: number | null;
+	accounting: { produced_bytes: number; slot_failures: number; record_errors: number; loop_breaks: number; stop_reason: number } | null;
+	subset: { steps: number; limited: boolean; cntfrq: number | null; cfg_flags: number | null; source_integrity: Integrity } | null;
+}
+
 export interface TraceSessionInfo {
 	path: string;
 	version: number;
@@ -57,7 +70,7 @@ export interface TraceSessionInfo {
 	map_count?: number;
 	sym_libs?: SymbolLibInfo[];
 	loaded_steps?: number;
-	truncated?: boolean;
+	capture?: Capture;
 }
 
 export interface RegDelta {
@@ -68,10 +81,11 @@ export interface RegDelta {
 }
 
 export interface MemAccess {
-	is_write: boolean;
+	kind: AccessKind;
+	confidence: Confidence;
 	addr: HexWord;
 	size: number;
-	value: HexWord;
+	value: HexWord | null;
 }
 
 export interface SvcInfo {
@@ -125,10 +139,16 @@ export interface CallNode {
 	depth: number;
 	start_step: number;
 	end_step: number;
+	return_step?: number | null;
+	body_confidence?: Confidence;
 	self_steps: number;
 	total_steps: number;
 	args: HexWord[];
 	ret_val: HexWord | null;
+}
+
+export function bodyStart(node: CallNode) {
+	return node.start_step + Number(node.parent_id !== null);
 }
 
 export function callDepth(node: CallNode) {
@@ -162,7 +182,7 @@ export interface IndexStatus {
 }
 
 export type StringSource = "trace" | "so";
-export type TraceString = { address: string; text: string } & (
+export type TraceString = { address: string; text: string; history?: { occurrences: number; last_step: number; until: number | null; confidence: Confidence } | null } & (
 	{ step: number; tid: number; offset: null } | { step: null; tid: null; offset: string }
 );
 
@@ -174,9 +194,10 @@ export interface MemorySegment {
 }
 
 export interface MemoryByte {
-	value: number;
+	value: number | null;
 	lastStep: number | null;
-	isWrite: boolean;
+	kind: AccessKind | "static";
+	confidence: Confidence;
 }
 
 export interface MemorySearchHit {
@@ -197,15 +218,15 @@ export interface LoadedWorkspace {
 	stepsByTid: Record<number, TraceStep[]>;
 	callGraphsByTid: Record<number, CallGraph>;
 	memorySegments: MemorySegment[];
-	file?: { id: number };
+	file?: { id: number; archiveVersion?: number };
 }
 
 export type FilterKind = "all" | "calls" | "mem" | "svc" | "events";
-export type MemorySearchMode = "addr" | "hex" | "ascii";
-export type PanelId = "calltree" | "trace" | "callgraph" | "controlflow" | "registers" | "memory" | "strings";
+export type MemorySearchMode = "addr" | "hex" | "text";
+export type PanelId = "calltree" | "trace" | "callgraph" | "controlflow" | "registers" | "memory" | "strings" | "profiler" | "timeline" | "compare" | "diagnostics" | "journal";
 
 export type InspectionTarget = { call: number } | { svc: number };
-export interface InspectionValue { text: string; raw: string | null }
+export interface InspectionValue { text: string; raw: string | null; is_address: boolean }
 export interface Inspection {
 	arguments: { name: string; value: InspectionValue }[];
 	result: InspectionValue;

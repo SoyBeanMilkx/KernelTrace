@@ -1,3 +1,4 @@
+import { Confidence } from "../chrome/Confidence";
 import { useOpenReferences } from "../references/ReferenceWorkspace";
 import { SurfaceDialog } from "../chrome/SurfaceDialog";
 import { CaseSensitive, ChevronLeft, ChevronRight, Copy, LocateFixed, Maximize2, X } from "lucide-react";
@@ -96,6 +97,9 @@ export function StringReader({ row, query, onClose }: ReaderProps) {
 				<SelectableAction title="Show full string in Memory" className="reader-address" onClick={() => showMemory(true)}>{row.address}</SelectableAction>
 				{row.step === null ? <span>{workspace.session.module_name}+{row.offset}</span>
 					: <><span>Step {row.step.toLocaleString()}</span><span>T{row.tid}</span></>}<span>{byteLength.toLocaleString()} B</span>
+				{row.history && <><Confidence level={row.history.confidence} />
+					<span>{row.history.occurrences.toLocaleString()} occurrences</span>
+					<span>Latest #{row.history.last_step} · {row.history.until === null ? "through segment end" : "until #" + row.history.until + " (exclusive)"}</span></>}
 			</div>
 			<div className="string-toolbar flex flex-wrap items-center gap-0.5">
 				{matches.length > 1 && <>

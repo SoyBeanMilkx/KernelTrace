@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use super::build::Record;
 use super::callgraph::StepCallMeta;
+use super::index::{TRACE_PAGE_SIZE, TraceIndex, Workspace};
 use super::replay::decode_svc;
 use crate::arm64::{Disasm, reg_name};
 use crate::arm64::{flow::classify_flow, mem::decode_mem_accesses};
@@ -36,33 +37,60 @@ pub(super) struct ParsedRow {
 	pub svc: Option<SvcInfo>,
 }
 
+impl TraceIndex {
+	pub fn step_block(&self, tid: u32, block: usize, registers: bool, assembly: bool) -> Result<Vec<TraceStep>> {
+		self.workspace()?.step_block(tid, block, self.session_info().module_base, registers, assembly)
+	}
+}
+
+impl Workspace {
+	pub(super) fn step_block(&self, tid: u32, block: usize, base: u64, registers: bool, assembly: bool) -> Result<Vec<TraceStep>> {
+		let Some(records) = self.threads.get(&tid).and_then(|t| t.blocks.get(block)) else {
+			return Ok(Vec::new());
+		};
+		let mut regs = [0; KTRACE_REG_COUNT];
+		Ok(records
+			.read(&self.backing, &self.assembly)?
+			.into_iter()
+			.enumerate()
+			.map(|(i, mut row)| {
+				let step = (block * TRACE_PAGE_SIZE + i) as u64;
+				if row.target.is_some() && let Some(label) = self.calls.jni_label(tid, step) {
+					row.target = Some(label.to_owned());
+				}
+				let op = assembly.then(|| &self.assembly[&row.insn]);
+				row.expand(tid, step, base, op, registers.then_some(&mut regs))
+			})
+			.collect())
+	}
+}
+
 impl ParsedRow {
-	pub fn expand(
+	fn expand(
 		self,
 		tid: u32,
 		step: u64,
 		base: u64,
-		assembly: &FxHashMap<u32, Disasm>,
-		regs: &mut [u64; KTRACE_REG_COUNT],
+		op: Option<&Disasm>,
+		regs: Option<&mut [u64; KTRACE_REG_COUNT]>,
 	) -> TraceStep {
-		if let Some(values) = self.reset {
-			regs.copy_from_slice(&values);
-		}
-		let before = regs.to_vec();
-		let deltas = self
-			.changes
-			.into_iter()
-			.map(|(index, after)| {
-				let reg = &mut regs[index as usize];
-				RegDelta {
+		let mut before = Vec::new();
+		let mut deltas = Vec::new();
+		if let Some(regs) = regs {
+			if let Some(values) = self.reset {
+				regs.copy_from_slice(&values);
+			}
+			before = regs.to_vec();
+			deltas.reserve(self.changes.len());
+			for (index, after) in self.changes {
+				deltas.push(RegDelta {
 					index,
 					name: reg_name(index as usize).into(),
-					before: std::mem::replace(reg, after),
+					before: std::mem::replace(&mut regs[index as usize], after),
 					after,
-				}
-			})
-			.collect();
-		let op = &assembly[&self.insn];
+				});
+			}
+		}
 		TraceStep {
 			tid,
 			step,
@@ -81,14 +109,16 @@ impl ParsedRow {
 			deltas,
 			mem: self.mem,
 			svc: self.svc,
-			mnemonic: op.mnemonic.clone(),
-			operands: op.operands.clone(),
+			mnemonic: op.map(|op| op.mnemonic.clone()).unwrap_or_default(),
+			operands: op.map(|op| op.operands.clone()).unwrap_or_default(),
 		}
 	}
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Block {
+	#[serde(skip)]
+	pub(super) legacy_memory: bool,
 	pub(super) offset: u64,
 	size: usize,
 	raw_size: usize,
@@ -114,7 +144,7 @@ pub(super) struct Encoder {
 	raw: Vec<u8>,
 	pub count: usize,
 	pub touched: FxHashMap<u64, u16>,
-	pub observations: Vec<(u16, MemAccess)>,
+	pub observations: Vec<(u16, Option<MemAccess>)>,
 	categories: [Vec<u64>; 4],
 }
 
@@ -127,6 +157,19 @@ pub struct EncodeInput<'a> {
 	pub call: StepCallMeta,
 	pub return_insn: bool,
 	pub snaps: Vec<MemAccess>,
+}
+
+pub(super) fn touch(touched: &mut FxHashMap<u64, u16>, access: &MemAccess) {
+	let mut address = access.addr;
+	let mut remaining = u32::from(access.size);
+	while remaining > 0 {
+		let shift = (address & 15) as u32;
+		let size = remaining.min(16 - shift);
+		*touched.entry(address >> 4).or_default() |=
+			(((1u32 << size) - 1) << shift) as u16;
+		address = address.wrapping_add(u64::from(size));
+		remaining -= size;
+	}
 }
 
 impl Encoder {
@@ -169,24 +212,18 @@ impl Encoder {
 			mem,
 			svc: decode_svc(classify_flow(step.pc, step.insn), pre, post),
 		};
+		if step.segment_start {
+			self.observations.push((self.count as u16, None));
+		}
 		for access in &row.mem {
-			self.observations.push((self.count as u16, access.clone()));
-			let mut address = access.addr;
-			let mut remaining = u32::from(access.size);
-			while remaining > 0 {
-				let shift = (address & 15) as u32;
-				let size = remaining.min(16 - shift);
-				*self.touched.entry(address >> 4).or_default() |=
-					(((1u32 << size) - 1) << shift) as u16;
-				address = address.wrapping_add(u64::from(size));
-				remaining -= size;
-			}
+			self.observations.push((self.count as u16, Some(access.clone())));
+			touch(&mut self.touched, access);
 		}
 		for (bits, matched) in self.categories.iter_mut().zip([
 			row.target.is_some() || return_insn,
 			!row.mem.is_empty(),
 			row.svc.is_some(),
-			row.flags & 0x3e != 0,
+			row.flags & (0x3e | crate::format::REC_GAP) != 0,
 		]) {
 			if matched {
 				bits.resize(self.count / 64 + 1, 0);
@@ -224,6 +261,7 @@ impl Encoder {
 			.map_err(|e| CortexError::InvalidFormat(e.to_string()))?;
 		let compressed = lz4_flex::block::compress(&self.raw);
 		let block = Block {
+			legacy_memory: false,
 			offset: 0,
 			size: compressed.len(),
 			raw_size: self.raw.len(),
@@ -310,6 +348,9 @@ impl Block {
 				address ^= access.addr;
 				access.addr = address;
 			}
+		}
+		if self.legacy_memory {
+			super::legacy_memory::replay(&mut rows)?;
 		}
 		Ok(rows)
 	}

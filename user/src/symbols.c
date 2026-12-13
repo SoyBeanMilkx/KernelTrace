@@ -492,6 +492,36 @@ int kt_symbols_ensure(const char *sym_dir, const char *so_path,
 	return 0;
 }
 
+int kt_symbols_lookup(const uint8_t *blob, size_t len,
+	const char *sym_name, uint32_t *out_off) {
+	const struct kt_ksym_header *hdr;
+	const struct kt_ksym_entry *entries;
+	const char *strtab;
+	size_t entries_bytes;
+	size_t strtab_off;
+	uint32_t i;
+
+	if (!blob || !sym_name || !out_off || len < sizeof(*hdr))
+		return -EINVAL;
+	hdr = (const struct kt_ksym_header *)blob;
+	if (hdr->magic != KT_KSYM_MAGIC || hdr->version != KT_KSYM_VERSION)
+		return -EINVAL;
+	entries_bytes = (size_t)hdr->sym_count * sizeof(*entries);
+	strtab_off = sizeof(*hdr) + entries_bytes;
+	if (strtab_off + (size_t)hdr->strtab_size > len)
+		return -EINVAL;
+	entries = (const struct kt_ksym_entry *)(blob + sizeof(*hdr));
+	strtab = (const char *)(blob + strtab_off);
+	for (i = 0; i < hdr->sym_count; i++) {
+		uint32_t noff = entries[i].name_off;
+		if (noff < hdr->strtab_size && strcmp(strtab + noff, sym_name) == 0) {
+			*out_off = entries[i].offset;
+			return 0;
+		}
+	}
+	return -ENOENT;
+}
+
 int kt_symbols_init_system(const char *sym_dir) {
 	size_t lib_count = sizeof(g_sys_libs) / sizeof(g_sys_libs[0]);
 	size_t dir_count = sizeof(g_sys_dirs) / sizeof(g_sys_dirs[0]);

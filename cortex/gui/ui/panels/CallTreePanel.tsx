@@ -15,6 +15,7 @@ import { callDepth, type CallNode, type ThreadSummary } from "../lib/types";
 
 interface CallTreePanelProps {
 	source: RowSource<CallNode>;
+	range?: [number, number];
 	threads: ThreadSummary[];
 	activeTid: number | null;
 	fileId?: number;
@@ -22,7 +23,7 @@ interface CallTreePanelProps {
 	selectedCall: CallNode | null;
 	onSelectTid: (tid: number) => void;
 	onSelectCall: (call: CallNode | null) => void;
-	onJumpStep: (step: number) => void;
+	onJumpStep: (step: number, keepCall?: boolean) => void;
 	onControlFlow: () => void;
 }
 
@@ -37,7 +38,7 @@ export function CallTreePanel(props: CallTreePanelProps) {
 	const [{ indent, sort }, setPreferences] = useCallListPreferences();
 	const [anchor, setAnchor] = useState<{ source: typeof expanded; node: CallNode }>();
 	const focus = selectedCall ?? (!query && anchor?.source === expanded ? anchor.node : null);
-	const { source, location, pending, error } = useCallRows(expanded, fileId, activeTid, demoNodes, folded, focus, query, sort);
+	const { source, location, pending, error } = useCallRows(expanded, fileId, activeTid, demoNodes, folded, focus, query, sort, props.range);
 	useEffect(() => { if (selectedCall) setAnchor(undefined); }, [selectedCall]);
 	function saveAnchor() {
 		if (query) return;
@@ -102,7 +103,7 @@ export function CallTreePanel(props: CallTreePanelProps) {
 				{folded ? "No matches with libraries folded." : "No matching functions."}
 			</p>}
 			<ContinuousList ref={list} label="Function calls" fitWidth source={source} rowHeight={24} reveal={location?.ordinal} alignRevealToTop={!selectedCall}
-				render={node => <SelectableAction {...functionMenu(node)} title={`${node.caller_name ? node.caller_name + " → " : ""}${notebook.name(node)} · #${node.start_step}${node.folded_library_calls ? " · " + node.folded_library_calls.toLocaleString() + " folded library calls" : ""}${indent ? ` · Depth ${callDepth(node)}` : ""}`}
+				render={node => <SelectableAction {...functionMenu(node)} title={`${node.caller_name ? node.caller_name + " → " : ""}${notebook.name(node)} · #${node.start_step} · body ${node.body_confidence ?? "derived"}${node.folded_library_calls ? " · " + node.folded_library_calls.toLocaleString() + " folded library calls" : ""}${indent ? ` · Depth ${callDepth(node)}` : ""}`}
 					onClick={() => onSelectCall(node)}
 					data-selected={!!selectedCall && (selectedCall.id === node.id || location?.id === node.id)} className="data-row flex h-6 w-full items-center px-2 text-left font-mono-code text-xs">
 					{indent && callDepth(node) > 0 && <span aria-hidden="true" className="call-indent" data-guides={!query && sort === "call"}
@@ -111,7 +112,7 @@ export function CallTreePanel(props: CallTreePanelProps) {
 					{!!node.folded_library_calls && <span className="call-fold-count ml-1.5 truncate text-[10px] text-external" title={`${node.folded_library_calls.toLocaleString()} folded library calls`}>
 						{node.folded_library_calls.toLocaleString()} lib<span className="call-count-unit"> {node.folded_library_calls === 1 ? "call" : "calls"}</span>
 					</span>}
-					<span className="ml-auto shrink-0 pl-1.5 text-[10px] text-muted" title={query && sort !== "steps" ? "Entry step" : "Executed steps, including callees"}>{query && sort !== "steps" ? `#${node.start_step}` : node.total_steps.toLocaleString()}</span>
+					<span className="ml-auto shrink-0 pl-1.5 text-[10px] text-muted" title={query && sort !== "steps" ? "Call site or root entry" : "Indexed steps, including callees"}>{query && sort !== "steps" ? `#${node.start_step}` : node.total_steps.toLocaleString()}</span>
 				</SelectableAction>} />
 
 			<SelectedCallDetails fileId={fileId} tid={activeTid} pinned={selectedCall}

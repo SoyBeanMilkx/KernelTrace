@@ -1,12 +1,16 @@
 import { REC_FLAG_ATOMIC_SKIP, REC_FLAG_CALL_RETURN, REC_FLAG_EXT_RETURN, REC_FLAG_FUNC_RETURN, REC_FLAG_LOOP_BREAK, type TraceStep } from "../lib/types";
 import type { Observations } from "./analysis";
 
-export function demoObservations(rows: TraceStep[], call: number): Observations {
+export function demoObservations(rows: TraceStep[], call: number, includeChildren: boolean): Observations {
 	const sites: Observations["sites"] = [], edges: Observations["edges"] = [];
 	const ids = new Map<string, number>(), pairs = new Map<string, number>();
 	let previous = -1, last = -1, time = 0n;
-	for (const row of rows) {
-		if (row.call_id !== call) continue;
+	const first = rows.findIndex(row => row.call_id === call);
+	if (first < 0) return { sites, edges };
+	let end = rows.length;
+	while (end > first && rows[end - 1].call_id !== call) end--;
+	for (const row of rows.slice(first, end)) {
+		if (!includeChildren && row.call_id !== call) continue;
 		if (row.flags & (REC_FLAG_LOOP_BREAK | REC_FLAG_FUNC_RETURN)) { previous = -1; continue; }
 		const key = row.pc + "/" + row.insn;
 		let id = ids.get(key);

@@ -93,7 +93,7 @@ int kt_writer_start(struct kt_async_writer *w, int fd, uint32_t chunk_size, uint
 		goto fail;
 	for (uint32_t i = 0; i < chunk_count; i++) {
 		w->free_q[i] = chunk_count - 1u - i;
-		if (i < 4u) {
+		if (i < KT_WRITER_PREFAULT_CHUNKS) {
 			w->chunks[i].buf = malloc(chunk_size);
 			if (!w->chunks[i].buf)
 				goto fail;

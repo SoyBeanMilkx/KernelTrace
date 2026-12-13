@@ -30,10 +30,11 @@ fn signature(name: &str, r: &Registers, ev: &Evidence) -> Option<Vec<Argument>> 
 		let b = row
 			.mem
 			.iter()
-			.filter(|m| !m.is_write)
+			.filter(|m| !m.is_write())
 			.find_map(|m| {
 				let off = addr.checked_sub(m.addr)?;
-				(off < u64::from(m.size) && off < 8).then(|| m.value.to_le_bytes()[off as usize])
+				let value = m.value?;
+				(off < u64::from(m.size) && off < 8).then(|| value.to_le_bytes()[off as usize])
 			})
 			.or_else(|| ev.index.static_byte(addr))?;
 		if b == 0 {
@@ -111,11 +112,11 @@ fn copied_list(ev: &Evidence, dest: u64) -> Option<[u8; 32]> {
 		if !scalar_only(row) && !matches!(row.mnemonic.as_str(), "stp" | "str" | "stur") {
 			break;
 		}
-		if !scalar_only(row) && (row.insn & (1 << 26) != 0 || !row.mem.iter().any(|m| m.is_write)) {
+		if !scalar_only(row) && (row.insn & (1 << 26) != 0 || !row.mem.iter().any(|m| m.is_write())) {
 			break;
 		}
-		for m in row.mem.iter().filter(|m| m.is_write) {
-			for (i, b) in m.value.to_le_bytes().into_iter().take(m.size as usize).enumerate() {
+		for m in row.mem.iter().filter(|m| m.is_write()) {
+			for (i, b) in m.value?.to_le_bytes().into_iter().take(m.size as usize).enumerate() {
 				let Some(off) = m.addr.checked_add(i as u64)?.checked_sub(base).filter(|&n| n < 32) else {
 					continue;
 				};

@@ -29,13 +29,37 @@ pub fn render_info<W: Write>(
 		writeln!(w, "  0x{:012x} - 0x{:012x} ({} KB)", r.start, r.end, (r.end - r.start) / 1024)?;
 	}
 
+	let capture = &ktr.trailer.capture;
+	writeln!(w, "capture:      {:?}", capture.integrity)?;
+	if let Some(s) = &capture.subset {
+		writeln!(w, "subset:       {} steps, limited={}, source={:?}", s.steps, s.limited, s.source_integrity)?;
+	}
 	if let Some(meta) = &ktr.trailer.meta {
 		writeln!(w, "meta:")?;
+		if let Some(flags) = capture.result_flags {
+			writeln!(w, "  flags:      {flags:#x}")?;
+		}
+		if let Some(bytes) = capture.written_bytes {
+			writeln!(w, "  written:    {bytes}")?;
+		}
+		if let Some(snap) = capture.dropped_snap {
+			writeln!(w, "  drop_snap:  {snap}")?;
+		}
+		if let Some(a) = &capture.accounting {
+			let reason = ["unknown", "request", "return", "step-limit", "loop-limit", "range-exit", "error"];
+			writeln!(w, "  stop:       {}", reason.get(a.stop_reason as usize).unwrap_or(&"unknown"))?;
+			writeln!(w, "  produced:   {}", a.produced_bytes)?;
+			writeln!(w, "  failures:   slots={} records={} loops={}", a.slot_failures, a.record_errors, a.loop_breaks)?;
+		}
 		writeln!(w, "  cntfrq:     {} Hz", meta.cntfrq)?;
-		writeln!(w, "  steps:      {}", meta.total_steps)?;
-		writeln!(w, "  dropped:    {}", meta.dropped_records)?;
-		writeln!(w, "  atomic_skp: {}", meta.atomic_skips)?;
-		writeln!(w, "  ext_skips:  {}", meta.ext_skips)?;
+		if capture.result_flags.is_none_or(|flags| flags & 1 != 0) {
+			writeln!(w, "  steps:      {}", meta.total_steps)?;
+			writeln!(w, "  dropped:    {}", meta.dropped_records)?;
+			writeln!(w, "  atomic_skp: {}", meta.atomic_skips)?;
+			writeln!(w, "  ext_skips:  {}", meta.ext_skips)?;
+		} else {
+			writeln!(w, "  status:     unavailable")?;
+		}
 		writeln!(w, "  cfg_flags:  0x{:x}", meta.cfg_flags)?;
 	}
 
@@ -97,8 +121,17 @@ pub fn render_step<W: Write>(w: &mut W, s: &TraceStep, full_regs: bool) -> io::R
 	}
 
 	for m in &s.mem {
-		let op = if m.is_write { "W" } else { "R" };
-		write!(w, " ; {op}{}[{:#x}]={:#x}", m.size, m.addr, m.value)?;
+		let op = match m.kind {
+			cortex_core::model::AccessKind::Read => "R",
+			cortex_core::model::AccessKind::Write => "W",
+			cortex_core::model::AccessKind::Snapshot => "Snapshot",
+		};
+		write!(w, " ; {op}{}[{:#x}]=", m.size, m.addr)?;
+		match m.value {
+			Some(value) => write!(w, "{value:#x}")?,
+			None => write!(w, "?")?,
+		}
+		write!(w, " ({:?})", m.confidence())?;
 	}
 
 	if !s.deltas.is_empty() {
@@ -135,6 +168,9 @@ pub fn render_step<W: Write>(w: &mut W, s: &TraceStep, full_regs: bool) -> io::R
 
 fn format_flags(flags: u16) -> String {
 	let mut tags = Vec::new();
+	if flags & cortex_core::format::REC_GAP != 0 {
+		tags.push("GAP");
+	}
 	if (flags & KTRACE_REC_ATOMIC_SKIP) != 0 {
 		tags.push("ATOMIC_SKIP");
 	}
@@ -193,17 +229,21 @@ fn render_node<W: Write>(
 		.ret_val
 		.map(|v| format!(" => {v:#x}"))
 		.unwrap_or_default();
-	writeln!(
+	write!(
 		w,
-		"[{kind}] {} (inv={} steps={} args=[{:#x}, {:#x}, {:#x}, {:#x}]{ret_str})",
+		"[{kind}] {} (inv={} steps={} body={:?} args=[",
 		node.name,
 		node.invocation_id,
 		node.total_steps,
-		node.args[0],
-		node.args[1],
-		node.args[2],
-		node.args[3],
+		node.body_confidence(),
 	)?;
+	for (i, arg) in node.args.iter().enumerate() {
+		if i != 0 {
+			write!(w, ", ")?;
+		}
+		write!(w, "{arg:#x}")?;
+	}
+	writeln!(w, "]{ret_str})")?;
 	if let Some(kids) = children.get(&Some(node.id)) {
 		for kid in kids {
 			render_node(w, kid, children, indent + 1, max_depth)?;

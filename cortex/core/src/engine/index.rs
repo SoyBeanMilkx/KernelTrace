@@ -2,7 +2,7 @@ use super::archive::{self, Archive};
 use super::backing::Backing;
 use super::flow_archive::FlowStore;
 use super::call_search::CallSearch;
-pub use super::call_search::{CallSearchPage, CallSort};
+pub use super::call_search::{CallSearchPage, CallSearchRequest, CallSort};
 use super::folded_calls::{FoldedBranch, FoldedCalls};
 pub use super::folded_calls::FoldedCallPosition;
 use serde::Serialize;
@@ -13,26 +13,69 @@ use std::sync::{Mutex, OnceLock};
 
 use super::callgraph::CallGraphBuilder;
 use super::parsed::Block;
-use super::strings::{self, StringFilter, TraceString};
+pub use super::memory::MemoryCell;
+pub use super::filter::TraceFilter;
+use super::strings::{StringFilter, TraceString};
 use super::so_strings::SoStrings;
 use crate::arm64::Disasm;
 use crate::error::{CortexError, Result};
-use crate::format::{KTRACE_REG_COUNT, reader::KtrFile};
-use crate::model::{CallNode, MapRegionInfo, ThreadSummary, TraceSessionInfo, TraceStep};
+use crate::format::elf::MainSoSymbols;
+use crate::format::ksym::SymbolStore;
+use crate::format::reader::KtrFile;
+use crate::model::{CallArgs, CallNode, MapRegionInfo, ThreadSummary, TraceSessionInfo, TraceStep};
 use rustc_hash::FxHashMap;
 
 pub const TRACE_PAGE_SIZE: usize = 1024;
 
+struct ArgumentPage {
+	tid: u32,
+	block: usize,
+	rows: Vec<[u64; 8]>,
+}
+
+impl ArgumentPage {
+	fn read(data: &Workspace, tid: u32, block: usize) -> Result<Self> {
+		let records = data.threads.get(&tid).and_then(|t| t.blocks.get(block))
+			.ok_or_else(|| CortexError::InvalidFormat("Missing call site block".into()))?;
+		let mut rows = Vec::with_capacity(records.count);
+		let mut regs = [0; 8];
+		for row in records.read(&data.backing, &data.assembly)? {
+			if let Some(reset) = row.reset {
+				regs.copy_from_slice(&reset[..8]);
+			} else if rows.is_empty() {
+				return Err(CortexError::InvalidFormat("Missing register baseline".into()));
+			}
+			rows.push(regs);
+			for (i, after) in row.changes {
+				if let Some(value) = regs.get_mut(i as usize) {
+					*value = after;
+				}
+			}
+		}
+		Ok(Self { tid, block, rows })
+	}
+}
+
 #[derive(Default, Serialize, serde::Deserialize)]
 pub(super) struct Thread {
 	pub(super) blocks: Vec<Block>,
+	pub(super) segments: Vec<u64>,
+	#[serde(skip)]
+	pub(super) clock: OnceLock<super::timeline::Clock>,
+	#[serde(skip)]
+	pub(super) repaired: OnceLock<super::legacy_memory::Directory>,
+	#[serde(skip)]
+	pub(super) memory_pages: OnceLock<Vec<u64>>,
+	#[serde(skip)]
+	pub(super) effects: OnceLock<super::memory::effects::EffectIndex>,
 	pub(super) memory: FxHashMap<u64, Vec<(usize, u16)>>,
 	pub(super) count: u64,
 }
 
 impl Thread {
 	pub(super) fn valid(&self, data_len: u64) -> bool {
-		self.blocks.len() as u64 == self.count.div_ceil(TRACE_PAGE_SIZE as u64)
+		self.segments.first() == Some(&0) && self.segments.is_sorted() && self.segments.last().is_some_and(|&v| v < self.count)
+			&& self.blocks.len() as u64 == self.count.div_ceil(TRACE_PAGE_SIZE as u64)
 			&& self.blocks.iter().enumerate().all(|(i, block)| {
 				let count = (self.count - (i * TRACE_PAGE_SIZE) as u64).min(TRACE_PAGE_SIZE as u64)
 					as usize;
@@ -49,7 +92,8 @@ pub(super) struct Workspace {
 	pub(super) calls: CallGraphBuilder,
 	pub(super) assembly: FxHashMap<u32, Disasm>,
 	pub(super) backing: Mutex<Backing>,
-	pub(super) strings: OnceLock<std::result::Result<Vec<TraceString>, String>>,
+	pub(super) strings: Vec<TraceString>,
+	pub(super) legacy_strings: OnceLock<Vec<TraceString>>,
 	pub(super) so: std::sync::RwLock<SoStrings>,
 }
 
@@ -71,22 +115,7 @@ impl Workspace {
 	}
 
 	pub(super) fn steps(&self, tid: u32, block: usize, base: u64) -> Result<Vec<TraceStep>> {
-		let Some(records) = self.threads.get(&tid).and_then(|t| t.blocks.get(block)) else {
-			return Ok(Vec::new());
-		};
-		let mut regs = [0; KTRACE_REG_COUNT];
-		Ok(records
-			.read(&self.backing, &self.assembly)?
-			.into_iter()
-			.enumerate()
-			.map(|(i, mut row)| {
-				let step = (block * TRACE_PAGE_SIZE + i) as u64;
-				if row.target.is_some() && let Some(label) = self.calls.jni_label(tid, step) {
-					row.target = Some(label.to_owned());
-				}
-				row.expand(tid, step, base, &self.assembly, &mut regs)
-			})
-			.collect())
+		self.step_block(tid, block, base, true, true)
 	}
 }
 
@@ -111,9 +140,9 @@ pub struct CallRow {
 	pub folded_branch: Option<FoldedBranch>,
 }
 
-enum Source {
+pub(super) enum Source {
 	Ktr(Box<KtrFile>),
-	Atr(Archive),
+	Atr(Box<Archive>),
 }
 
 pub struct TraceIndex {
@@ -127,6 +156,8 @@ pub struct TraceIndex {
 	pub(super) cancelled: AtomicBool,
 	string_filter: StringFilter,
 	call_search: Mutex<CallSearch>,
+	argument_page: Mutex<Option<ArgumentPage>>,
+	pub(super) instances: Mutex<Option<super::profile::InstanceCache>>,
 }
 
 impl TraceIndex {
@@ -137,8 +168,8 @@ impl TraceIndex {
 	}
 
 	pub fn open_atr(path: &Path) -> Result<Self> {
-		let (archive, session, maps, flows) = Archive::open(path)?;
-		let index = Self::from_source(Source::Atr(archive), session, maps, flows);
+		let (source, session, maps, flows) = Archive::open(path)?;
+		let index = Self::from_source(source, session, maps, flows);
 		index.notebook()?;
 		Ok(index)
 	}
@@ -155,15 +186,84 @@ impl TraceIndex {
 			cancelled: AtomicBool::new(false),
 			string_filter: StringFilter::default(),
 			call_search: Mutex::default(),
+			argument_page: Mutex::default(),
+			instances: Mutex::default(),
 		}
 	}
+
+	pub fn archive_version(&self) -> Option<u8> { self.flows.lock().unwrap().version }
 
 	pub fn session(&self) -> TraceSessionInfo {
 		self.session.clone()
 	}
-	pub(super) fn map_regions(&self) -> &[MapRegionInfo] { &self.maps }
-	pub(super) fn session_info(&self) -> &TraceSessionInfo { &self.session }
-	pub(super) fn static_byte(&self, va: u64) -> Option<u8> {
+	pub fn map_regions(&self) -> &[MapRegionInfo] { &self.maps }
+	pub fn session_info(&self) -> &TraceSessionInfo { &self.session }
+
+	pub fn nodes(&self, tid: u32) -> Result<&[CallNode]> {
+		let data = self.workspace()?;
+		if !data.threads.contains_key(&tid) {
+			return Err(CortexError::InvalidArg("Unknown thread".into()));
+		}
+		Ok(data.calls.nodes(tid))
+	}
+
+	pub fn segments(&self, tid: u32) -> Result<&[u64]> {
+		self.workspace()?.threads.get(&tid).map(|thread| thread.segments.as_slice())
+			.ok_or_else(|| CortexError::InvalidArg("Unknown thread".into()))
+	}
+
+	pub fn alias(&self, node: &CallNode) -> Option<String> {
+		self.names.read().unwrap().alias(node).map(str::to_owned)
+	}
+
+	pub fn trace_strings(&self) -> Result<&[TraceString]> {
+		self.trace_strings_checked(|| self.cancelled.load(Ordering::Relaxed))
+	}
+
+	pub fn ktr(&self) -> Option<&KtrFile> {
+		match &self.source {
+			Source::Ktr(file) => Some(file),
+			Source::Atr(_) => None,
+		}
+	}
+
+	pub fn embedded_symbols(&self) -> Option<&SymbolStore> {
+		match &self.source {
+			Source::Ktr(file) => Some(&file.trailer.symbols),
+			Source::Atr(archive) => archive.symbols.embedded.as_ref(),
+		}
+	}
+
+	pub fn archived_main_so(&self) -> Option<&MainSoSymbols> {
+		match &self.source {
+			Source::Ktr(_) => None,
+			Source::Atr(archive) => archive.symbols.main.as_ref(),
+		}
+	}
+
+	pub fn has_bound_symbols(&self) -> bool {
+		matches!(&self.source, Source::Atr(archive) if !archive.symbols.bound.is_empty())
+	}
+
+	pub fn bind_symbol_source(&mut self, source: KtrFile) -> Result<()> {
+		let Source::Atr(archive) = &mut self.source else {
+			return Err(CortexError::InvalidArg("Symbol source requires ATR v5".into()));
+		};
+		let mut session = source.session_info();
+		session.path.clone_from(&self.session.path);
+		let symbols = &mut archive.symbols;
+		if session != self.session || source.trailer.maps.to_region_infos() != self.maps
+			|| symbols.embedded.as_ref().is_some_and(|tables| tables != &source.trailer.symbols) {
+			return Err(CortexError::InvalidArg("KTR does not match the ATR symbol source".into()));
+		}
+		if symbols.embedded.is_none() {
+			symbols.embedded = Some(source.trailer.symbols);
+			symbols.bound = source.trailer.raw_sym_blobs;
+		}
+		Ok(())
+	}
+
+	pub fn static_byte(&self, va: u64) -> Option<u8> {
 		let data = self.workspace().ok()?;
 		let rel = (va & 0x00ff_ffff_ffff_ffff).checked_sub(self.session.module_base)?;
 		for seg in &data.so.read().unwrap().image.read_only {
@@ -176,40 +276,32 @@ impl TraceIndex {
 		None
 	}
 
-	fn strings(&self) -> Result<&[TraceString]> {
-		let data = self.workspace()?;
-		data.strings
-			.get_or_init(|| strings::recover(data, &self.cancelled).map_err(|e| e.to_string()))
-			.as_deref()
-			.map_err(|e| CortexError::InvalidFormat(e.clone()))
-	}
-
 	pub fn string_page(
 		&self,
 		query: &str,
 		start: usize,
 		count: usize,
 	) -> Result<(usize, Vec<&TraceString>)> {
-		Ok(self.string_filter.page(self.strings()?, query, start, count, |s| &s.text))
+		Ok(self.string_filter.page(self.trace_strings()?, query, start, count, |s| &s.text))
 	}
 
 	pub fn save_atr(&self, path: &Path) -> Result<()> {
 		let data = self.workspace()?;
 		let size = data.backing.lock().unwrap().len();
-		let tmp = archive::save(
+		let (tmp, attachments) = archive::save(
 			path,
 			size,
 			&self.session,
 			&self.maps,
 			data,
-			self.strings()?,
+			&self.source,
 			&self.cancelled,
 		)?;
-		Ok(self.flows.lock().unwrap().finish_save(tmp, path, &self.cancelled)?)
+		Ok(self.flows.lock().unwrap().finish_save(tmp, path, attachments, &self.cancelled)?)
 	}
 
 	pub fn saved_control_flow(&self, tid: u32, call: u32, version: u32) -> Result<Option<String>> {
-		if (tid, call, version) == super::annotations::DOCUMENT { return Ok(None); }
+		if (tid, call) == (u32::MAX, u32::MAX) { return Ok(None); }
 		Ok(self.flows.lock().unwrap().get((tid, call, version))?)
 	}
 
@@ -225,6 +317,18 @@ impl TraceIndex {
 	}
 	pub fn build(&self) {
 		self.build_in(&std::env::temp_dir());
+	}
+
+	pub fn prepare(&self) -> Result<()> {
+		if self.data.get().is_none() {
+			let parsed = self.parse(&std::env::temp_dir())?;
+			let _ = self.data.set(Ok(parsed));
+		}
+		self.workspace().map(|_| ())
+	}
+
+	pub fn reset_cancellation(&self) {
+		self.cancelled.store(false, Ordering::Relaxed);
 	}
 
 	pub fn build_in(&self, directory: &Path) {
@@ -286,13 +390,35 @@ impl TraceIndex {
 		self.call_samples(tid, start, count, 1)
 	}
 
+	pub fn call_arguments(&self, node: &CallNode) -> Result<[u64; 8]> {
+		let prefix = match node.args {
+			CallArgs::Registers(regs) => return Ok(regs),
+			CallArgs::Archived(regs) => regs,
+		};
+		let tid = node.tid;
+		let block = node.start_step as usize / TRACE_PAGE_SIZE;
+		let mut cache = self.argument_page.lock().unwrap();
+		let page = match &*cache {
+			Some(page) if (page.tid, page.block) == (tid, block) => page,
+			_ => cache.insert(ArgumentPage::read(self.workspace()?, tid, block)?),
+		};
+		page.rows.get(node.start_step as usize % TRACE_PAGE_SIZE)
+			.filter(|regs| regs[..4] == prefix).copied()
+			.ok_or_else(|| CortexError::InvalidFormat("Inconsistent call site registers".into()))
+	}
+
+	fn fill_arguments<'a>(&self, calls: impl IntoIterator<Item = &'a mut CallNode>) -> Result<()> {
+		for node in calls {
+			node.args = CallArgs::Registers(self.call_arguments(node)?);
+		}
+		Ok(())
+	}
+
 	pub fn call_at_step(&self, tid: u32, step: u64, active: u32) -> Result<Option<CallNode>> {
 		let calls = &self.workspace()?.calls;
-		let nodes = calls.nodes(tid);
-		let end = nodes.partition_point(|node| node.start_step <= step);
-		let exact = nodes[..end].last().filter(|node| node.start_step == step && node.parent_id.is_some());
-		let trampoline = nodes.get(active as usize).filter(|node| node.is_external && (node.start_step..=node.end_step).contains(&step));
-		Ok(exact.or(trampoline).and_then(|node| calls.node(tid, node.id)))
+		let mut node = super::callgraph::target_at(calls.nodes(tid), step, active).cloned();
+		self.fill_arguments(&mut node)?;
+		Ok(node)
 	}
 
 	pub fn search_calls(
@@ -306,20 +432,24 @@ impl TraceIndex {
 	) -> Result<CallSearchPage> {
 		let calls = &self.workspace()?.calls;
 		let mut search = self.call_search.lock().unwrap();
-		search.update(calls, tid, folded, text, CallSort::Call, &self.names.read().unwrap());
-		Ok(search.page(calls, start, count, call_id, |node| node))
+		search.update(calls, &CallSearchRequest {tid, query:text.into(), fold_libraries:folded, sort:CallSort::Call, start,count,call_id,range:None}, &self.names.read().unwrap());
+		let mut page = search.page(calls, start, count, call_id, |node| node);
+		drop(search);
+		self.fill_arguments(&mut page.rows)?;
+		Ok(page)
 	}
 
-	pub fn sorted_calls(
-		&self, tid: u32, text: &str, folded: bool, sort: CallSort,
-		start: usize, count: usize, call_id: Option<u32>,
-	) -> Result<CallSearchPage<CallRow>> {
+	pub fn sorted_calls(&self, request: &CallSearchRequest) -> Result<CallSearchPage<CallRow>> {
 		let data = self.workspace()?;
-		let view = folded.then(|| data.calls.folded(tid)).flatten();
+		let view = request.fold_libraries.then(|| data.calls.folded(request.tid)).flatten();
 		let mut search = self.call_search.lock().unwrap();
 		let names = self.names.read().unwrap();
-		search.update(&data.calls, tid, folded, text, sort, &names);
-		Ok(search.page(&data.calls, start, count, call_id, |node| data.call_row(node, view, &names)))
+		search.update(&data.calls, request, &names);
+		let mut page = search.page(&data.calls, request.start, request.count, request.call_id, |node| data.call_row(node, view, &names));
+		drop(names);
+		drop(search);
+		self.fill_arguments(page.rows.iter_mut().map(|row| &mut row.node))?;
+		Ok(page)
 	}
 
 	pub fn call_samples(
@@ -352,7 +482,7 @@ impl TraceIndex {
 		};
 		let total = folded.map_or_else(|| data.calls.counts(tid).0, |f| f.ids.len() as u32);
 		let names = self.names.read().unwrap();
-		Ok((start..total)
+		let mut rows: Vec<_> = (start..total)
 			.step_by(stride.max(1) as usize)
 			.take(count as usize)
 			.filter_map(|i| {
@@ -360,268 +490,9 @@ impl TraceIndex {
 					.node(tid, folded.map_or(i, |f| f.ids[i as usize]))
 			})
 			.map(|node| data.call_row(node, folded, &names))
-			.collect())
-	}
-}
-
-struct Matches {
-	block: usize,
-	first: u64,
-	bits: Vec<u64>,
-}
-
-pub struct TraceFilter {
-	tid: u32,
-	pub count: u64,
-	matches: Vec<Matches>,
-}
-
-impl TraceFilter {
-	pub fn position(&self, step: u64) -> Option<u64> {
-		let block = usize::try_from(step / TRACE_PAGE_SIZE as u64).ok()?;
-		let index = self.matches.binary_search_by_key(&block, |entry| entry.block).ok()?;
-		let entry = &self.matches[index];
-		let offset = step as usize % TRACE_PAGE_SIZE;
-		let word = *entry.bits.get(offset / 64)?;
-		let bit = 1u64 << (offset % 64);
-		if word & bit == 0 { return None; }
-		Some(entry.first + entry.bits[..offset / 64].iter().map(|w| u64::from(w.count_ones())).sum::<u64>()
-			+ u64::from((word & (bit - 1)).count_ones()))
-	}
-}
-
-impl TraceIndex {
-	pub fn filter(
-		&self,
-		tid: u32,
-		kind: &str,
-		text: &str,
-		start: u64,
-		end: u64,
-		cancelled: impl Fn() -> bool,
-	) -> Result<TraceFilter> {
-		let data = self.workspace()?;
-		let mut view = TraceFilter {
-			tid,
-			count: 0,
-			matches: Vec::new(),
-		};
-		let Some(thread) = data.threads.get(&tid) else {
-			return Ok(view);
-		};
-		let category = match kind {
-			"all" => None,
-			"calls" => Some(0),
-			"mem" => Some(1),
-			"svc" => Some(2),
-			"events" => Some(3),
-			_ => return Err(CortexError::InvalidArg("unknown trace filter".into())),
-		};
-		let query = text.trim().to_lowercase();
-		for (block_id, block) in thread
-			.blocks
-			.iter()
-			.enumerate()
-			.skip(start as usize / TRACE_PAGE_SIZE)
-		{
-			if cancelled() || self.cancelled.load(Ordering::Relaxed) {
-				return Err(CortexError::InvalidArg("search cancelled".into()));
-			}
-			let base = (block_id * TRACE_PAGE_SIZE) as u64;
-			if base >= end {
-				break;
-			}
-			let mut bits = match category {
-				Some(i) => block.categories[i].clone(),
-				None => vec![u64::MAX; block.count.div_ceil(64)],
-			};
-			if bits.is_empty() {
-				continue;
-			}
-			let lo = start.saturating_sub(base) as usize;
-			let hi = block.count.min((end - base) as usize);
-			for (word, value) in bits.iter_mut().enumerate() {
-				let first = (word * 64) as u64;
-				let left = (lo as u64).saturating_sub(first).min(64) as u32;
-				let right = (hi as u64).saturating_sub(first).min(64) as u32;
-				*value &= u64::MAX.checked_shl(left).unwrap_or(0)
-					& u64::MAX.checked_shr(64 - right).unwrap_or(0);
-			}
-			if !query.is_empty() && bits.iter().any(|&word| word != 0) {
-				for (i, row) in block
-					.read(&data.backing, &data.assembly)?
-					.iter()
-					.enumerate()
-				{
-					let Some(word) = bits.get_mut(i / 64) else {
-						break;
-					};
-					let bit = 1u64 << (i % 64);
-					if *word & bit == 0 {
-						continue;
-					}
-					let op = &data.assembly[&row.insn];
-					let addr = |v: u64| format!("{v:#x}").contains(&query);
-					let matched = op.mnemonic.contains(&query)
-						|| op.operands.to_lowercase().contains(&query)
-						|| addr(row.pc) || addr(
-						row.pc.saturating_sub(self.session.module_base),
-					) || row.target.as_deref().is_some_and(|original| {
-						original.to_lowercase().contains(&query)
-							|| data.calls.jni_label(tid, base + i as u64)
-								.is_some_and(|name| name.to_lowercase().contains(&query))
-					})
-						|| row.svc.as_ref().is_some_and(|s| {
-							s.name.contains(&query) || s.number.to_string() == query
-						}) || row.changes.iter().any(|&(r, v)| {
-						crate::arm64::reg_name(r as usize)
-							.to_lowercase()
-							.contains(&query) || addr(v)
-					}) || row.mem.iter().any(|m| addr(m.addr) || addr(m.value));
-					if !matched {
-						*word &= !bit;
-					}
-				}
-			}
-			let count = bits.iter().map(|w| w.count_ones() as u64).sum::<u64>();
-			if count != 0 {
-				view.matches.push(Matches {
-					block: block_id,
-					first: view.count,
-					bits,
-				});
-				view.count += count;
-			}
-		}
-		Ok(view)
-	}
-
-	pub fn rows(
-		&self,
-		tid: u32,
-		start: u64,
-		count: usize,
-		filter: Option<&TraceFilter>,
-	) -> Result<Vec<TraceStep>> {
-		let mut rows = Vec::new();
-		if count == 0 {
-			return Ok(rows);
-		}
-		if let Some(view) = filter {
-			if tid != view.tid || start >= view.count {
-				return Ok(rows);
-			}
-			let first_block = view.matches.partition_point(|m| m.first <= start) - 1;
-			for entry in &view.matches[first_block..] {
-				let mut ordinal = entry.first;
-				let block = self.steps(tid, entry.block)?;
-				for (i, row) in block.into_iter().enumerate() {
-					if entry
-						.bits
-						.get(i / 64)
-						.is_some_and(|w| *w & (1 << (i % 64)) != 0)
-					{
-						if ordinal >= start {
-							rows.push(row);
-						}
-						if rows.len() == count {
-							return Ok(rows);
-						}
-						ordinal += 1;
-					}
-				}
-			}
-		} else {
-			let mut step = start as usize;
-			while rows.len() < count {
-				let block = self.steps(tid, step / TRACE_PAGE_SIZE)?;
-				let offset = step % TRACE_PAGE_SIZE;
-				if offset >= block.len() {
-					break;
-				}
-				let take = (count - rows.len()).min(block.len() - offset);
-				rows.extend(block.into_iter().skip(offset).take(take));
-				step += take;
-			}
-		}
+			.collect();
+		drop(names);
+		self.fill_arguments(rows.iter_mut().map(|row| &mut row.node))?;
 		Ok(rows)
-	}
-}
-
-#[derive(Serialize)]
-pub struct MemoryCell {
-	pub offset: usize,
-	pub address: u64,
-	pub value: u8,
-	pub step: u64,
-	pub write: bool,
-}
-
-impl TraceIndex {
-	pub fn memory(&self, tid: u32, step: u64, base: u64, size: usize) -> Result<Vec<MemoryCell>> {
-		let data = self.workspace()?;
-		let Some(thread) = data.threads.get(&tid) else {
-			return Ok(Vec::new());
-		};
-		if size == 0 || step >= thread.count {
-			return Ok(Vec::new());
-		}
-		let last = base.saturating_add((size - 1) as u64);
-		let block = step as usize / TRACE_PAGE_SIZE;
-		let mut cells = BTreeMap::new();
-		let read_block = |id: usize, cells: &mut BTreeMap<u64, MemoryCell>| -> Result<()> {
-			let records = thread.blocks[id].read(&data.backing, &data.assembly)?;
-			for (i, row) in records.iter().enumerate().rev() {
-				let here = (id * TRACE_PAGE_SIZE + i) as u64;
-				if here > step {
-					continue;
-				}
-				for m in row.mem.iter().rev() {
-					for i in 0..m.size {
-						let address = m.addr.wrapping_add(i as u64);
-						if (base..=last).contains(&address) {
-							cells.entry(address).or_insert_with(|| MemoryCell {
-								offset: (address - base) as usize,
-								address,
-								value: (m.value >> (i * 8)) as u8,
-								step: here,
-								write: m.is_write,
-							});
-						}
-					}
-				}
-			}
-			Ok(())
-		};
-		read_block(block, &mut cells)?;
-		let mut history = std::collections::BTreeSet::new();
-		for region in (base >> 4)..=(last >> 4) {
-			let Some(list) = thread.memory.get(&region) else {
-				continue;
-			};
-			let mut needed = 0u16;
-			for i in 0..16 {
-				let address = (region << 4) + i;
-				if (base..=last).contains(&address) && !cells.contains_key(&address) {
-					needed |= 1 << i;
-				}
-			}
-			for &(id, mask) in list[..list.partition_point(|&(id, _)| id < block)]
-				.iter()
-				.rev()
-			{
-				if needed == 0 {
-					break;
-				}
-				if mask & needed != 0 {
-					history.insert(id);
-					needed &= !mask;
-				}
-			}
-		}
-		for id in history.into_iter().rev() {
-			read_block(id, &mut cells)?;
-		}
-		Ok(cells.into_values().collect())
 	}
 }

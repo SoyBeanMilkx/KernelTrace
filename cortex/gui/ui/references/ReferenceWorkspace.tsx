@@ -36,12 +36,10 @@ export function ReferenceWorkspace({ store, reveal, children }: {
 		store.visitReference(tid, step);
 		reveal("trace");
 	}
-	function startTaint(forward: boolean, after: boolean) {
+	function startTaint(forward: boolean, after: boolean, tid: number, step: number) {
 		if (!origin) return;
 		const register = "register" in origin;
-		const tid = register ? origin.tid : store.calls.activeTid;
-		if (tid === null) return;
-		const start: Start = { forward, after, tid, step: register ? origin.step : store.instruction.selectedStep,
+		const start: Start = { forward, after, tid, step,
 			seed: register ? { kind: "register", register: origin.register, width: origin.width ?? 8 }
 				: { kind: "memory", address: origin.address, length: origin.length } };
 		launchTaint(start,origin.panel);
@@ -72,7 +70,7 @@ export function ReferenceWorkspace({ store, reveal, children }: {
 	}, [last, origin]);
 	return <Open.Provider value={file ? open : null}><Back.Provider value={last ? back : null}>
 		<AnalysisWorkspace store={store} jump={(tid,step)=>{store.visitReference(tid,step);reveal("trace");}} taint={s=>launchTaint(s,"trace")}>{children}</AnalysisWorkspace>
-		{origin && file && <ReferenceDialog id={file.id} origin={origin} threads={store.workspace!.session.threads}
+		{origin && file && <ReferenceDialog id={file.id} origin={origin} currentTid={store.calls.activeTid} currentStep={store.instruction.selectedStep} threads={store.workspace!.session.threads}
 			onTaint={origin.panel !== "strings" ? startTaint : undefined}
 			onClose={() => open(null)} onJump={(tid, step) => visit(origin.panel, tid, step)} />}
 		{file && explorers.map(({ key, panel, start }) => <TaintExplorer key={key} id={file.id} start={start} visible={active === key}

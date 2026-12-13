@@ -4,6 +4,8 @@
 #include <abi.h>
 
 #define KT_FULL_FRAME_INTERVAL 1024u
+#define KT_REC_OK 0
+#define KT_REC_HIGH_WATER 1
 
 struct pt_regs;
 

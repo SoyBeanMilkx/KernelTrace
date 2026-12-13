@@ -6,6 +6,7 @@
 	"scripts": {
 		"dev": "vite",
 		"build": "tsc --noEmit && vite build",
+		"release": "npm run build && cargo build --manifest-path ../Cargo.toml --workspace --release --locked --features tauri/custom-protocol",
 		"tauri": "tauri"
 	},
 	"dependencies": {

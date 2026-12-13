@@ -1,4 +1,7 @@
-import { Bookmark, MessageSquare } from "lucide-react";
+import { useReports } from "../reports/Workspace";
+import { useCallPanels } from "../state/panelContexts";
+import { CallScope } from "../chrome/CallScope";
+import { ArrowRight, Bookmark, FileOutput, GitBranch, ListTree, MessageSquare, X } from "lucide-react";
 import { useNotebook } from "../analysis/Notebook";
 import { BranchDialog } from "../analysis/BranchDetail";
 import { keyboardContextMenu, useContextMenu } from "../chrome/ContextMenu";
@@ -10,7 +13,6 @@ import { RegisterOperands } from "../references/RegisterOperands";
 import { SearchField } from "../chrome/SearchField";
 import { SelectableAction, keepTextSelection } from "../workbench/SelectableAction";
 import { ContinuousList, ListHandle, RowSource } from "../workbench/ContinuousList";
-import { ArrowRight, X } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { eventBadges, hex32, hexCompact, mnemonicTone } from "../lib/format";
 import { CallNode, FilterKind, REC_FLAG_FUNC_RETURN, TraceStep } from "../lib/types";
@@ -20,6 +22,8 @@ interface TracePanelProps {
 	ordinal: number | undefined;
 	stepNavigation: number;
 	searching: boolean;
+	searchError?: string;
+	onRetrySearch: () => void;
 	stepCount: number;
 	onJump: (step: number) => void;
 	selectedStep: number;
@@ -44,7 +48,7 @@ const FILTERS: { id: FilterKind; label: string }[] = [
 
 export function TracePanel({
 	rows,
-	ordinal, stepNavigation, searching, stepCount, onJump,
+	ordinal, stepNavigation, searching, searchError, onRetrySearch, stepCount, onJump,
 	selectedStep,
 	selectedCall,
 	filterKind,
@@ -56,6 +60,8 @@ export function TracePanel({
 	onInspectMemory,
 }: TracePanelProps) {
 	const notebook = useNotebook();
+	const { range, setRange } = useCallPanels();
+	const { reveal, journal } = useReports();
 	const menu = useContextMenu();
 	const references = useOpenReferences();
 	const openSlice = useContext(OpenSlice);
@@ -98,6 +104,12 @@ export function TracePanel({
 			style={{ fontSize: "var(--cortex-code-size)" }}
 			className="trace-panel flex h-full w-full flex-col bg-panel"
 		>
+			{range && <div className="report-tools scope-bar">
+				<span>#{range[0].toLocaleString()} – #{(range[1]-1).toLocaleString()}</span>
+				<button className="text-action" onClick={() => reveal("profiler")}>Profile</button>
+				<button className="text-action" onClick={() => reveal("journal")}>Save view…</button>
+				<button className="text-action" title="Clear range" onClick={() => setRange(undefined)}><X size={14}/></button>
+			</div>}
 			<header className="panel-tools trace-tools">
 				<SearchField label="Filter instructions" placeholder="Filter trace" hint="Filter by instruction, offset, register, or address"
 					value={searchQuery} onChange={onSearchChange} />
@@ -113,6 +125,7 @@ export function TracePanel({
 					<div className="trace-count flex min-w-0 items-center gap-2 text-[11px]">
 						{selectedCall && (
 							<span className="trace-scope flex min-w-0 items-center gap-1 rounded bg-tone px-2 font-mono-code text-ink">
+								<CallScope />
 								<FitLabel className="scope-name" title={notebook.name(selectedCall)}>{notebook.name(selectedCall)}</FitLabel>
 								<button
 									type="button"
@@ -123,7 +136,7 @@ export function TracePanel({
 								</button>
 							</span>
 						)}
-						<span className="font-mono-code text-dim">{searching ? "Searching…" : `${rows.count.toLocaleString()} rows`}</span>
+						<span className="font-mono-code text-dim">{searching ? "Searching…" : searchError ? "Search failed" : selectedCall?.total_steps === 0 ? "No recorded body" : `${rows.count.toLocaleString()} rows`}</span>
 					</div>
 					<form className="search-field step-jump" onSubmit={event => {
 						event.preventDefault();
@@ -149,7 +162,12 @@ export function TracePanel({
 				<span>State / Memory / Calls</span>
 			</div>
 
-			<ContinuousList ref={list} label="Trace instructions" source={rows} rowHeight={25} reveal={active} revealKey={stepNavigation}
+			{searchError && <div role="alert" className="flex items-center justify-between gap-3 px-3 py-2 text-xs text-error">
+				<span className="min-w-0 wrap-anywhere">{searchError}</span>
+				<md-filled-tonal-button className="shrink-0" onClick={onRetrySearch}>Retry</md-filled-tonal-button>
+			</div>}
+			<ContinuousList ref={list} label="Trace instructions"
+				resumeKey={!selectedCall && journal.key ? journal.key+".scroll."+journal.current.tid : undefined} source={rows} rowHeight={25} reveal={active} revealKey={stepNavigation}
 				onKey={(e) => {
 					if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
 					e.preventDefault();
@@ -172,13 +190,13 @@ export function TracePanel({
 								const origin = operand ? { panel: "trace" as const, tid: row.tid, step: row.step,
 									register: Number(operand.dataset.register), width: Number(operand.dataset.width) } : null;
 								menu(e, [
-									references && origin && { label: "Register references…", run: () => references(origin) },
+									references && origin && { icon: ListTree, label: "Register references…", run: () => references(origin) },
 								], [
-									actions && { label: annotation?.bookmark ? "Remove bookmark" : "Add bookmark", run: () => actions.bookmark(place, !annotation?.bookmark) },
-									actions && { label: annotation?.note ? "Edit note…" : "Add note…", run: () => actions.note(place) },
+									actions && { icon: Bookmark, label: annotation?.bookmark ? "Remove bookmark" : "Add bookmark", run: () => actions.bookmark(place, !annotation?.bookmark) },
+									actions && { icon: MessageSquare, label: annotation?.note ? "Edit note…" : "Add note…", run: () => actions.note(place) },
 								], [
-									branchDecision(row) && { label: "Explain branch…", run: () => setBranch(row) },
-									openSlice && { label: "Export slice…", run: () => openSlice({
+									branchDecision(row) && { icon: GitBranch, label: "Explain branch…", run: () => setBranch(row) },
+									openSlice && { icon: FileOutput, label: "Export slice…", run: () => openSlice({
 										tid: row.tid, step: row.step, after: true, forward: false,
 										seed: { kind: "register", register: row.deltas[0]?.index ?? 0, width: 8 },
 									}) },
@@ -190,7 +208,7 @@ export function TracePanel({
 						>
 							<span className="trace-step-number" title={annotation?.note}>#{row.step}{annotation?.bookmark ? <Bookmark size={11} fill="currentColor"/> : annotation?.note && <MessageSquare size={11}/>}</span>
 							<span
-								className={`text-[11px] ${
+								className={`truncate pr-1 text-[11px] ${
 									isFuncRet ? "text-branch" : "text-muted"
 								}`}
 							>
@@ -198,17 +216,9 @@ export function TracePanel({
 							</span>
 							<span className="text-[11px] text-dim">{hex32(row.insn)}</span>
 
-							<div
-								style={{
-									paddingLeft:
-										filterKind === "calls"
-											? `${Math.min(row.depth, 6) * 12}px`
-											: undefined,
-								}}
-								className="min-w-0 truncate pr-2"
-							>
+							<div className="min-w-0 truncate pr-2">
 								<span
-									className={`mr-2 inline-block w-11 whitespace-pre ${mnemonicTone(
+									className={`mr-1.5 inline-block min-w-11 whitespace-pre ${mnemonicTone(
 										row.mnemonic,
 										row.call_is_external,
 									)}`}
@@ -264,14 +274,14 @@ export function TracePanel({
 										[{hexCompact(m.addr)}]{" "}
 										<span
 											className={
-												m.is_write
+												m.kind === "write"
 													? "text-(color:--cortex-memory-write-color)"
 													: "text-(color:--cortex-memory-read-color)"
 											}
 										>
-											{m.is_write ? "<=" : "=>"}
+											{m.kind === "snapshot" ? "Snapshot" : m.kind === "write" ? "<=" : "=>"}
 										</span>{" "}
-										{hexCompact(m.value)}
+										{m.value === null ? "?" : hexCompact(m.value)}{row.mem.length > 1 && ` +${row.mem.length - 1}`}
 									</SelectableAction>
 								))}
 

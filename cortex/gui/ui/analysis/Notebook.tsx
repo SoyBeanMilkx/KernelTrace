@@ -22,6 +22,7 @@ const Notebook = createContext({
 	name: (node: CallNode) => node.name,
 	mark: (_tid: number, _step: number): Mark | undefined => undefined,
 	aliasKey: "",
+	marks: empty.marks,
 	actions: null as Actions | null,
 });
 export const useNotebook = () => useContext(Notebook);
@@ -81,7 +82,7 @@ export function NotebookWorkspace({ store, children, jump }: { store: ReturnType
 		}),
 	};
 	const close = () => { serial.current++; setScreen(undefined); };
-	return <Notebook.Provider value={{ name, mark: (tid, step) => marks.get(tid + "/" + step), actions: file !== undefined && store.workspaceReady ? actions : null, aliasKey }}>
+	return <Notebook.Provider value={{ name, marks: book.marks, mark: (tid, step) => marks.get(tid + "/" + step), actions: file !== undefined && store.workspaceReady ? actions : null, aliasKey }}>
 		{children}
 		{screen?.kind === "list" && <MarksDialog marks={book.marks} close={close} edit={place => editNote(place, true)}
 			toggle={m => actions.bookmark(m, !m.bookmark)} jump={m => { close(); jump(m.tid, m.step); }}/>}

@@ -1,8 +1,9 @@
+import { Confidence } from "../chrome/Confidence";
 import { useNotebook } from "../analysis/Notebook";
 import { useContext, useEffect, useState } from "react";
 import { getCallAtStep } from "../lib/client";
 import { demoInspection } from "../lib/demoInspection";
-import type { CallNode } from "../lib/types";
+import { bodyStart, type CallNode } from "../lib/types";
 import { CallInstruction } from "../state/panelContexts";
 import { CallInspection } from "./CallInspection";
 
@@ -11,7 +12,7 @@ interface Props {
 	tid: number | null;
 	pinned: CallNode | null;
 	demoNodes?: CallNode[];
-	onJumpStep: (step: number) => void;
+	onJumpStep: (step: number, keepCall?: boolean) => void;
 }
 
 export function SelectedCallDetails({ fileId, tid, pinned, demoNodes, onJumpStep }: Props) {
@@ -36,15 +37,18 @@ export function SelectedCallDetails({ fileId, tid, pinned, demoNodes, onJumpStep
 	return <section key={inspected.tid + "/" + inspected.id} className="call-inspector" aria-label="Selected call details">
 		<header>
 			<strong className={`font-mono-code ${inspected.is_external ? "text-external" : "text-ink"}`}>{notebook.name(inspected)}</strong>
-			<div className="mt-0.5 break-all font-mono-code text-muted">{inspected.module} · #{inspected.start_step}–#{inspected.end_step}</div>
+			<div className="mt-0.5 break-all font-mono-code text-muted">{inspected.module} · <Confidence level={inspected.body_confidence ?? "derived"} /> · {inspected.total_steps ? `#${bodyStart(inspected)}–#${inspected.end_step} · ${inspected.self_steps.toLocaleString()} self steps` : "Body not recorded"}</div>
 		</header>
 		<div className="inspector-body">
 			<CallInspection key={inspected.id} fileId={fileId} tid={inspected.tid} target={{ call: inspected.id }}
 				fallback={() => demoInspection(inspected)} />
 		</div>
-		<footer className="flex gap-1.5">
-			<md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(inspected.start_step)}>Entry</md-filled-tonal-button>
-			<md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(inspected.end_step)}>Return</md-filled-tonal-button>
+		<footer className="flex flex-wrap gap-1.5">
+			{inspected.parent_id !== null && <md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(inspected.start_step)}>Call site</md-filled-tonal-button>}
+			{inspected.total_steps > 0 && <>
+				<md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(bodyStart(inspected), inspected === pinned)}>Entry</md-filled-tonal-button>
+				<md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(inspected.return_step ?? inspected.end_step, inspected === pinned && inspected.return_step != null)}>{inspected.return_step == null ? "Last record" : "Return"}</md-filled-tonal-button>
+			</>}
 		</footer>
 	</section>;
 }

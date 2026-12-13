@@ -1,6 +1,7 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { FitLabel } from "./FitText";
+import { menuProps } from "./material";
 
 type Choice = string | number | boolean;
 
@@ -30,12 +31,12 @@ export function ChoiceField<T extends Choice>({ label, accessibleLabel = label, 
 			<ChevronDown size={15} aria-hidden="true" />
 		</button>
 		<md-menu id={id + "-menu"} anchor={id} positioning="popover" yOffset={4} open={open}
-			role="listbox" aria-label={accessibleLabel} defaultFocus="none" quick
+			role="listbox" aria-label={accessibleLabel} defaultFocus="none" {...menuProps()}
 			onopened={e => {
 				const menu = e.currentTarget;
 				if (!menu.open) return;
 				const items = menu.items;
-				const selected = items.find(item => item.selected);
+				const selected = items.find(item => item.selected) ?? items[0];
 				for (const item of items) item.tabIndex = item === selected ? 0 : -1;
 				selected?.focus();
 			}}

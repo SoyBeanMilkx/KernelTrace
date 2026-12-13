@@ -22,13 +22,10 @@ const LIBC = 0x7a41800000;
 const ART = 0x79b0200000;
 const STK = 0x7fd8c01800;
 
-// The built-in sample uses the same records for the Memory and Functions panels.
 const METHOD_TABLE = BASE + 0x40200;
-export const sampleMethods = [
-	{ name: "nativeDecrypt", signature: "([B)[B", offset: 0x33420 },
-	{ name: "verifySig", signature: "([B)Z", offset: 0x33b10 },
-];
-export const sampleBase = BASE;
+const { methods: sampleMethods, bytes: methodBytes } = makeMethodTable();
+export { sampleMethods };
+
 interface StepOpt {
 	flags?: number;
 	regs?: Record<number, number | bigint>;
@@ -48,14 +45,14 @@ interface StepSpec extends StepOpt {
 }
 
 const memR = (addr: number, value: number | bigint, size = 8): MemAccess => ({
-	is_write: false,
+	kind: "read", confidence: "derived",
 	addr: hexCompact(addr),
 	size,
 	value: hexCompact(value),
 });
 
 const memW = (addr: number, value: number | bigint, size = 8): MemAccess => ({
-	is_write: true,
+	kind: "write", confidence: "derived",
 	addr: hexCompact(addr),
 	size,
 	value: hexCompact(value),
@@ -81,6 +78,7 @@ function buildSteps(
 ): TraceStep[] {
 	const regs = initRegs.map(hexCompact);
 	return specs.map((sp, i) => {
+		const before = [...regs];
 		const deltas: RegDelta[] = [];
 		if (sp.regs) {
 			for (const [k, val] of Object.entries(sp.regs)) {
@@ -106,7 +104,7 @@ function buildSteps(
 			flags: (i === 0 ? REC_FLAG_FULL_REGS : 0) | (sp.flags ?? 0),
 			depth: sp.depth,
 			call_id: sp.call_id,
-			regs: [...regs],
+			regs: before,
 			deltas,
 			mem: sp.mem ?? [],
 			svc: sp.svc ?? null,
@@ -155,6 +153,24 @@ function pushXorLoop(
 	}
 	specs.push(op(0x338a8, 0xd65f03c0, "ret", "", 2, callId, { regs: { 0: mutateKey ? acc : 1 } }));
 	return acc;
+}
+
+function demoNodes(steps: TraceStep[], calls: Omit<CallNode, "start_step" | "end_step" | "self_steps" | "total_steps">[]): CallNode[] {
+	const sites = steps.filter(row => row.call_target);
+	return calls.map(node => {
+		const body = steps.filter(row => row.call_id === node.id);
+		const site = node.parent_id === null ? null : sites.shift();
+		const start = site?.step ?? 0;
+		const last = body.at(-1);
+		return {
+			...node,
+			args: [...node.args, ...steps[start].regs.slice(node.args.length, 8)],
+			start_step: start, end_step: last?.step ?? start,
+			return_step: last?.mnemonic === "ret" ? last.step : null,
+			self_steps: body.length, total_steps: last ? last.step - start + Number(!site) : 0,
+			body_confidence: body.length ? "derived" : "unknown",
+		};
+	});
 }
 
 function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
@@ -208,7 +224,6 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 		}),
 	];
 
-	const decStart = s.length;
 	s.push(
 		op(0x33420, 0xa9bd7bfd, "stp", "x29, x30, [sp, #-0x30]!", 1, 3, {
 			regs: { 31: STK - 0x90 },
@@ -242,9 +257,7 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 		}),
 	);
 
-	const xor1Start = s.length;
 	const acc = pushXorLoop(s, 5, 0x3c480, 16, 0x1122334455660000n, 0x5a3c9e17, true);
-	const xor1End = s.length - 1;
 
 	s.push(
 		op(0x3344c, 0x91020000, "add", "x0, x0, #0x80", 1, 3, {
@@ -261,9 +274,7 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 		}),
 	);
 
-	const xor2Start = s.length;
 	pushXorLoop(s, 7, 0x3c500, 8, 0x8877665544330000n, 0xa7b319c1, false);
-	const xor2End = s.length - 1;
 
 	s.push(
 		op(0x33458, 0x940001ae, "bl", "#0x33b10", 1, 3, {
@@ -272,7 +283,6 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 		}),
 	);
 
-	const crcStart = s.length;
 	s.push(
 		op(0x33b10, 0x12800008, "mov", "w8, #-0x1", 2, 8, { regs: { 8: 0xffffffff } }),
 		op(0x33b14, 0xc85f7c09, "ldxr", "x9, [x0]", 2, 8, { regs: { 9: 0x4b545243 } }),
@@ -283,7 +293,6 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 		op(0x33b28, 0x52800020, "mov", "w0, #0x1", 2, 8, { regs: { 0: 1 } }),
 		op(0x33b2c, 0xd65f03c0, "ret", "", 2, 8),
 	);
-	const crcEnd = s.length - 1;
 
 	s.push(
 		op(0x3345c, 0xd2800728, "mov", "x8, #0x39", 1, 3, { regs: { 8: 57, 0: 47 } }),
@@ -297,9 +306,7 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 		}),
 		op(0x33468, 0xd65f03c0, "ret", "", 1, 3),
 	);
-	const decEnd = s.length - 1;
 
-	const regStep = s.length;
 	s.push(
 		op(0x33054, 0xaa1403e0, "mov", "x0, x20", 0, 1, { regs: { 0: 0x78c4180400 } }),
 		op(0x33058, 0x90000201, "adrp", "x1, #0x77e249f000", 0, 1, {
@@ -336,17 +343,17 @@ function makeMainThread(): { steps: TraceStep[]; graph: CallGraph } {
 	);
 
 	const steps = buildSteps(18422, 9_842_110_400, init, s);
-	const nodes: CallNode[] = [
-		{ id: 1, parent_id: null, tid: 18422, name: "JNI_OnLoad", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33018), target_offset: hexCompact(0x33018), is_external: false, depth: 0, start_step: 0, end_step: steps.length - 1, self_steps: 24, total_steps: steps.length, args: [0x78c4102000, 0, BASE, 0].map(hexCompact), ret_val: hexCompact(0x10006) },
-		{ id: 2, parent_id: 1, tid: 18422, name: "GetEnv", module: "libart.so", target_va: hexCompact(ART + 0x2c4810), target_offset: hexCompact(0x2c4810), is_external: true, depth: 1, start_step: 8, end_step: 9, self_steps: 1, total_steps: 1, args: [0x78c4102000, STK - 0x28, 0x10006, 0].map(hexCompact), ret_val: hexCompact(0) },
-		{ id: 3, parent_id: 1, tid: 18422, name: "sub_33420_decrypt_table", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33420), target_offset: hexCompact(0x33420), is_external: false, depth: 1, start_step: decStart, end_step: decEnd, self_steps: 18, total_steps: decEnd - decStart + 1, args: [0x78c4180400, BASE + 0x3c480, 0x100, 0].map(hexCompact), ret_val: hexCompact(0) },
-		{ id: 4, parent_id: 3, tid: 18422, name: "mprotect", module: "libc.so", target_va: hexCompact(LIBC + 0x9b420), target_offset: hexCompact(0x9b420), is_external: true, depth: 2, start_step: decStart + 8, end_step: decStart + 9, self_steps: 1, total_steps: 1, args: [BASE + 0x3a000, 0x1000, 7, 0].map(hexCompact), ret_val: hexCompact(0) },
-		{ id: 5, parent_id: 3, tid: 18422, name: "sub_33890_xor_block", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33890), target_offset: hexCompact(0x33890), is_external: false, depth: 2, start_step: xor1Start, end_step: xor1End, self_steps: xor1End - xor1Start + 1, total_steps: xor1End - xor1Start + 1, args: [BASE + 0x3c480, 0x80, 0x5a3c9e17, 0].map(hexCompact), ret_val: hexCompact(acc) },
-		{ id: 6, parent_id: 3, tid: 18422, name: "memcpy", module: "libc.so", target_va: hexCompact(LIBC + 0x48200), target_offset: hexCompact(0x48200), is_external: true, depth: 2, start_step: xor1End + 2, end_step: xor1End + 3, self_steps: 1, total_steps: 1, args: [STK - 0x40, BASE + 0x3c480, 0x80, 0].map(hexCompact), ret_val: hexCompact(STK - 0x40) },
-		{ id: 7, parent_id: 3, tid: 18422, name: "sub_33890_xor_block", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33890), target_offset: hexCompact(0x33890), is_external: false, depth: 2, start_step: xor2Start, end_step: xor2End, self_steps: xor2End - xor2Start + 1, total_steps: xor2End - xor2Start + 1, args: [BASE + 0x3c500, 0x40, 0xa7b319c1, 0].map(hexCompact), ret_val: hexCompact(1) },
-		{ id: 8, parent_id: 3, tid: 18422, name: "sub_33b10_verify_crc", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33b10), target_offset: hexCompact(0x33b10), is_external: false, depth: 2, start_step: crcStart, end_step: crcEnd, self_steps: crcEnd - crcStart + 1, total_steps: crcEnd - crcStart + 1, args: [BASE + 0x3c480, 0x100, 0, 0].map(hexCompact), ret_val: hexCompact(1) },
-		{ id: 9, parent_id: 1, tid: 18422, name: "RegisterNatives", module: "libart.so", target_va: hexCompact(ART + 0x319a40), target_offset: hexCompact(0x319a40), is_external: true, depth: 1, start_step: regStep + 4, end_step: regStep + 5, self_steps: 1, total_steps: 1, args: [0x78c4180400, BASE + 0x40000, METHOD_TABLE, sampleMethods.length].map(hexCompact), ret_val: hexCompact(0) },
-	];
+	const nodes = demoNodes(steps, [
+		{ id: 1, parent_id: null, tid: 18422, name: "JNI_OnLoad", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33018), target_offset: hexCompact(0x33018), is_external: false, depth: 0, args: [0x78c4102000, 0, BASE, 0].map(hexCompact), ret_val: hexCompact(0x10006) },
+		{ id: 2, parent_id: 1, tid: 18422, name: "GetEnv", module: "libart.so", target_va: hexCompact(ART + 0x2c4810), target_offset: hexCompact(0x2c4810), is_external: true, depth: 1, args: [0x78c4102000, STK - 0x28, 0x10006, 0].map(hexCompact), ret_val: hexCompact(0) },
+		{ id: 3, parent_id: 1, tid: 18422, name: "sub_33420_decrypt_table", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33420), target_offset: hexCompact(0x33420), is_external: false, depth: 1, args: [0x78c4180400, BASE + 0x3c480, 0x100, 0].map(hexCompact), ret_val: hexCompact(0) },
+		{ id: 4, parent_id: 3, tid: 18422, name: "mprotect", module: "libc.so", target_va: hexCompact(LIBC + 0x9b420), target_offset: hexCompact(0x9b420), is_external: true, depth: 2, args: [BASE + 0x3a000, 0x1000, 7, 0].map(hexCompact), ret_val: hexCompact(0) },
+		{ id: 5, parent_id: 3, tid: 18422, name: "sub_33890_xor_block", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33890), target_offset: hexCompact(0x33890), is_external: false, depth: 2, args: [BASE + 0x3c480, 0x80, 0x5a3c9e17, 0].map(hexCompact), ret_val: hexCompact(acc) },
+		{ id: 6, parent_id: 3, tid: 18422, name: "memcpy", module: "libc.so", target_va: hexCompact(LIBC + 0x48200), target_offset: hexCompact(0x48200), is_external: true, depth: 2, args: [STK - 0x40, BASE + 0x3c480, 0x80, 0].map(hexCompact), ret_val: hexCompact(STK - 0x40) },
+		{ id: 7, parent_id: 3, tid: 18422, name: "sub_33890_xor_block", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33890), target_offset: hexCompact(0x33890), is_external: false, depth: 2, args: [BASE + 0x3c500, 0x40, 0xa7b319c1, 0].map(hexCompact), ret_val: hexCompact(1) },
+		{ id: 8, parent_id: 3, tid: 18422, name: "sub_33b10_verify_crc", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x33b10), target_offset: hexCompact(0x33b10), is_external: false, depth: 2, args: [BASE + 0x3c480, 0x100, 0, 0].map(hexCompact), ret_val: hexCompact(1) },
+		{ id: 9, parent_id: 1, tid: 18422, name: "RegisterNatives", module: "libart.so", target_va: hexCompact(ART + 0x319a40), target_offset: hexCompact(0x319a40), is_external: true, depth: 1, args: [0x78c4180400, BASE + 0x40000, METHOD_TABLE, sampleMethods.length].map(hexCompact), ret_val: hexCompact(0) },
+	]);
 	const edges: CallEdge[] = [
 		{ from_id: 1, to_id: 2, count: 1, is_external: true },
 		{ from_id: 1, to_id: 3, count: 1, is_external: false },
@@ -402,10 +409,10 @@ function makeWorkerThread(): { steps: TraceStep[]; graph: CallGraph } {
 	return {
 		steps,
 		graph: {
-			nodes: [
-				{ id: 10, parent_id: null, tid: 18459, name: "sub_35100_watchdog_tick", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x35100), target_offset: hexCompact(0x35100), is_external: false, depth: 0, start_step: 0, end_step: steps.length - 1, self_steps: steps.length - 1, total_steps: steps.length, args: [BASE + 0x3c500, 0x20, 0, 0].map(hexCompact), ret_val: hexCompact(0x674e2910) },
-				{ id: 11, parent_id: 10, tid: 18459, name: "clock_gettime", module: "libc.so", target_va: hexCompact(LIBC + 0x62140), target_offset: hexCompact(0x62140), is_external: true, depth: 1, start_step: 1, end_step: 2, self_steps: 1, total_steps: 1, args: [1, STK - 0x4050, 0, 0].map(hexCompact), ret_val: hexCompact(0) },
-			],
+			nodes: demoNodes(steps, [
+				{ id: 10, parent_id: null, tid: 18459, name: "sub_35100_watchdog_tick", module: "libDexHelper.so", target_va: hexCompact(BASE + 0x35100), target_offset: hexCompact(0x35100), is_external: false, depth: 0, args: [BASE + 0x3c500, 0x20, 0, 0].map(hexCompact), ret_val: hexCompact(0x674e2910) },
+				{ id: 11, parent_id: 10, tid: 18459, name: "clock_gettime", module: "libc.so", target_va: hexCompact(LIBC + 0x62140), target_offset: hexCompact(0x62140), is_external: true, depth: 1, args: [1, STK - 0x4050, 0, 0].map(hexCompact), ret_val: hexCompact(0) },
+			]),
 			edges: [{ from_id: 10, to_id: 11, count: 1, is_external: true }],
 		},
 	};
@@ -415,22 +422,36 @@ function asciiBytes(text: string): number[] {
 	return Array.from(text, (ch) => ch.charCodeAt(0) & 0xff);
 }
 
-function makeMemorySegments(): MemorySegment[] {
+function makeMethodTable() {
+	const entries = [
+		{ name: "nativeDecrypt", signature: "([B)[B", offset: 0x33420 },
+		{ name: "verifySig", signature: "([B)Z", offset: 0x33b10 },
+	];
 	const strings: number[] = [];
-	const table = new DataView(new ArrayBuffer(sampleMethods.length * 24));
+	const table = new DataView(new ArrayBuffer(entries.length * 24));
 	const stringBase = METHOD_TABLE + table.byteLength;
-	function storeString(s: string) {
+	function storeString(offset: number, s: string) {
 		const address = stringBase + strings.length;
+		table.setBigUint64(offset, BigInt(address), true);
 		strings.push(...asciiBytes(s), 0);
-		return BigInt(address);
+		return { text: JSON.stringify(s), raw: hexCompact(address), is_address: true };
 	}
-	sampleMethods.forEach((method, i) => {
-		table.setBigUint64(i * 24, storeString(method.name), true);
-		table.setBigUint64(i * 24 + 8, storeString(method.signature), true);
-		table.setBigUint64(i * 24 + 16, BigInt(BASE + method.offset), true);
+	const methods = entries.map((method, index) => {
+		const address = BASE + method.offset;
+		table.setBigUint64(index * 24 + 16, BigInt(address), true);
+		return {
+			index,
+			name: storeString(index * 24, method.name),
+			signature: storeString(index * 24 + 8, method.signature),
+			function: { text: "libDexHelper.so+" + hexCompact(method.offset), raw: hexCompact(address), is_address: true },
+		};
 	});
+	return { methods, bytes: [...new Uint8Array(table.buffer), ...strings] };
+}
+
+function makeMemorySegments(): MemorySegment[] {
 	return [
-		{ label: "JNINativeMethod[]", base: BigInt(METHOD_TABLE), bytes: [...new Uint8Array(table.buffer), ...strings] },
+		{ label: "JNINativeMethod[]", base: BigInt(METHOD_TABLE), bytes: methodBytes },
 		{
 			soImage: true,
 			label: "libDexHelper.so .rodata",
@@ -475,13 +496,13 @@ export function createDemoWorkspace(): LoadedWorkspace {
 				{
 					tid: 18422,
 					step_count: main.steps.length,
-					call_count: main.graph.nodes.filter((n) => !n.is_external).length,
+					call_count: main.graph.nodes.length,
 					ext_call_count: main.graph.nodes.filter((n) => n.is_external).length,
 				},
 				{
 					tid: 18459,
 					step_count: worker.steps.length,
-					call_count: worker.graph.nodes.filter((n) => !n.is_external).length,
+					call_count: worker.graph.nodes.length,
 					ext_call_count: worker.graph.nodes.filter((n) => n.is_external).length,
 				},
 			],

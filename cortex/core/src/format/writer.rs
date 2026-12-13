@@ -1,35 +1,38 @@
-use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use tempfile::NamedTempFile;
 
 use crate::error::Result;
 use crate::format::{
-	KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE, KTRACE_MAX_RANGES,
-	KTRACE_RECORD_HDR_SIZE, KTRACE_TLV_HDR_SIZE, KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC,
-	KTRACE_TRAILER_VERSION, KT_TLV_MAPS, KT_TLV_META, KT_TLV_SYMS, KtrHeader, KtrTrailer,
-	RawRecord,
+	KT_TLV_MAPS, KT_TLV_SUBSET, KT_TLV_SYMS, KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE,
+	KTRACE_MAX_RANGES, KTRACE_RECORD_HDR_SIZE, KTRACE_TLV_HDR_SIZE, KTRACE_TRAILER_FOOTER_SIZE,
+	KTRACE_TRAILER_MAGIC, KTRACE_TRAILER_VERSION, KtrHeader, RawRecord, reader::KtrFile,
 };
-use crate::model::TrailerMetaInfo;
+use crate::model::Subset;
 
-const WRITE_BUF_BYTES: usize = 2 * 1024 * 1024;
+const WRITE_BUF_BYTES: usize = 64 * 1024;
 
 pub struct KtrWriter {
-	writer: BufWriter<File>,
+	writer: BufWriter<NamedTempFile>,
 	bytes_written: u64,
 	record_count: u64,
 }
 
 impl KtrWriter {
 	pub fn create<P: AsRef<Path>>(path: P, header: &KtrHeader) -> Result<Self> {
-		let file = File::create(path)?;
+		let path = path.as_ref();
+		if path.try_exists()? {
+			return Err(std::io::Error::new(
+				std::io::ErrorKind::AlreadyExists,
+				format!("Output already exists: {}", path.display()),
+			)
+			.into());
+		}
+		let file = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
 		let mut writer = BufWriter::with_capacity(WRITE_BUF_BYTES, file);
 		let hdr_bytes = encode_header(header, KTRACE_FILE_VERSION_V2);
 		writer.write_all(&hdr_bytes)?;
-		Ok(Self {
-			writer,
-			bytes_written: KTRACE_HEADER_SIZE as u64,
-			record_count: 0,
-		})
+		Ok(Self { writer, bytes_written: KTRACE_HEADER_SIZE as u64, record_count: 0 })
 	}
 
 	pub fn write_record(&mut self, rec: &RawRecord) -> Result<()> {
@@ -55,57 +58,63 @@ impl KtrWriter {
 		Ok(())
 	}
 
-	pub fn finish_with_trailer(mut self, src_trailer: &KtrTrailer) -> Result<u64> {
-		let trailer_offset = self.bytes_written;
-		let mut trailer_bytes = 0u64;
-		let mut tlv_count = 0u32;
-
-		let mut meta = src_trailer.meta.clone().unwrap_or(TrailerMetaInfo {
-			cntfrq: 0,
-			total_steps: self.record_count,
-			dropped_records: 0,
-			atomic_skips: 0,
-			ext_skips: 0,
-			cfg_flags: 0,
-		});
-		meta.total_steps = self.record_count;
-		let meta_bytes = encode_meta(&meta);
-		write_tlv(&mut self.writer, KT_TLV_META, &meta_bytes, &mut trailer_bytes, &mut tlv_count)?;
-
-		if let Some(maps_raw) = &src_trailer.maps_raw
-			&& !maps_raw.is_empty()
-		{
-			write_tlv(
-				&mut self.writer,
-				KT_TLV_MAPS,
-				maps_raw.as_bytes(),
-				&mut trailer_bytes,
-				&mut tlv_count,
-			)?;
-		}
-
-		for blob in &src_trailer.raw_sym_blobs {
-			if !blob.is_empty() {
-				write_tlv(&mut self.writer, KT_TLV_SYMS, blob, &mut trailer_bytes, &mut tlv_count)?;
-			}
-		}
-
-		let trailer_size = trailer_bytes + KTRACE_TRAILER_FOOTER_SIZE as u64;
-		let mut ftr = [0u8; KTRACE_TRAILER_FOOTER_SIZE];
-		ftr[0x00..0x08].copy_from_slice(&trailer_offset.to_le_bytes());
-		ftr[0x08..0x10].copy_from_slice(&trailer_size.to_le_bytes());
-		ftr[0x10..0x14].copy_from_slice(&tlv_count.to_le_bytes());
-		ftr[0x14..0x18].copy_from_slice(&0u32.to_le_bytes());
-		ftr[0x18..0x1C].copy_from_slice(&KTRACE_TRAILER_MAGIC.to_le_bytes());
-		ftr[0x1C..0x20].copy_from_slice(&KTRACE_TRAILER_VERSION.to_le_bytes());
-		self.writer.write_all(&ftr)?;
+	pub fn finish_with_trailer(mut self, source: &KtrFile, path: &Path, limited: bool) -> Result<u64> {
+		write_subset_trailer(&mut self.writer, source, self.bytes_written, self.record_count, limited)?;
 		self.writer.flush()?;
+		let tmp = self.writer.into_inner().map_err(|e| e.into_error())?;
+		tmp.as_file().sync_all()?;
+		tmp.persist_noclobber(path).map_err(|e| e.error)?;
 		Ok(self.record_count)
 	}
 }
 
+pub fn write_subset_trailer(
+	writer: &mut impl Write,
+	source: &KtrFile,
+	trailer_offset: u64,
+	steps: u64,
+	limited: bool,
+) -> Result<()> {
+	let src_trailer = &source.trailer;
+	let mut trailer_bytes = 0u64;
+	let mut tlv_count = 0u32;
+
+	let meta = src_trailer.meta.as_ref();
+	let parent = src_trailer.capture.subset.as_ref();
+	let subset = Subset {
+		steps,
+		limited: limited || parent.is_some_and(|s| s.limited),
+		cntfrq: meta.map(|m| m.cntfrq).or_else(|| parent?.cntfrq),
+		cfg_flags: meta.map(|m| m.cfg_flags).or_else(|| parent?.cfg_flags),
+		source_integrity: parent.map_or(src_trailer.capture.integrity, |s| s.source_integrity),
+	};
+	let bytes = serde_json::to_vec(&subset).map_err(std::io::Error::other)?;
+	write_tlv(writer, KT_TLV_SUBSET, &bytes, &mut trailer_bytes, &mut tlv_count)?;
+
+	if let Some(maps_raw) = &src_trailer.maps_raw && !maps_raw.is_empty() {
+		write_tlv(writer, KT_TLV_MAPS, maps_raw.as_bytes(), &mut trailer_bytes, &mut tlv_count)?;
+	}
+
+	for blob in &src_trailer.raw_sym_blobs {
+		if !blob.is_empty() {
+			write_tlv(writer, KT_TLV_SYMS, blob, &mut trailer_bytes, &mut tlv_count)?;
+		}
+	}
+
+	let trailer_size = trailer_bytes + KTRACE_TRAILER_FOOTER_SIZE as u64;
+	let mut ftr = [0u8; KTRACE_TRAILER_FOOTER_SIZE];
+	ftr[0x00..0x08].copy_from_slice(&trailer_offset.to_le_bytes());
+	ftr[0x08..0x10].copy_from_slice(&trailer_size.to_le_bytes());
+	ftr[0x10..0x14].copy_from_slice(&tlv_count.to_le_bytes());
+	ftr[0x14..0x18].copy_from_slice(&0u32.to_le_bytes());
+	ftr[0x18..0x1C].copy_from_slice(&KTRACE_TRAILER_MAGIC.to_le_bytes());
+	ftr[0x1C..0x20].copy_from_slice(&KTRACE_TRAILER_VERSION.to_le_bytes());
+	writer.write_all(&ftr)?;
+	Ok(())
+}
+
 fn write_tlv(
-	writer: &mut BufWriter<File>,
+	writer: &mut impl Write,
 	tlv_type: u32,
 	payload: &[u8],
 	bytes_written: &mut u64,
@@ -138,16 +147,5 @@ fn encode_header(header: &KtrHeader, version: u32) -> [u8; KTRACE_HEADER_SIZE] {
 		buf[off..off + 8].copy_from_slice(&r.start.to_le_bytes());
 		buf[off + 8..off + 16].copy_from_slice(&r.end.to_le_bytes());
 	}
-	buf
-}
-
-fn encode_meta(meta: &TrailerMetaInfo) -> [u8; 48] {
-	let mut buf = [0u8; 48];
-	buf[0x00..0x08].copy_from_slice(&meta.cntfrq.to_le_bytes());
-	buf[0x08..0x10].copy_from_slice(&meta.total_steps.to_le_bytes());
-	buf[0x10..0x18].copy_from_slice(&meta.dropped_records.to_le_bytes());
-	buf[0x18..0x20].copy_from_slice(&meta.atomic_skips.to_le_bytes());
-	buf[0x20..0x28].copy_from_slice(&meta.ext_skips.to_le_bytes());
-	buf[0x28..0x2C].copy_from_slice(&meta.cfg_flags.to_le_bytes());
 	buf
 }

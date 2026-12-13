@@ -1,4 +1,5 @@
 import type { Attributes, HTMLAttributes } from "react";
+import scrollbars from "../styles/scrollbars.css?inline";
 import "@material/web/button/filled-button.js";
 import "@material/web/button/filled-tonal-button.js";
 import "@material/web/button/text-button.js";
@@ -15,6 +16,18 @@ type ElementProps<Tag extends keyof HTMLElementTagNameMap, Keys extends keyof HT
 	Attributes & HTMLAttributes<HTMLElementTagNameMap[Tag]> & Partial<Pick<HTMLElementTagNameMap[Tag], Keys>>;
 
 type MenuEvent = Event & { currentTarget: HTMLElementTagNameMap["md-menu"] };
+
+function styleMenu(menu: HTMLElement | null) {
+	if (!menu?.shadowRoot) return;
+	const style = menu.ownerDocument.createElement("style");
+	style.textContent = scrollbars;
+	menu.shadowRoot.append(style);
+	return () => style.remove();
+}
+
+export function menuProps() {
+	return { ref: styleMenu, quick: window.matchMedia("(prefers-reduced-motion: reduce)").matches };
+}
 
 declare module "react" {
 	namespace JSX {

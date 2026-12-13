@@ -12,6 +12,11 @@ export const PANEL_TITLES: Record<PanelId, string> = {
 	registers: "Registers",
 	memory: "Memory",
 	strings: "Strings",
+	profiler: "Profiler",
+	timeline: "Timeline",
+	compare: "Invocations",
+	diagnostics: "Diagnostics",
+	journal: "Workspace",
 };
 
 export const INITIAL_OPEN_PANELS: Record<PanelId, boolean> = {
@@ -22,6 +27,7 @@ export const INITIAL_OPEN_PANELS: Record<PanelId, boolean> = {
 	registers: true,
 	memory: true,
 	strings: true,
+	profiler: true, timeline: false, compare: false, diagnostics: false, journal: false,
 };
 
 function sidePanelWidth(api: DockviewApi, panel: "calltree" | "registers") {
@@ -69,20 +75,26 @@ export function applyDefaultLayout(api: DockviewApi) {
 	});
 	addPanelAtDefaultSlot(api, "strings");
 	addPanelAtDefaultSlot(api, "controlflow");
+	addPanelAtDefaultSlot(api, "profiler");
 	tracePanel.api.setActive();
 }
 
 export function addPanelAtDefaultSlot(api: DockviewApi, id: PanelId) {
 	const hasTrace = api.getPanel("trace") !== undefined;
-	const sibling = id === "strings" ? api.getPanel("memory") : id === "memory" ? api.getPanel("strings") : undefined;
-	if (sibling) {
+	const lower = id === "diagnostics" || id === "journal";
+	const sibling = lower ? api.getPanel("memory") ?? api.getPanel("strings") : id === "strings" ? api.getPanel("memory") : id === "memory" ? api.getPanel("strings") : undefined;
+	if (id === "timeline" && hasTrace) {
+		api.addPanel({ id, component: id, title: PANEL_TITLES[id], initialHeight: 188, minimumHeight: 158,
+			position: { referencePanel: "trace", direction: "above" } });
+	} else if (sibling) {
 		api.addPanel({
 			id, component: id, title: PANEL_TITLES[id],
+			minimumHeight: lower ? 164 : undefined,
 			inactive: true,
 			position: {
 				referencePanel: sibling,
 				direction: "within",
-				index: sibling.group.panels.indexOf(sibling) + (id === "strings" ? 1 : 0),
+				index: lower ? sibling.group.panels.length : sibling.group.panels.indexOf(sibling) + (id === "strings" ? 1 : 0),
 			},
 		});
 	} else if (id === "calltree" && hasTrace) {
@@ -101,7 +113,7 @@ export function addPanelAtDefaultSlot(api: DockviewApi, id: PanelId) {
 			initialWidth: sidePanelWidth(api, "registers"),
 			position: { referencePanel: "trace", direction: "right" },
 		});
-	} else if ((id === "memory" || id === "strings") && hasTrace) {
+	} else if ((lower || id === "memory" || id === "strings") && hasTrace) {
 		api.addPanel({
 			id,
 			component: id,
@@ -109,7 +121,7 @@ export function addPanelAtDefaultSlot(api: DockviewApi, id: PanelId) {
 			initialHeight: memoryPanelHeight(api),
 			position: { referencePanel: "trace", direction: "below" },
 		});
-	} else if ((id === "callgraph" || id === "controlflow") && hasTrace) {
+	} else if ((id === "callgraph" || id === "controlflow" || id === "profiler" || id === "compare") && hasTrace) {
 		api.addPanel({
 			id,
 			component: id,
@@ -126,15 +138,7 @@ export function addPanelAtDefaultSlot(api: DockviewApi, id: PanelId) {
 }
 
 export function readOpenPanels(api: DockviewApi): Record<PanelId, boolean> {
-	return {
-		calltree: api.getPanel("calltree") !== undefined,
-		trace: api.getPanel("trace") !== undefined,
-		callgraph: api.getPanel("callgraph") !== undefined,
-		controlflow: api.getPanel("controlflow") !== undefined,
-		registers: api.getPanel("registers") !== undefined,
-		memory: api.getPanel("memory") !== undefined,
-		strings: api.getPanel("strings") !== undefined,
-	};
+	return Object.fromEntries(Object.keys(PANEL_TITLES).map(id => [id, !!api.getPanel(id)])) as Record<PanelId, boolean>;
 }
 
 export function saveStoredLayout(api: DockviewApi) {

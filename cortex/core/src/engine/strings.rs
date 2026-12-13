@@ -1,12 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use super::index::{TRACE_PAGE_SIZE, Workspace};
-use crate::error::{CortexError, Result};
-use crate::model::MemAccess;
+use crate::model::{AccessKind, Confidence, MemAccess};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TraceString {
@@ -14,41 +9,73 @@ pub struct TraceString {
 	pub step: u64,
 	pub address: u64,
 	pub text: Box<str>,
+	pub history: History,
 }
 
 #[derive(Default)]
 pub(super) struct StringFilter(std::sync::Mutex<(String, Vec<usize>)>);
 
 impl StringFilter {
-	pub fn page<'a, T>(&self, rows: &'a [T], query: &str, start: usize, count: usize, text: impl Fn(&T) -> &str) -> (usize, Vec<&'a T>) {
+	pub fn page<'a, T>(
+		&self,
+		rows: &'a [T],
+		query: &str,
+		start: usize,
+		count: usize,
+		text: impl Fn(&T) -> &str,
+	) -> (usize, Vec<&'a T>) {
 		if query.is_empty() {
 			return (rows.len(), rows.iter().skip(start).take(count).collect());
 		}
 		let mut filter = self.0.lock().unwrap();
 		if filter.0 != query {
-			filter.1 = rows.iter().enumerate().filter_map(|(i, row)| text(row).contains(query).then_some(i)).collect();
+			filter.1 = rows
+				.iter()
+				.enumerate()
+				.filter_map(|(i, row)| text(row).contains(query).then_some(i))
+				.collect();
 			filter.0 = query.to_owned();
 		}
-		(filter.1.len(), filter.1.iter().skip(start).take(count).map(|&i| &rows[i]).collect())
+		(
+			filter.1.len(),
+			filter
+				.1
+				.iter()
+				.skip(start)
+				.take(count)
+				.map(|&i| &rows[i])
+				.collect(),
+		)
 	}
 }
 
-pub(super) fn printable_strings(bytes: &[u8]) -> impl Iterator<Item = (usize, &str)> {
-	bytes.utf8_chunks().flat_map(|chunk| chunk.valid().split(char::is_control))
+pub fn printable_strings(bytes: &[u8]) -> impl Iterator<Item = (usize, &str)> {
+	bytes
+		.utf8_chunks()
+		.flat_map(|chunk| chunk.valid().split(char::is_control))
 		.filter(|text| text.len() >= 4 && text.chars().nth(3).is_some())
 		.map(|text| (text.as_ptr() as usize - bytes.as_ptr() as usize, text))
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct History {
+	pub occurrences: u64,
+	pub last_step: u64,
+	pub until: Option<u64>,
+	pub confidence: Confidence,
 }
 
 #[derive(Default)]
 pub(super) struct Collector {
 	pages: FxHashMap<u64, Box<Page>>,
-	found: FxHashMap<(u64, Box<str>), u64>,
+	found: FxHashMap<(u64, Box<str>), (u64, History)>,
 	scratch: Vec<u8>,
 }
 
 struct Page {
 	bytes: [u8; 64],
 	changed: [u64; 64],
+	snapshots: u64,
 }
 
 impl Collector {
@@ -58,7 +85,7 @@ impl Collector {
 			.map_or(0, |p| p.bytes[(addr & 63) as usize])
 	}
 
-	fn capture(&mut self, addr: u64) -> u64 {
+	fn capture(&mut self, addr: u64, until: Option<u64>) -> u64 {
 		let mut start = addr;
 		while start > 0 && self.byte(start - 1) != 0 {
 			start -= 1;
@@ -78,25 +105,52 @@ impl Collector {
 		}
 		for (offset, text) in printable_strings(&self.scratch) {
 			let at = start + offset as u64;
-			self.found.entry((at, text.into())).or_insert_with(|| {
-				let mut step = 0;
-				let mut read = 0;
-				while read < text.len() {
-					let addr = at + read as u64;
-					let i = (addr & 63) as usize;
-					let n = (text.len() - read).min(64 - i);
-					let changes = &self.pages[&(addr >> 6)].changed[i..i + n];
-					step = step.max(*changes.iter().max().unwrap());
-					read += n;
+			let mut oldest = u64::MAX;
+			let mut latest = 0;
+			let mut snapshots = true;
+			for addr in at..at.saturating_add(text.len() as u64) {
+				let page = &self.pages[&(addr >> 6)];
+				let i = (addr & 63) as usize;
+				oldest = oldest.min(page.changed[i]);
+				latest = latest.max(page.changed[i]);
+				snapshots &= page.snapshots & (1 << i) != 0;
+			}
+			if until == Some(latest) {
+				continue;
+			}
+			let confidence = if oldest != latest {
+				Confidence::Inferred
+			} else if snapshots {
+				Confidence::Observed
+			} else {
+				Confidence::Derived
+			};
+			let (_, history) = self.found.entry((at, text.into())).or_insert((
+				latest,
+				History {
+					occurrences: 1,
+					last_step: latest,
+					until,
+					confidence,
+				},
+			));
+			if latest > history.last_step {
+				history.occurrences += 1;
+				history.last_step = latest;
+				if history.confidence != confidence {
+					history.confidence = Confidence::Inferred;
 				}
-				step
-			});
+			}
+			history.until = until;
 		}
 		start.saturating_add(self.scratch.len() as u64 - 1)
 	}
 
 	pub fn observe(&mut self, step: u64, access: &MemAccess) {
-		let mut bytes = access.value.to_le_bytes();
+		if access.kind == AccessKind::Read && access.value.is_none() {
+			return;
+		}
+		let mut bytes = access.value.map_or([0; 8], u64::to_le_bytes);
 		let bytes = &mut bytes[..access.size as usize];
 		for b in &mut *bytes {
 			if *b < 32 || *b == 127 || *b > 244 {
@@ -111,7 +165,7 @@ impl Collector {
 			}
 			let old = self.byte(at);
 			if old != 0 && old != b {
-				skip_through = Some(self.capture(at));
+				skip_through = Some(self.capture(at, Some(step)));
 			}
 		}
 		let mut addr = access.addr;
@@ -125,6 +179,7 @@ impl Collector {
 					Box::new(Page {
 						bytes: [0; 64],
 						changed: [0; 64],
+						snapshots: 0,
 					})
 				}))
 			} else {
@@ -135,6 +190,12 @@ impl Collector {
 					if p.bytes[i + j] != b {
 						p.bytes[i + j] = b;
 						p.changed[i + j] = step;
+						let mask = 1 << (i + j);
+						if access.kind == AccessKind::Snapshot {
+							p.snapshots |= mask;
+						} else {
+							p.snapshots &= !mask;
+						}
 					}
 				}
 			}
@@ -143,7 +204,12 @@ impl Collector {
 		}
 	}
 
-	pub fn finish(mut self, tid: u32, out: &mut Vec<TraceString>) {
+	pub fn boundary(&mut self, step: u64) {
+		self.flush(Some(step));
+		self.pages.clear();
+	}
+
+	fn flush(&mut self, until: Option<u64>) {
 		let mut keys: Vec<_> = self.pages.keys().copied().collect();
 		keys.sort_unstable();
 		let mut skip_through = None;
@@ -155,14 +221,19 @@ impl Collector {
 					continue;
 				}
 				if self.pages[&page].bytes[i as usize] != 0 {
-					skip_through = Some(self.capture(at));
+					skip_through = Some(self.capture(at, until));
 				}
 			}
 		}
+	}
+
+	pub fn finish(mut self, tid: u32, out: &mut Vec<TraceString>) {
+		self.flush(None);
 		out.extend(
 			self.found
 				.into_iter()
-				.map(|((address, text), step)| TraceString {
+				.map(|((address, text), (step, history))| TraceString {
+					history,
 					tid,
 					step,
 					address,
@@ -176,41 +247,4 @@ pub(super) fn sort(rows: &mut [TraceString]) {
 	rows.sort_unstable_by(|a, b| {
 		(a.tid, a.address, a.step, &a.text).cmp(&(b.tid, b.address, b.step, &b.text))
 	});
-}
-
-pub(super) fn recover(data: &Workspace, cancelled: &AtomicBool) -> Result<Vec<TraceString>> {
-	let mut result = Vec::new();
-	for (&tid, thread) in &data.threads {
-		let mut collector = Collector::default();
-		for (batch, blocks) in thread.blocks.chunks(32).enumerate() {
-			if cancelled.load(Ordering::Relaxed) {
-				return Err(CortexError::InvalidArg("trace closed".into()));
-			}
-			let observations = blocks
-				.par_iter()
-				.map(|block| -> Result<Vec<_>> {
-					let mut accesses = Vec::new();
-					if !block.categories[1].is_empty() {
-						for (i, row) in block
-							.read(&data.backing, &data.assembly)?
-							.into_iter()
-							.enumerate()
-						{
-							accesses.extend(row.mem.into_iter().map(|m| (i, m)));
-						}
-					}
-					Ok(accesses)
-				})
-				.collect::<Result<Vec<_>>>()?;
-			for (b, accesses) in observations.into_iter().enumerate() {
-				let first = ((batch * 32 + b) * TRACE_PAGE_SIZE) as u64;
-				for (i, m) in accesses {
-					collector.observe(first + i as u64, &m);
-				}
-			}
-		}
-		collector.finish(tid, &mut result);
-	}
-	sort(&mut result);
-	Ok(result)
 }

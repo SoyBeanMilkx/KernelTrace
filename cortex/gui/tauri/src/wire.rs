@@ -27,7 +27,7 @@ pub struct Session {
 	map_count: u32,
 	sym_libs: Vec<model::SymbolLibInfo>,
 	loaded_steps: u64,
-	truncated: bool,
+	capture: model::Capture,
 }
 
 #[derive(Serialize)]
@@ -61,7 +61,7 @@ impl From<model::TraceSessionInfo> for Session {
 			map_count: s.map_count,
 			sym_libs: s.sym_libs,
 			loaded_steps: s.loaded_steps,
-			truncated: s.truncated,
+			capture: s.capture,
 		}
 	}
 }
@@ -99,10 +99,11 @@ struct Delta {
 
 #[derive(Serialize)]
 struct Access {
-	is_write: bool,
+	kind: model::AccessKind,
+	confidence: model::Confidence,
 	addr: Hex,
 	size: u8,
-	value: Hex,
+	value: Option<Hex>,
 }
 
 #[derive(Serialize)]
@@ -144,10 +145,11 @@ impl From<model::TraceStep> for Step {
 				.mem
 				.into_iter()
 				.map(|m| Access {
-					is_write: m.is_write,
+					kind: m.kind,
+					confidence: m.confidence(),
 					addr: Hex(m.addr),
 					size: m.size,
-					value: Hex(m.value),
+					value: m.value.map(Hex),
 				})
 				.collect(),
 			svc: s.svc.map(|s| Syscall {
@@ -164,6 +166,7 @@ impl From<model::TraceStep> for Step {
 
 #[derive(Serialize)]
 pub struct Call {
+	body_confidence: model::Confidence,
 	id: u32,
 	parent_id: Option<u32>,
 	tid: u32,
@@ -176,15 +179,17 @@ pub struct Call {
 	depth: u16,
 	start_step: u64,
 	end_step: u64,
+	return_step: Option<u64>,
 	self_steps: u64,
 	total_steps: u64,
-	args: [Hex; 4],
+	args: Vec<Hex>,
 	ret_val: Option<Hex>,
 }
 
 impl From<model::CallNode> for Call {
 	fn from(n: model::CallNode) -> Self {
 		Self {
+			body_confidence: n.body_confidence(),
 			id: n.id,
 			parent_id: n.parent_id,
 			tid: n.tid,
@@ -197,9 +202,10 @@ impl From<model::CallNode> for Call {
 			depth: n.depth,
 			start_step: n.start_step,
 			end_step: n.end_step,
+			return_step: n.return_step,
 			self_steps: n.self_steps,
 			total_steps: n.total_steps,
-			args: n.args.map(Hex),
+			args: n.args.iter().copied().map(Hex).collect(),
 			ret_val: n.ret_val.map(Hex),
 		}
 	}
@@ -231,9 +237,10 @@ impl From<index::CallRow> for CallRow {
 pub struct Byte {
 	offset: usize,
 	address: Hex,
-	value: u8,
+	value: Option<u8>,
 	step: u64,
-	write: bool,
+	kind: model::AccessKind,
+	confidence: model::Confidence,
 }
 
 impl From<MemoryCell> for Byte {
@@ -243,7 +250,8 @@ impl From<MemoryCell> for Byte {
 			address: Hex(c.address),
 			value: c.value,
 			step: c.step,
-			write: c.write,
+			kind: c.kind,
+			confidence: c.confidence,
 		}
 	}
 }

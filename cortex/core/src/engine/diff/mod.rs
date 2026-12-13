@@ -4,11 +4,11 @@ use super::index::{TRACE_PAGE_SIZE, Thread, TraceIndex, Workspace};
 use super::parsed::ParsedRow;
 use crate::error::{CortexError, Result};
 use crate::format::{
-	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, KTRACE_REC_FULL_REGS,
+	KTRACE_REC_ATOMIC_SKIP, KTRACE_REC_CALL_RETURN, KTRACE_REC_EXT_RETURN, DISCONTINUITY,
 	KTRACE_REC_FUNC_RETURN, KTRACE_REC_LOOP_BREAK,
 };
-use crate::model::CallNode;
-pub use profile::{FunctionDelta, functions};
+use crate::model::{CallNode, Confidence};
+pub use profile::{Counts, FunctionDelta, function_changes, functions};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 
@@ -21,6 +21,16 @@ pub struct Range {
 
 #[derive(Serialize)]
 pub struct Site {
+	#[serde(skip)]
+	pub pc: u64,
+	#[serde(skip)]
+	pub call: u32,
+	#[serde(skip)]
+	pub insn: Option<u32>,
+	#[serde(skip)]
+	pub mnemonic: Option<String>,
+	#[serde(skip)]
+	pub operands: Option<String>,
 	pub step: u64,
 	pub location: String,
 	pub instruction: String,
@@ -36,6 +46,7 @@ pub struct Pair {
 
 #[derive(Serialize)]
 pub struct Difference {
+	pub confidence: Confidence,
 	pub reason: &'static str,
 	pub matched: u64,
 	pub previous: Option<Pair>,
@@ -51,6 +62,14 @@ struct Address<'a> {
 	offset: u64,
 }
 
+fn location(index: &TraceIndex, pc: u64, same: bool) -> Address<'_> {
+	if same {
+		Address { image: None, offset: pc }
+	} else {
+		index.diff_address(pc)
+	}
+}
+
 impl Address<'_> {
 	fn label(self) -> String {
 		match self.image {
@@ -63,31 +82,18 @@ impl Address<'_> {
 impl TraceIndex {
 	fn diff_address(&self, pc: u64) -> Address<'_> {
 		let session = self.session_info();
-		let main = || Address {
-			image: Some(session.module_name.as_str()),
-			offset: pc - session.module_base,
-		};
-		if pc >= session.module_base && session.ranges.iter().any(|r| r.start <= pc && pc < r.end) {
-			return main();
-		}
 		let maps = self.map_regions();
 		let i = maps.partition_point(|m| m.start <= pc);
-		if let Some(map) = i.checked_sub(1).and_then(|i| maps.get(i)).filter(|m| pc < m.end) {
-			if map.path.starts_with('/')
-				&& let Some(offset) = (pc - map.start).checked_add(map.file_offset)
-			{
-				let path = map.path.trim_end_matches(" (deleted)");
-				let name = path.rsplit('/').next().unwrap_or(path);
-				if name == session.module_name && pc >= session.module_base {
-					return main();
-				}
-				return Address {
-					image: Some(name),
-					offset,
-				};
-			}
-		} else if session.ranges.is_empty() && pc >= session.module_base && maps.is_empty() {
-			return main();
+		if let Some(map) = i.checked_sub(1).and_then(|i| maps.get(i)).filter(|m| pc < m.end)
+			&& map.path.starts_with('/')
+			&& let Some(offset) = (pc - map.start).checked_add(map.file_offset)
+		{
+			return Address { image: Some(map.path.trim_end_matches(" (deleted)")), offset };
+		}
+		if !session.module_name.is_empty() && pc >= session.module_base
+			&& session.ranges.iter().any(|r| r.start <= pc && pc < r.end)
+		{
+			return Address { image: Some(&session.module_name), offset: pc - session.module_base };
 		}
 		Address {
 			image: None,
@@ -159,6 +165,11 @@ impl<'a> Reader<'a> {
 			format!("{} {}", op.mnemonic, op.operands).trim_end().to_owned()
 		};
 		Ok(Some(Site {
+			pc: row.pc,
+			call: row.call,
+			insn: (row.flags & END == 0).then_some(row.insn),
+			mnemonic: (row.flags & END == 0).then(|| op.mnemonic.clone()),
+			operands: (row.flags & END == 0).then(|| op.operands.clone()),
 			step,
 			location: index.diff_address(row.pc).label(),
 			instruction,
@@ -173,49 +184,7 @@ impl<'a> Reader<'a> {
 
 fn call_target<'a>(calls: &'a [CallNode], row: &ParsedRow, step: u64) -> Option<&'a CallNode> {
 	row.target.as_ref()?;
-	let first = calls.partition_point(|c| c.start_step < step);
-	calls[first..]
-		.iter()
-		.take_while(|c| c.start_step == step)
-		.find(|c| c.parent_id == Some(row.call))
-}
-
-fn address_difference(a: Address, b: Address) -> Option<&'static str> {
-	if a == b {
-		None
-	} else if a.image.is_none() || b.image.is_none() {
-		Some("unmapped")
-	} else {
-		Some("path")
-	}
-}
-
-fn context_difference(
-	left: &TraceIndex,
-	lc: &[CallNode],
-	mut a: u32,
-	right: &TraceIndex,
-	rc: &[CallNode],
-	mut b: u32,
-) -> Option<&'static str> {
-	loop {
-		let (Some(x), Some(y)) = (lc.get(a as usize), rc.get(b as usize)) else {
-			return Some("boundary");
-		};
-		if let Some(reason) =
-			address_difference(left.diff_address(x.target_va), right.diff_address(y.target_va))
-		{
-			return Some(if reason == "path" { "context" } else { reason });
-		}
-		match (x.parent_id, y.parent_id) {
-			(Some(p), Some(q)) => {
-				a = p;
-				b = q;
-			}
-			(None, None) => return None,
-			_ => return Some("context"),
-		}
-	}
+	super::callgraph::target_at(calls, step, row.call)
 }
 
 pub fn compare(
@@ -224,93 +193,10 @@ pub fn compare(
 	a: Range,
 	b: Range,
 	include_code: bool,
-	mut progress: impl FnMut(u64, u64) -> bool,
+	progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<Difference> {
-	let mut l = Reader::new(left, a)?;
-	let mut r = Reader::new(right, b)?;
-	let total = (l.end - a.start).min(r.end - b.start);
-	let (lc, rc) = (l.calls, r.calls);
-	let lost = |index: &TraceIndex| {
-		index
-			.session_info()
-			.meta
-			.as_ref()
-			.is_some_and(|m| m.dropped_records > 0)
-	};
-	let (lost_l, lost_r) = (lost(left), lost(right));
-	let mut previous_inv = None;
-	let mut previous_calls = None;
-	let mut matched = 0;
-	let reason = loop {
-		if matched % TRACE_PAGE_SIZE as u64 == 0
-			&& (left.cancelled.load(Ordering::Relaxed)
-				|| right.cancelled.load(Ordering::Relaxed)
-				|| !progress(matched, total))
-		{
-			return Err(CortexError::InvalidArg("Trace comparison cancelled".into()));
-		}
-		if matched == 0 && std::ptr::eq(left, right) && a.tid == b.tid && a.start == b.start {
-			matched = total;
-			break match l.end.cmp(&r.end) {
-				std::cmp::Ordering::Less => "left_end",
-				std::cmp::Ordering::Greater => "right_end",
-				std::cmp::Ordering::Equal => "equal",
-			};
-		}
-		let (ls, rs) = (a.start + matched, b.start + matched);
-		let (x, y) = match (l.load(ls)?, r.load(rs)?) {
-			(Some(x), Some(y)) => (x, y),
-			(None, None) => break "equal",
-			(None, _) => break "left_end",
-			(_, None) => break "right_end",
-		};
-		if x.flags & EDGES != y.flags & EDGES
-			|| previous_inv.is_some_and(|(p, q)| (p != x.invocation) != (q != y.invocation))
-			|| matched > 0
-				&& ((lost_l && x.flags & KTRACE_REC_FULL_REGS != 0)
-					|| (lost_r && y.flags & KTRACE_REC_FULL_REGS != 0))
-		{
-			break "boundary";
-		}
-		previous_inv = Some((x.invocation, y.invocation));
-		if x.flags & END == 0 {
-			if let Some(reason) = address_difference(left.diff_address(x.pc), right.diff_address(y.pc)) {
-				break reason;
-			}
-			if previous_calls != Some((x.call, y.call)) {
-				if let Some(reason) = context_difference(left, lc, x.call, right, rc, y.call) {
-					break reason;
-				}
-				previous_calls = Some((x.call, y.call));
-			}
-			if include_code && x.insn != y.insn {
-				break "instruction";
-			}
-			match (call_target(lc, x, ls), call_target(rc, y, rs)) {
-				(Some(a), Some(b)) => {
-					if let Some(reason) =
-						address_difference(left.diff_address(a.target_va), right.diff_address(b.target_va))
-					{
-						break if reason == "path" { "call_target" } else { reason };
-					}
-				}
-				(None, None) => {}
-				_ => break "boundary",
-			}
-		}
-		matched += 1;
-	};
-	let mut pair = |offset| -> Result<Pair> {
-		Ok(Pair {
-			left: l.site(a.start + offset)?,
-			right: r.site(b.start + offset)?,
-		})
-	};
-	let previous = matched.checked_sub(1).map(&mut pair).transpose()?;
-	Ok(Difference {
-		reason,
-		matched,
-		previous,
-		at: pair(matched)?,
-	})
+	compare_scoped(left, right, [a, b], [None, None], include_code, progress)
 }
+
+mod path;
+pub use path::compare_scoped;
