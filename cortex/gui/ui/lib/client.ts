@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { createDemoWorkspace } from "./demo";
-import { AccessKind, Confidence, HexWord, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
+import { AccessKind, Confidence, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
 
 interface WorkspacePayload {
 	archiveVersion?: number;
@@ -96,17 +96,19 @@ export function getSoMemory(id: number, address: bigint, size: number) {
 	return invoke<(number | null)[]>("get_so_memory", { id, address: address.toString(16), size });
 }
 
-export interface HistoryByte {
+interface HistoryByte {
 	offset: number;
-	address: HexWord;
 	step: number;
 	value: number | null;
 	kind: AccessKind;
 	confidence: Confidence;
+	effect: boolean;
+	reason: string | null;
+	stale_since: number | null;
 }
 
 export function getKtrMemory(id: number, tid: number, step: number, base: bigint, size: number) {
-	return invoke<HistoryByte[]>("get_ktr_memory", { id, tid, step, size, baseHex: base.toString(16) });
+	return invoke<{ cells: HistoryByte[]; tags: number[] }>("get_ktr_memory", { id, tid, step, size, baseHex: base.toString(16) });
 }
 
 export function inspectKtrEvent(id: number, tid: number, target: InspectionTarget, methodStart: number) {

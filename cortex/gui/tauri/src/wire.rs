@@ -236,18 +236,22 @@ impl From<index::CallRow> for CallRow {
 #[derive(Serialize)]
 pub struct Byte {
 	offset: usize,
-	address: Hex,
 	value: Option<u8>,
 	step: u64,
 	kind: model::AccessKind,
 	confidence: model::Confidence,
+	effect: bool,
+	reason: Option<&'static str>,
+	stale_since: Option<u64>,
 }
 
 impl From<MemoryCell> for Byte {
 	fn from(c: MemoryCell) -> Self {
 		Self {
 			offset: c.offset,
-			address: Hex(c.address),
+			effect: c.access_index.is_none(),
+			reason: c.reason(),
+			stale_since: c.stale.map(|(step, _)| step),
 			value: c.value,
 			step: c.step,
 			kind: c.kind,

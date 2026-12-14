@@ -119,7 +119,7 @@ impl Thread {
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum View {
-	Counts,
+	Counts(Option<(u32, u32)>),
 	Raw,
 	Steps(Option<u32>),
 }
@@ -142,12 +142,12 @@ impl Links {
 		let thread = self.threads.entry(row.tid).or_default();
 		let step = thread.state.advance(row, uncertain);
 		self.seen += 1;
-		if view == View::Counts {
+		if let View::Counts(group) = view {
 			if row.snapshot() {
 				self.snapshots += 1;
 				if step.is_some() {
 					self.attached += 1;
-				} else {
+				} else if group.is_none() {
 					self.unattached.push(raw);
 				}
 			} else {
@@ -239,7 +239,7 @@ impl Scan {
 			done: false,
 			offsets: BTreeMap::new(),
 			corrupt: None,
-			uncertain: ktr.trailer.capture.integrity != Integrity::Complete,
+			uncertain: ktr.trailer.capture.source_integrity() != Integrity::Complete,
 		})
 	}
 
@@ -257,7 +257,7 @@ impl Scan {
 		let item = self
 			.reader
 			.read_record(|bytes, mask| {
-				(Header::read(bytes), u64::from_le_bytes(bytes[..8].try_into().unwrap()), mask.count_ones())
+				(Header::read(bytes), u64::from_le_bytes(bytes[..8].try_into().unwrap()), mask)
 			})
 			.map_err(|e| {
 				self.corrupt = Some(e.to_string());
@@ -267,9 +267,18 @@ impl Scan {
 			self.links.add(header, raw, words, self.uncertain, self.view);
 			Ok(true)
 		};
-		if let Some((header, stamp, words)) = item {
+		if let Some((header, stamp, mask)) = item {
+			if let View::Counts(group) = self.view {
+				if group.is_some_and(|key| key != (header.tid, header.invocation)) {
+					return Err(corrupt("Record in wrong output group", self.raw, offset));
+				}
+				let len = header.insn;
+				if header.snapshot() && (!(1..=256).contains(&len) || mask != (1u64 << len.div_ceil(8)) - 1) {
+					return Err(corrupt(format!("Invalid snapshot length={len}, reg_mask=0x{mask:016x}"), self.raw, offset));
+				}
+			}
 			if !matches!(self.view, View::Steps(Some(tid)) if tid != header.tid) {
-				self.order.push_keyed(header.tid, stamp, (header, self.raw, words), &mut emit)?;
+				self.order.push_keyed(header.tid, stamp, (header, self.raw, mask.count_ones()), &mut emit)?;
 			}
 			self.raw += 1;
 		} else {
@@ -457,16 +466,25 @@ pub(in crate::api) fn locate(ctx: &Context, q: &Query, tid: u32, step: u64) -> R
 	Ok(Some(Location { raw_index, byte_offset: cache.offset(ktr, q, raw_index)?, snapshots }))
 }
 
+fn count_records(ktr: &KtrFile, q: &Query, group: Option<(u32, u32)>) -> Result<Links> {
+	let mut scan = Scan::new(ktr, &Value::Null, View::Counts(group))?;
+	while !scan.done {
+		scan.advance(q)?;
+	}
+	Ok(scan.links)
+}
+
+pub(super) fn verify(ktr: &KtrFile, q: &Query, group: (u32, u32)) -> Result<(u64, u64, u64)> {
+	let links = count_records(ktr, q, Some(group))?;
+	Ok((links.seen - links.snapshots, links.snapshots, links.snapshots - links.attached))
+}
+
 fn measure<'a>(ctx: &'a Context, q: &Query) -> Result<&'a (Value, Vec<u64>)> {
 	let totals = &Mapping::get(ctx).totals;
 	if let Some(value) = totals.get() {
 		return Ok(value);
 	}
-	let mut scan = Scan::new(ctx.ktr()?, &Value::Null, View::Counts)?;
-	while !scan.done {
-		scan.advance(q)?;
-	}
-	let mut links = scan.links;
+	let mut links = count_records(ctx.ktr()?, q, None)?;
 	links.unattached.sort_unstable();
 	let data = json!({
 		"raw_records":links.seen.to_string(),

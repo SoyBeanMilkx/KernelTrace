@@ -1,9 +1,10 @@
-use super::index::{TRACE_PAGE_SIZE, TraceIndex};
+use super::index::{TRACE_PAGE_SIZE, Thread, TraceIndex};
 use crate::error::{CortexError, Result};
-use crate::model::{AccessKind, CallNode, Confidence};
+use crate::model::{AccessKind, Confidence};
 use serde::Serialize;
 use std::collections::{BTreeMap, BinaryHeap};
-use std::ops::Range;
+
+pub use effects::external_write;
 
 pub mod address;
 pub(crate) mod effects;
@@ -17,136 +18,38 @@ pub struct MemoryCell {
 	pub kind: AccessKind,
 	pub confidence: Confidence,
 	#[serde(skip)]
-	pub access_index: usize,
+	pub access_index: Option<usize>,
+	#[serde(skip)]
+	pub stale: Option<(u64, u32)>,
 	#[serde(skip)]
 	pub conflicting: bool,
 }
 
-struct WriteBoundary {
-	returned: u64,
-	call: u32,
-	range: Range<u64>,
-}
-
-pub struct WriteHints {
-	tid: u32,
-	steps: Range<u64>,
-	range: Range<u64>,
-	selection: Option<(Option<u64>, bool, address::Resolution)>,
-	scanned_from: u64,
-	writes: Vec<WriteBoundary>,
-}
-
-pub fn external_write(call: &CallNode) -> Option<Range<u64>> {
-	if !call.is_external {
-		return None;
-	}
-	let returned = call.ret_val?;
-	let name = effects::normalize_symbol(call)?;
-	let [a, b, c, d] = *call.args.first_chunk().unwrap();
-	let read = |limit| if returned as i64 > 0 { returned.min(limit) } else { 0 };
-	let (dest, len) = match name {
-		"memcpy" | "memmove" | "mempcpy" | "memset" | "strncpy" | "stpncpy" => (a, c),
-		"bzero" | "explicit_bzero" => (a, b),
-		"bcopy" => (b, c),
-		"read" | "pread" | "pread64" | "readlink" => (b, read(c)),
-		"readlinkat" => (c, read(d)),
-		"fread" | "fread_unlocked" => (a, b.checked_mul(read(c))?),
-		_ => return None,
-	};
-	(dest != 0 && len != 0).then_some(dest..dest.checked_add(len)?)
-}
-
-impl WriteHints {
-	pub fn for_query(cache: &mut Option<Self>, tid: u32, steps: Range<u64>, range: Range<u64>) -> &mut Self {
-		if cache.as_ref().is_some_and(|v| v.tid != tid || v.steps != steps || v.range != range) {
-			*cache = None;
+impl MemoryCell {
+	fn inferred(base: u64, address: u64, value: u8, step: u64, kind: AccessKind) -> Self {
+		Self {
+			offset: (address - base) as usize,
+			address,
+			value: Some(value),
+			step,
+			kind,
+			confidence: Confidence::Inferred,
+			access_index: None,
+			stale: None,
+			conflicting: false,
 		}
-		cache.get_or_insert_with(|| Self {
-			tid,
-			scanned_from: steps.end,
-			steps,
-			range,
-			selection: None,
-			writes: Vec::new(),
-		})
 	}
 
-	pub fn resolve<E: From<CortexError>>(
-		&mut self,
-		index: &TraceIndex,
-		through: Option<u64>,
-		fold: bool,
-		check: impl Fn() -> std::result::Result<(), E>,
-	) -> std::result::Result<address::Resolution, E> {
-		if let Some((step, mode, resolution)) = &self.selection
-			&& *step == through
-			&& *mode == fold {
-			return Ok(resolution.clone());
-		}
-		let selected = if !fold || address::tag(self.range.end.saturating_sub(1)) != 0 {
-			address::Resolution::Exact
-		} else if let Some(step) = through {
-			address::resolve(index, self.tid, self.steps.start..step + 1, self.range.clone(), check)?
+	pub fn current_value(&self) -> Option<u8> {
+		self.value.filter(|_| self.stale.is_none())
+	}
+
+	pub fn reason(&self) -> Option<&'static str> {
+		if self.conflicting {
+			Some("conflicting")
 		} else {
-			address::Resolution::None
-		};
-		self.selection = Some((through, fold, selected.clone()));
-		self.scanned_from = self.steps.end;
-		self.writes.clear();
-		Ok(selected)
-	}
-
-	fn write_address(&self, va: u64) -> u64 {
-		match self.selection {
-			Some((_, _, address::Resolution::Tbi(tag))) if address::tag(va) == tag => address::untag(va),
-			_ => va,
+			self.value.is_none().then_some(if self.kind == AccessKind::Write { "unknown_write" } else { "not_recorded" })
 		}
-	}
-
-	pub fn extend<E>(
-		&mut self,
-		calls: &[CallNode],
-		cells: &[MemoryCell],
-		check: impl Fn() -> std::result::Result<(), E>,
-	) -> std::result::Result<(), E> {
-		let Some(first) = cells.iter().filter(|v| v.value.is_some() && !v.conflicting).map(|v| v.step).min() else {
-			return Ok(());
-		};
-		if first >= self.scanned_from {
-			return Ok(());
-		}
-		let lo = calls.partition_point(|n| n.start_step < first);
-		let hi = calls.partition_point(|n| n.start_step < self.scanned_from);
-		let parents = std::iter::successors(calls[..lo].last(), |n| calls.get(n.parent_id? as usize));
-		let mut pending = Vec::new();
-		for (i, n) in calls[lo..hi].iter().chain(parents).enumerate() {
-			if i.is_multiple_of(4096) {
-				check()?;
-			}
-			if n.start_step < self.steps.start || n.end_step < first || n.end_step >= self.scanned_from {
-				continue;
-			}
-			if let Some(bytes) = external_write(n) {
-				let start = self.write_address(bytes.start);
-				let range = start..start + (bytes.end - bytes.start);
-				if range.start < self.range.end && range.end > self.range.start {
-					pending.push(WriteBoundary { returned: n.end_step + 1, call: n.id, range });
-				}
-			}
-		}
-		if !pending.is_empty() {
-			self.writes.extend(pending);
-			self.writes.sort_unstable_by_key(|w| (w.returned, w.call));
-		}
-		self.scanned_from = first;
-		Ok(())
-	}
-
-	pub fn stale_since(&self, cell: &MemoryCell) -> Option<(u64, u32)> {
-		let first = self.writes.partition_point(|w| w.returned <= cell.step);
-		let address = self.write_address(cell.address);
-		self.writes[first..].iter().find(|w| w.range.contains(&address)).map(|w| (w.returned, w.call))
 	}
 }
 
@@ -164,15 +67,24 @@ pub struct Matches {
 	pub next: Option<String>,
 }
 
+impl Thread {
+	fn segment_start(&self, step: u64) -> u64 {
+		self.segments[self.segments.partition_point(|&s| s <= step) - 1]
+	}
+}
+
 impl TraceIndex {
 	pub fn has_static_image(&self) -> Result<bool> {
 		Ok(self.workspace()?.so.read().unwrap().image.segments().next().is_some())
 	}
 
-	fn next_memory_page(&self, tid: Option<u32>, cursor: u64) -> Result<Option<u64>> {
+	fn next_memory_page(&self, tid: Option<u32>, step: u64, cursor: u64) -> Result<Option<u64>> {
 		let data = self.workspace()?;
 		if let Some(tid) = tid {
 			let thread = data.threads.get(&tid).ok_or_else(|| CortexError::InvalidArg("Unknown thread".into()))?;
+			if step >= thread.count {
+				return Ok(None);
+			}
 			let history = thread.history(data)?;
 			let pages = thread.memory_pages.get_or_init(|| {
 				let mut pages: Vec<_> = history.keys().map(|key| (key << 4) / WINDOW).collect();
@@ -180,9 +92,11 @@ impl TraceIndex {
 				pages.dedup();
 				pages
 			});
-			return Ok(pages
-				.get(pages.partition_point(|&page| page < cursor / WINDOW))
-				.map(|p| cursor.max(p * WINDOW)));
+			let recorded = pages.get(pages.partition_point(|&page| page < cursor / WINDOW))
+				.map(|p| cursor.max(p * WINDOW));
+			let start = thread.segment_start(step);
+			let inferred = thread.effects(data.calls.nodes(tid)).next_page(start..step + 1, cursor);
+			return Ok(recorded.into_iter().chain(inferred).min());
 		}
 		let image = data.so.read().unwrap();
 		Ok(image
@@ -200,7 +114,7 @@ impl TraceIndex {
 			return Err(CortexError::InvalidArg("Choose a pattern of 1 to 65,536 bytes".into()));
 		}
 		let mut result = Matches::default();
-		let Some(base) = self.next_memory_page(tid, cursor)? else {
+		let Some(base) = self.next_memory_page(tid, step, cursor)? else {
 			return Ok(result);
 		};
 		let count = WINDOW - base % WINDOW;
@@ -210,7 +124,7 @@ impl TraceIndex {
 			let mut bytes = vec![None; size];
 			for cell in self.memory(tid, step, base, size)? {
 				times[cell.offset] = cell.step;
-				bytes[cell.offset] = cell.value;
+				bytes[cell.offset] = cell.current_value();
 			}
 			bytes
 		} else {
@@ -231,22 +145,27 @@ impl TraceIndex {
 			});
 		}
 		if let Some(cursor) = base.checked_add(count) {
-			result.next = self.next_memory_page(tid, cursor)?.map(|addr| format!("{addr:x}"));
+			result.next = self.next_memory_page(tid, step, cursor)?.map(|addr| format!("{addr:x}"));
 		}
 		Ok(result)
 	}
 
 	pub fn memory(&self, tid: u32, step: u64, base: u64, size: usize) -> Result<Vec<MemoryCell>> {
-		self.memory_at_depth(tid, step, base, size, 0)
+		self.memory_at_depth(tid, step, base, size, 0, false)
 	}
 
-	pub(crate) fn memory_at_depth(
+	pub fn memory_before(&self, tid: u32, step: u64, base: u64, size: usize) -> Result<Vec<MemoryCell>> {
+		self.memory_at_depth(tid, step, base, size, 0, true)
+	}
+
+	fn memory_at_depth(
 		&self,
 		tid: u32,
 		step: u64,
 		base: u64,
 		size: usize,
 		depth: u8,
+		before: bool,
 	) -> Result<Vec<MemoryCell>> {
 		let data = self.workspace()?;
 		let Some(thread) = data.threads.get(&tid) else {
@@ -255,9 +174,13 @@ impl TraceIndex {
 		if size == 0 || step >= thread.count {
 			return Ok(Vec::new());
 		}
-		let start = thread.segments[..thread.segments.partition_point(|&s| s <= step)].last().copied().unwrap_or(0);
+		let start = thread.segment_start(step);
+		if before && start == step {
+			return Ok(Vec::new());
+		}
+		let through = step - u64::from(before);
 		let last = base.saturating_add((size - 1) as u64);
-		let block = step as usize / TRACE_PAGE_SIZE;
+		let block = through as usize / TRACE_PAGE_SIZE;
 		let mut cells = BTreeMap::new();
 		let read_block = |id: usize, cells: &mut BTreeMap<u64, MemoryCell>| -> Result<()> {
 			let records = thread.blocks[id].read(&data.backing, &data.assembly)?;
@@ -266,7 +189,7 @@ impl TraceIndex {
 				if here < start {
 					break;
 				}
-				if here > step {
+				if here > through {
 					continue;
 				}
 				for (access_index, m) in row.mem.iter().enumerate().rev() {
@@ -283,7 +206,8 @@ impl TraceIndex {
 								value,
 								step: here,
 								kind: m.kind,
-								access_index,
+								access_index: Some(access_index),
+								stale: None,
 								conflicting: false,
 								confidence: if here != step && m.value.is_some() {
 									Confidence::Inferred
@@ -340,10 +264,21 @@ impl TraceIndex {
 				schedule(&mut pending, region, &history[&region][..pos], needed(region, &cells));
 			}
 		}
-		let eff_idx = thread
-			.effects
-			.get_or_init(|| effects::EffectIndex::build(data.calls.nodes(tid)));
-		effects::apply(self, eff_idx, tid, start, step, base, size, &mut cells, depth)?;
+		if depth > 0 && cells.len() < size {
+			let image = data.so.read().unwrap();
+			let src = address::untag(base);
+			for seg in &image.image.read_only {
+				let Some(va) = self.session_info().module_base.checked_add(seg.offset) else { continue };
+				let end = va.saturating_add(seg.bytes.len() as u64).min(src + size as u64);
+				for addr in va.max(src)..end {
+					let address = base + (addr - src);
+					cells.entry(address).or_insert_with(||
+						MemoryCell::inferred(base, address, seg.bytes[(addr - va) as usize], start, AccessKind::Read)
+					);
+				}
+			}
+		}
+		thread.effects(data.calls.nodes(tid)).apply(self, tid, start..step + 1, base..=last, &mut cells, depth)?;
 		Ok(cells.into_values().collect())
 	}
 }

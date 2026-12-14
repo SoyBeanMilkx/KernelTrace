@@ -1,11 +1,12 @@
 import { FileBox } from "lucide-react";
 import { DialogHeader, SurfaceDialog } from "./SurfaceDialog";
 import { formatBytes, hex64 } from "../lib/format";
+import { recordingInfo } from "../lib/recording";
 import type { TraceSessionInfo } from "../lib/types";
 
 export function MetaModal({ session, archiveVersion, onClose }: { session: TraceSessionInfo; archiveVersion?: number; onClose: () => void }) {
 	const { capture } = session;
-	const meta = capture?.result_flags != null && !(capture.result_flags & 1) ? null : session.meta;
+	const { status, config, dropped, dropDetail } = recordingInfo(session);
 	const stats = capture?.accounting;
 	const reason = ["Unknown", "Requested stop", "Return", "Step limit", "Loop limit", "Range exit", "Error"];
 	const number = (v?: number | null) => v?.toLocaleString() ?? "Unknown";
@@ -15,7 +16,7 @@ export function MetaModal({ session, archiveVersion, onClose }: { session: Trace
 			<dl>
 				<dt>Path</dt><dd>{session.path}</dd>
 				{archiveVersion && <><dt>Analysis archive</dt><dd>ATR v{archiveVersion}{archiveVersion < 5 && " · rebuilt from source"}</dd></>}
-					<dt>Source format</dt><dd>KTRF (0x4652544b) · v{session.version}</dd>
+				<dt>Source format</dt><dd>KTRF (0x4652544b) · v{session.version}</dd>
 				<dt>Trace size</dt><dd>{formatBytes(session.file_bytes)}</dd>
 				<dt>Target PID</dt><dd>{session.target_pid}</dd>
 				<dt>Module</dt><dd>{session.module_name}</dd>
@@ -28,13 +29,21 @@ export function MetaModal({ session, archiveVersion, onClose }: { session: Trace
 					<dt>Indexed rows</dt><dd>{number(session.loaded_steps)}</dd>
 					<dt>Clock</dt><dd>{number(session.meta?.cntfrq ?? capture.subset?.cntfrq)} Hz</dd>
 					{capture.subset && <><dt>Subset</dt><dd>{number(capture.subset.steps)} steps · source {capture.subset.source_integrity}{capture.subset.limited && " · limited"}</dd></>}
-					<dt>Capture steps</dt><dd>{number(meta?.total_steps)}</dd>
+					<dt>Capture steps</dt><dd>{number(status?.total_steps)}</dd>
 					<dt>Stop reason</dt><dd>{reason[stats?.stop_reason ?? 0] ?? "Unknown"}</dd>
 					<dt>Result flags</dt><dd>{capture.result_flags === null ? "Unknown" : "0x" + capture.result_flags.toString(16)}</dd>
-					<dt>Dropped records</dt><dd>{number(meta?.dropped_records)} · snapshots {number(capture.dropped_snap)}</dd>
-					<dt>Skipped</dt><dd>Atomic {number(meta?.atomic_skips)} · external {number(meta?.ext_skips)}</dd>
+					<dt>Dropped records</dt><dd>{dropped} · snapshots {number(capture.dropped_snap)}
+						{!status && session.meta && <small>{dropDetail}</small>}
+					</dd>
+					<dt>Skipped</dt><dd>Atomic {number(status?.atomic_skips)} · external {number(status?.ext_skips)}</dd>
 					<dt>Body bytes</dt><dd>Produced {number(stats?.produced_bytes)} · written {number(capture.written_bytes)}</dd>
 					<dt>Failures</dt><dd>Slots {number(stats?.slot_failures)} · records {number(stats?.record_errors)} · loop breaks {number(stats?.loop_breaks)}</dd>
+				</dl>
+				<h3>Capture settings</h3>
+				<dl>
+					{config.map(([label, value, detail]) => <div key={label} className="contents">
+						<dt>{label}</dt><dd>{value}<small>{detail}</small></dd>
+					</div>)}
 				</dl>
 			</>}
 			<h3>Executable ranges <span className="text-muted">({session.ranges.length})</span></h3>

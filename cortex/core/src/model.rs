@@ -61,6 +61,12 @@ pub struct Capture {
 	pub subset: Option<Subset>,
 }
 
+impl Capture {
+	pub fn source_integrity(&self) -> Integrity {
+		self.subset.as_ref().map_or(self.integrity, |s| s.source_integrity)
+	}
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapRegionInfo {
 	pub start: u64,

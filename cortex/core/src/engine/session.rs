@@ -44,7 +44,7 @@ where
 	}
 	let mut stream = ktr.record_stream()?;
 	let mut reorder = ReorderQueue::new(opts.reorder_window);
-	let mut replay = ReplayEngine::new(disassemble, ktr.trailer.capture.integrity != crate::model::Integrity::Complete);
+	let mut replay = ReplayEngine::new(disassemble, ktr.trailer.capture.source_integrity() != crate::model::Integrity::Complete);
 	let mut raw = empty_raw_record();
 	let mut stopped_early = false;
 
@@ -175,15 +175,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 	while stream.next_record(&mut raw)? {
 		let is_snap = (raw.flags & KTRACE_REC_MEM_SNAP) != 0;
 		let key = (raw.tid, raw.invocation_id);
-		if is_snap {
-			if let Some((_, writer)) = writers.get_mut(&key) {
-				writer.write_record(&raw)?;
-			}
-			continue;
-		}
-		if let Some(limit) = max_steps
-			&& total >= limit
-		{
+		if !is_snap && max_steps.is_some_and(|limit| total >= limit) {
 			limited = true;
 			break;
 		}
@@ -198,7 +190,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 			}
 		};
 		writer.write_record(&raw)?;
-		total += 1;
+		total += u64::from(!is_snap);
 	}
 
 	let mut results = Vec::with_capacity(writers.len());

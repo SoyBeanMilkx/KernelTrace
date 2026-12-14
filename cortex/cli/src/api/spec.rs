@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const MAX_RESPONSE_BYTES: u32 = 64 << 20;
+
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
 	(
 		"info",
@@ -252,7 +254,7 @@ pub(super) fn kind(cmd: &str, key: &str) -> Kind {
 		"chunk_size" | "text_length" => Number(1, 65536),
 		"page_size" | "limit" => Number(1, 4096),
 		"bins" => Number(1, 1024),
-		"max_bytes" => Number(4096, 67108864),
+		"max_bytes" => Number(4096, MAX_RESPONSE_BYTES),
 		"step" | "start" | "end" | "left_start" | "left_end" | "right_start" | "right_end" | "block" | "loop"
 		| "byte_offset" | "byte_length" | "text_offset" => Decimal(false),
 		"length" | "scan_steps" | "max_input_steps" => Decimal(true),

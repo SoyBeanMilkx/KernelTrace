@@ -237,35 +237,15 @@ impl Groups {
 	}
 }
 
-fn verify(path: &Path, key: Key, expected: &Totals, limited: bool, q: &Query) -> Result<u64> {
-	let child = KtrFile::open(path)?;
-	let mut stream = child.record_stream_at(child.records_start)?;
-	let mut actual = Totals::default();
-	while let Some(header) = stream.read_record(|bytes, _| Header::read(bytes))? {
-		if actual.raw().is_multiple_of(4096) {
-			q.check()?;
-		}
-		if (header.tid, header.invocation) != key {
-			return Err(error("CORRUPT_INPUT", "Record in wrong output group"));
-		}
-		actual.push(header);
-	}
-	if &actual != expected
-		|| !child.trailer.capture.subset.as_ref().is_some_and(|s| s.steps == actual.steps && s.limited == limited) {
-		return Err(error("CORRUPT_INPUT", "Split verification failed").details(json!({"path":path})));
-	}
-	Ok(child.file_bytes)
-}
-
 fn prepare(ctx: &Context, q: &Query, dir: &Path, path: &Path) -> Result<Page> {
 	let ktr = ctx.ktr()?;
 	let mut groups = Groups::default();
 	let selected = groups.collect(ktr, q, dir)?;
-	let capture = &ktr.trailer.capture;
-	let integrity = capture.subset.as_ref().map_or(capture.integrity, |s| s.source_integrity);
+	let integrity = ktr.trailer.capture.source_integrity();
 	let id = ctx.source()["source_id"].clone();
 	let mut manifest = BufWriter::new(File::create_new(dir.join("manifest.jsonl"))?);
 	let mut verified = Totals::default();
+	let mut unlinked = 0;
 	for (&key, size) in &groups.sizes {
 		q.check()?;
 		let name = filename(key);
@@ -275,13 +255,21 @@ fn prepare(ctx: &Context, q: &Query, dir: &Path, path: &Path) -> Result<Page> {
 		write_subset_trailer(&mut out, ktr, offset, size.steps, groups.limited)?;
 		out.sync_all()?;
 		drop(out);
-		let bytes = verify(&file, key, size, groups.limited, q)?;
-		verified.steps += size.steps;
-		verified.snaps += size.snaps;
+		let child = KtrFile::open(&file)?;
+		let (steps, snaps, missing) = mapping::verify(&child, q, key)?;
+		if steps != size.steps || snaps != size.snaps
+			|| !child.trailer.capture.subset.as_ref().is_some_and(|s| {
+				s.steps == steps && s.limited == groups.limited && s.source_integrity == integrity
+			}) {
+			return Err(error("CORRUPT_INPUT", "Split verification failed").details(json!({"path":file})));
+		}
+		verified.steps += steps;
+		verified.snaps += snaps;
+		unlinked += missing;
 		let row = json!({
 			"schema_version":1,"source_id":id,"path":name,"tid":key.0,"invocation_id":key.1,
 			"raw_records":size.raw().to_string(),"non_snapshot_records":size.steps.to_string(),
-			"snapshots":size.snaps.to_string(),"file_bytes":bytes.to_string(),
+			"snapshots":size.snaps.to_string(),"file_bytes":child.file_bytes.to_string(),
 			"limited":groups.limited,"source_integrity":integrity
 		});
 		writeln!(manifest, "{row}")?;
@@ -298,7 +286,15 @@ fn prepare(ctx: &Context, q: &Query, dir: &Path, path: &Path) -> Result<Page> {
 		"verified":true,"committed":true
 	}));
 	if let Some(selected) = selected {
+		if selected.unlinked != unlinked {
+			return Err(error("CORRUPT_INPUT", "Snapshot associations changed after re-indexing"));
+		}
 		selected.report(&mut page);
+	} else if unlinked != 0 {
+		page.warnings.push(json!({
+			"code":"SNAPSHOT_LINK_UNAVAILABLE","message":"Snapshot bytes preserved without a verified step",
+			"count":unlinked.to_string()
+		}));
 	}
 	Ok(page)
 }

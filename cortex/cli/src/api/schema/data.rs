@@ -16,12 +16,16 @@ fn counts() -> Value {
 }
 
 fn capture() -> Value {
+	let mut observed = nullable(ty("U"));
+	observed["description"] = json!("Lower bound on dropped records when result_flags indicates missing final status.");
 	object(json!({
 		"integrity":ty("Integrity"),"result_flags":nullable(ty("N")),
+		"lossless":choice("disabled unknown"),"snapshot_coverage":choice("disabled unknown"),
+		"observed_drops":observed,
 		"written_bytes":nullable(ty("U")),"dropped_snap":nullable(ty("U")),
 		"meta":nullable(object(json!({
-			"cntfrq":ty("U"),"total_steps":ty("U"),"dropped_records":ty("U"),
-			"atomic_skips":ty("U"),"ext_skips":ty("U"),"cfg_flags":ty("N")
+			"cntfrq":ty("U"),"total_steps":nullable(ty("U")),"dropped_records":nullable(ty("U")),
+			"atomic_skips":nullable(ty("U")),"ext_skips":nullable(ty("U")),"cfg_flags":ty("N")
 		}))),
 		"accounting":nullable(object(json!({
 			"produced_bytes":ty("U"),"slot_failures":ty("U"),"record_errors":ty("U"),

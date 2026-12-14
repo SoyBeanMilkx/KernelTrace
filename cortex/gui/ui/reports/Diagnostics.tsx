@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { recordingInfo } from "../lib/recording";
 import { useCallPanels, useSessionPanel } from "../state/panelContexts";
 import { useReports } from "./Workspace";
 import { Export, fmt, Pager, Pending, useReport } from "./shared";
@@ -31,7 +32,7 @@ function Review({ tid, visible }: { tid: number; visible: boolean }) {
 	const { data, error } = useReport<Findings>({ kind: "diagnostics", tid, offset }, visible);
 	const c = s.capture,
 		a = c?.accounting;
-	const meta = c?.result_flags != null && !(c.result_flags & 1) ? null : s.meta;
+	const { config, dropped, dropDetail } = recordingInfo(s);
 	const equal = a && c?.written_bytes != null ? a.produced_bytes === c.written_bytes : undefined;
 	const summary = [
 		[
@@ -49,7 +50,8 @@ function Review({ tid, visible }: { tid: number; visible: boolean }) {
 			equal === undefined ? "Unknown" : equal ? "Match" : "Mismatch",
 			count(a?.produced_bytes) + " / " + count(c?.written_bytes) + " bytes",
 		],
-		["Dropped records", count(meta?.dropped_records), "Totals cannot locate every missing instruction."],
+		...config,
+		["Dropped records", dropped, dropDetail],
 		["Dropped snapshots", count(c?.dropped_snap), "Earlier byte values can be unknown."],
 		["Slot failures", count(a?.slot_failures), "Failed reservations can leave gaps."],
 		["Record errors", count(a?.record_errors), "Capture may have ended prematurely."],

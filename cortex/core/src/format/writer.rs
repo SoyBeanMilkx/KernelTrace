@@ -86,7 +86,7 @@ pub fn write_subset_trailer(
 		limited: limited || parent.is_some_and(|s| s.limited),
 		cntfrq: meta.map(|m| m.cntfrq).or_else(|| parent?.cntfrq),
 		cfg_flags: meta.map(|m| m.cfg_flags).or_else(|| parent?.cfg_flags),
-		source_integrity: parent.map_or(src_trailer.capture.integrity, |s| s.source_integrity),
+		source_integrity: src_trailer.capture.source_integrity(),
 	};
 	let bytes = serde_json::to_vec(&subset).map_err(std::io::Error::other)?;
 	write_tlv(writer, KT_TLV_SUBSET, &bytes, &mut trailer_bytes, &mut tlv_count)?;

@@ -12,7 +12,7 @@ export function useMemorySnapshot(visible: boolean, selectedStep: number): Memor
 	const id = workspace.file?.id;
 	const tid = image ? null : activeTid;
 	const step = image ? 0 : selectedStep;
-	const revision = image ? soRevision : 0;
+	const revision = soRevision;
 	const size = memoryPageRows(base, memoryRows) * BYTES_PER_ROW;
 	const request = useMemo(() => ({ id, base, size, tid, step, image, revision }),
 		[id, base, size, tid, step, image, revision]);
@@ -30,14 +30,18 @@ export function useMemorySnapshot(visible: boolean, selectedStep: number): Memor
 					if (value !== null) snapshot.bytes.set(base + BigInt(i), { value, lastStep: null, kind: "static", confidence: "observed" });
 				});
 			} else if (tid !== null) {
-				const cells = await getKtrMemory(fileId, tid, step, base, size);
+				const { cells, tags } = await getKtrMemory(fileId, tid, step, base, size);
 				if (!active) return;
+				snapshot.tags = tags;
 				for (const cell of cells) {
-					const address = BigInt(cell.address);
-					snapshot.bytes.set(address, { value: cell.value, lastStep: cell.step, kind: cell.kind, confidence: cell.confidence });
-					if (cell.step === step) snapshot.touchedAtStep.add(address);
+					const address = base + BigInt(cell.offset);
+					snapshot.bytes.set(address, {
+						value: cell.value, lastStep: cell.step, kind: cell.kind, confidence: cell.confidence,
+						effect: cell.effect, staleSince: cell.stale_since, reason: cell.reason,
+					});
+					if (cell.step === step && !cell.effect) snapshot.touchedAtStep.add(address);
 				}
-				if (cells.length) snapshot.regionBases.push(BigInt(cells[0].address));
+				if (cells.length) snapshot.regionBases.push(base + BigInt(cells[0].offset));
 			}
 			setHistory({ request, snapshot });
 		}

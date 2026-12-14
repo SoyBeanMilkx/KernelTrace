@@ -146,6 +146,9 @@ pub(in crate::api) fn lookup(ctx: &Context, q: &Query) -> Result<Option<Page>> {
 	let mut page = Page::new(table.data.clone());
 	page.scope = table.scope.clone();
 	if q.cmd == "info" && q.view("") == "overview" {
+		let session = ctx.reader()?.session_info();
+		page.data["capture"] = catalog::capture(session);
+		page.data["counts"]["capture_steps"] = catalog::capture_steps(session);
 		page.data["counts"]["symbols"] = json!(ctx.symbol_count()?.map(|n| n.to_string()));
 		page.data["index"]["revision"] = ctx.source()["trace_id"].clone();
 		page.data["index"]["rules_version"] = json!("2");

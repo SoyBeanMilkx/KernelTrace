@@ -13,7 +13,7 @@ pub(super) struct Selection {
 	pub end: u64,
 	pub limited: bool,
 	tid: u32,
-	unlinked: u64,
+	pub unlinked: u64,
 	first: Option<u64>,
 }
 
@@ -65,7 +65,7 @@ pub(super) fn copy(
 ) -> Result<Selection> {
 	let start = q.u("start").unwrap_or(0);
 	let stop = q.u("end");
-	let uncertain = ktr.trailer.capture.integrity != Integrity::Complete;
+	let uncertain = ktr.trailer.capture.source_integrity() != Integrity::Complete;
 	let mut source = State::default();
 	let mut child = State::default();
 	let mut regs = [0; KTRACE_REG_COUNT];
@@ -106,7 +106,7 @@ pub(super) fn copy(
 				})));
 			return Ok(false);
 		}
-		if child.advance(row, true).is_none() {
+		if child.advance(row, uncertain).is_none() {
 			result.unlinked += 1;
 			result.first.get_or_insert(step);
 		}

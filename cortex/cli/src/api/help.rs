@@ -175,6 +175,16 @@ fn command(cmd: &str, q: &Query) -> Result<Value> {
 	let (args, hint) = example(cmd);
 	let options = options(cmd, views, q)?;
 	let mut notes = vec![hint];
+	if matches!(cmd, "info" | "check") {
+		notes.push("日志明确标记最终状态缺失时，采集计数为 null，capture.observed_drops 是已观测到的丢弃数下界。旧版 META 保留原计数。");
+		notes.push("capture.lossless 和 capture.snapshot_coverage 仅报告明确禁用或未知。即使采集完整且无丢弃，也不能据此确认快照覆盖完整。");
+	}
+	if cmd == "memory" {
+		notes.push("外部调用推断出的字节以返回步为 source，access_index 为 null。stale 表示值可能已被覆盖。--at before 包含已返回调用的影响，排除该步指令自身的访存。");
+	}
+	if cmd == "decode" {
+		notes.push("steps 默认每页 1 MiB。--detail full 或 --fields mem 的单步数据超出预算时可独占一页，最多 64 MiB。显式 --max-bytes 始终为硬上限。");
+	}
 	for (flag, text) in [
 		("--tid", THREAD),
 		("--left-tid", THREAD),

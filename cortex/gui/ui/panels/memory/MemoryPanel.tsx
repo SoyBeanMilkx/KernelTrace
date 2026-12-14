@@ -8,7 +8,7 @@ import { SelectableAction } from "../../workbench/SelectableAction";
 import { ChevronLeft, ChevronRight, Layers, X } from "lucide-react";
 import { useMemorySearch } from "./useMemorySearch";
 import { useState } from "react";
-import { hex64, hexCompact } from "../../lib/format";
+import { byteHex, hex64, hexCompact } from "../../lib/format";
 import { ADDRESS_LIMIT, BYTES_PER_ROW, MAX_MEMORY_ROWS, MemorySnapshot, memoryPageRows, parseAddress } from "../../lib/memory";
 import {
 	MemoryHighlight,
@@ -52,7 +52,9 @@ export function MemoryPanel({
 	const [picked, setPicked] = useState<{ base: bigint; range: ByteRange } | null>(null);
 	const selection = picked?.base === baseAddr ? picked.range : null;
 	const openSearch = useConditionSearch();
-	const showHistory = (range: ByteRange) => openReferences?.({ panel: "memory", address: hex64(range.address), length: range.length });
+	const tags = snapshot.tags ?? [];
+	const observed = (address: bigint) => tags.length === 1 ? (BigInt(tags[0]) << 56n) | address : address;
+	const showHistory = (range: ByteRange) => openReferences?.({ panel: "memory", address: hex64(observed(range.address)), length: range.length });
 	const [mode, setMode] = useState<MemorySearchMode>("addr");
 	const [query, setQuery] = useState<string>("");
 	const pageBytes = rows * BYTES_PER_ROW;
@@ -168,6 +170,9 @@ export function MemoryPanel({
 						<FitLabel>Regions</FitLabel>
 					</button>}
 
+					{tags.length === 1 && <button type="button" className="font-mono-code text-[10px] text-action"
+						title={`Show recorded address ${hex64(observed(baseAddr))}`}
+						onClick={() => onFocusMemory(observed(baseAddr), 1, "cursor")}>TBI 0x{byteHex(tags[0])}</button>}
 					{!image && row && <span className="font-mono-code text-[10px] text-muted"
 						title="Last known bytes in this thread and recording segment, including the selected step">T{row.tid} · through #{row.step}</span>}
 					<md-icon-button
@@ -186,6 +191,12 @@ export function MemoryPanel({
 					</md-icon-button>
 				</div>
 			</div>
+
+			{tags.length > 1 && <div className="flex shrink-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-rule bg-subtle px-3 py-1 text-xs">
+				<span className="text-muted">Multiple address tags. Select a tag to view bytes</span>
+				{tags.map(tag => <button key={tag} className="font-mono-code text-action" type="button"
+					onClick={() => onFocusMemory((BigInt(tag) << 56n) | baseAddr, 1, "cursor")}>0x{byteHex(tag)}</button>)}
+			</div>}
 
 			{hasMatches && (
 				<div className="flex max-h-24 flex-col border-b border-rule bg-subtle">
@@ -231,7 +242,7 @@ export function MemoryPanel({
 
 			<div className="relative flex min-h-0 flex-1 overflow-hidden">
 				<MemoryHexGrid
-					onSearch={!image && openSearch ? range => openSearch({ address: hex64(range.address), length: range.length }) : undefined}
+					onSearch={!image && openSearch ? range => openSearch({ address: hex64(observed(range.address)), length: range.length }) : undefined}
 					selection={selection} onSelect={range => setPicked({ base: baseAddr, range })} onHistory={openReferences ? showHistory : undefined}
 					snapshot={snapshot}
 					baseAddr={baseAddr}

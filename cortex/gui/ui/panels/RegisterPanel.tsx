@@ -9,6 +9,7 @@ import { decodePstateFlags, hex64, hexCompact, rawHex12 } from "../lib/format";
 import { REC_FLAG_FULL_REGS, REG_NAMES, TraceStep } from "../lib/types";
 
 import { CallInspection } from "./CallInspection";
+import { StepAccesses } from "./StepAccesses";
 import { demoInspection } from "../lib/demoInspection";
 
 interface RegisterPanelProps {
@@ -92,26 +93,8 @@ export function RegisterPanel({ row, selectedStep, pending, fileId, onInspectMem
 							</div>
 						)}
 
-						{row.mem.length > 0 && (
-							<div className="space-y-0.5 font-mono-code">
-								{row.mem.map((m, i) => (
-									<SelectableAction
-										key={i}
-										onClick={() => onInspectMemory?.(BigInt(m.addr), 0)}
-										className="flex w-full flex-wrap items-center justify-between gap-x-2 rounded bg-tone px-2 py-1 text-left transition hover:bg-hover"
-									>
-										<span className="text-body">
-											<span className="font-semibold text-body">
-												{m.kind} · {m.size} B
-											</span>{" "}
-											{hexCompact(m.addr)}
-										</span>
-										<Confidence level={m.confidence} />
-										<span className="text-ink">{m.value === null ? "?" : hexCompact(m.value)}</span>
-									</SelectableAction>
-								))}
-							</div>
-						)}
+						{row.mem.length > 0 && <StepAccesses key={fileId + "/" + row.tid + "/" + row.step}
+							memory={row.mem} inspect={onInspectMemory} />}
 
 						{row.svc && <section aria-label="System call details">
 							<strong className="text-event">svc#{row.svc.number} {row.svc.name}</strong>

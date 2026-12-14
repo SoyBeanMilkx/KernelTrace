@@ -14,6 +14,7 @@ export interface MemorySnapshot {
 	bytes: Map<bigint, MemoryByte>;
 	touchedAtStep: Set<bigint>;
 	regionBases: bigint[];
+	tags?: number[];
 }
 
 export function buildMemorySnapshot(
@@ -112,7 +113,7 @@ function formatAsciiPreview(bytes: Map<bigint, MemoryByte>, addr: bigint, len: n
 	let out = "";
 	for (let i = 0; i < total; i++) {
 		const cell = bytes.get(addr + BigInt(i));
-		if (cell?.value == null) {
+		if (cell?.value == null || cell.staleSince != null) {
 			out += ".";
 		} else if (cell.value >= 0x20 && cell.value <= 0x7e) {
 			out += String.fromCharCode(cell.value);
@@ -166,7 +167,7 @@ export function searchMemory(
 		let lastStep: number | null = null;
 		for (let i = 0; i < pattern.length; i++) {
 			const cell = snapshot.bytes.get(startAddr + BigInt(i));
-			if (cell?.value == null) {
+			if (cell?.value == null || cell.staleSince != null) {
 				matched = false;
 				break;
 			}

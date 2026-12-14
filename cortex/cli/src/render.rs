@@ -7,7 +7,51 @@ use cortex_core::format::{
 	KTRACE_REC_LOOP_BREAK,
 };
 use cortex_core::format::reader::KtrFile;
-use cortex_core::model::{CallGraph, CallNode, TraceStep};
+use cortex_core::model::{CallGraph, CallNode, TraceSessionInfo, TraceStep};
+use serde_json::{Value, json};
+
+const RESULT_STATUS: u32 = 1;
+const NO_SNAP: u32 = 1 << 5;
+const NO_LOSSLESS: u32 = 1 << 7;
+
+fn missing_status(info: &TraceSessionInfo) -> bool {
+	info.capture.result_flags.is_some_and(|flags| flags & RESULT_STATUS == 0)
+}
+
+pub fn capture_steps(info: &TraceSessionInfo) -> Option<u64> {
+	if let Some(s) = &info.capture.subset {
+		return Some(s.steps);
+	}
+	info.meta.as_ref().filter(|_| !missing_status(info)).map(|m| m.total_steps)
+}
+
+fn cfg_flags(info: &TraceSessionInfo) -> Option<u32> {
+	info.meta.as_ref().map(|m| m.cfg_flags).or_else(|| info.capture.subset.as_ref()?.cfg_flags)
+}
+
+fn policy(flags: Option<u32>, disable: u32) -> &'static str {
+	if flags.is_some_and(|v| v & disable != 0) {
+		"disabled"
+	} else {
+		"unknown"
+	}
+}
+
+pub fn capture_json(info: &TraceSessionInfo) -> (Value, Value) {
+	let mut capture = json!(info.capture);
+	let mut meta = json!(info.meta);
+	let flags = cfg_flags(info);
+	let drops = info.meta.as_ref().filter(|_| missing_status(info)).map(|m| m.dropped_records);
+	capture["lossless"] = json!(policy(flags, NO_LOSSLESS));
+	capture["snapshot_coverage"] = json!(policy(flags, NO_SNAP));
+	capture["observed_drops"] = json!(drops);
+	if drops.is_some() {
+		for key in ["total_steps", "dropped_records", "atomic_skips", "ext_skips"] {
+			meta[key] = Value::Null;
+		}
+	}
+	(capture, meta)
+}
 
 pub fn render_info<W: Write>(
 	w: &mut W,
@@ -29,12 +73,19 @@ pub fn render_info<W: Write>(
 		writeln!(w, "  0x{:012x} - 0x{:012x} ({} KB)", r.start, r.end, (r.end - r.start) / 1024)?;
 	}
 
-	let capture = &ktr.trailer.capture;
+	let info = ktr.session_info();
+	let capture = &info.capture;
+	let flags = cfg_flags(&info);
 	writeln!(w, "capture:      {:?}", capture.integrity)?;
+	writeln!(w, "lossless:     {}", policy(flags, NO_LOSSLESS))?;
+	writeln!(w, "snapshot_coverage: {}", policy(flags, NO_SNAP))?;
 	if let Some(s) = &capture.subset {
 		writeln!(w, "subset:       {} steps, limited={}, source={:?}", s.steps, s.limited, s.source_integrity)?;
+		if let Some(hz) = s.cntfrq {
+			writeln!(w, "  cntfrq:     {hz} Hz")?;
+		}
 	}
-	if let Some(meta) = &ktr.trailer.meta {
+	if let Some(meta) = &info.meta {
 		writeln!(w, "meta:")?;
 		if let Some(flags) = capture.result_flags {
 			writeln!(w, "  flags:      {flags:#x}")?;
@@ -52,15 +103,18 @@ pub fn render_info<W: Write>(
 			writeln!(w, "  failures:   slots={} records={} loops={}", a.slot_failures, a.record_errors, a.loop_breaks)?;
 		}
 		writeln!(w, "  cntfrq:     {} Hz", meta.cntfrq)?;
-		if capture.result_flags.is_none_or(|flags| flags & 1 != 0) {
+		if missing_status(&info) {
+			writeln!(w, "  status:     unavailable")?;
+			writeln!(w, "  observed_drops: {}", meta.dropped_records)?;
+		} else {
 			writeln!(w, "  steps:      {}", meta.total_steps)?;
 			writeln!(w, "  dropped:    {}", meta.dropped_records)?;
 			writeln!(w, "  atomic_skp: {}", meta.atomic_skips)?;
 			writeln!(w, "  ext_skips:  {}", meta.ext_skips)?;
-		} else {
-			writeln!(w, "  status:     unavailable")?;
 		}
-		writeln!(w, "  cfg_flags:  0x{:x}", meta.cfg_flags)?;
+	}
+	if let Some(flags) = flags {
+		writeln!(w, "  cfg_flags:  {flags:#x}")?;
 	}
 
 	writeln!(

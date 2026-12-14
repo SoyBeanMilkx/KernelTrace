@@ -198,6 +198,9 @@ export interface MemoryByte {
 	lastStep: number | null;
 	kind: AccessKind | "static";
 	confidence: Confidence;
+	effect?: boolean;
+	reason?: string | null;
+	staleSince?: number | null;
 }
 
 export interface MemorySearchHit {

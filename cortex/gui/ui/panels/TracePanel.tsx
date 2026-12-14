@@ -14,8 +14,9 @@ import { SearchField } from "../chrome/SearchField";
 import { SelectableAction, keepTextSelection } from "../workbench/SelectableAction";
 import { ContinuousList, ListHandle, RowSource } from "../workbench/ContinuousList";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { eventBadges, hex32, hexCompact, mnemonicTone } from "../lib/format";
+import { eventBadges, formatBytes, hex32, hexCompact, mnemonicTone } from "../lib/format";
 import { CallNode, FilterKind, REC_FLAG_FUNC_RETURN, TraceStep } from "../lib/types";
+import { accessRanges } from "./StepAccesses";
 
 interface TracePanelProps {
 	rows: RowSource<TraceStep>;
@@ -179,6 +180,9 @@ export function TracePanel({
 					const actions = notebook.actions;
 					const isSelected = row.step === selectedStep;
 					const labels = eventBadges(row.flags);
+					const ranges = accessRanges(row.mem);
+					const range = ranges[0];
+					const m = range?.first;
 					const isFuncRet = (row.flags & REC_FLAG_FUNC_RETURN) !== 0;
 
 					return (
@@ -261,13 +265,13 @@ export function TracePanel({
 									</span>
 								)}
 
-								{row.mem.slice(0, 1).map((m, i) => (
+								{m && (
 									<SelectableAction
-										key={i}
+										title={range.count > 1 ? `Snapshot · ${range.size.toLocaleString()} B at ${m.addr}` : undefined}
 										onClick={(e) => {
 											e.stopPropagation();
 											select(index, row);
-											onInspectMemory(BigInt(m.addr), 0);
+											onInspectMemory(BigInt(m.addr), range.count > 1 ? range.size : 0);
 										}}
 										className="shrink-0 rounded text-[10.5px] text-body transition hover:text-ink"
 									>
@@ -281,9 +285,10 @@ export function TracePanel({
 										>
 											{m.kind === "snapshot" ? "Snapshot" : m.kind === "write" ? "<=" : "=>"}
 										</span>{" "}
-										{m.value === null ? "?" : hexCompact(m.value)}{row.mem.length > 1 && ` +${row.mem.length - 1}`}
+										{range.count > 1 ? formatBytes(range.size) : m.value === null ? "?" : hexCompact(m.value)}
+										{ranges.length > 1 && ` +${ranges.length - 1}`}
 									</SelectableAction>
-								))}
+								)}
 
 								{row.deltas.slice(0, 2).map((d) => (
 									<span key={d.index} className="truncate text-muted">

@@ -34,18 +34,27 @@ impl Resolution {
 	}
 }
 
-pub(super) fn resolve<E: From<CortexError>>(
+pub fn resolve<E: From<CortexError>>(
 	index: &TraceIndex,
 	tid: u32,
-	steps: Range<u64>,
+	step: u64,
+	before: bool,
 	range: Range<u64>,
 	check: impl Fn() -> Result<(), E>,
 ) -> Result<Resolution, E> {
-	if steps.is_empty() || range.is_empty() {
-		return Ok(Resolution::None);
+	if tag(range.end.saturating_sub(1)) != 0 {
+		return Ok(Resolution::Exact);
 	}
 	let data = index.workspace()?;
 	let thread = data.threads.get(&tid).ok_or_else(|| CortexError::InvalidArg("Unknown thread".into()))?;
+	if step >= thread.count || range.is_empty() {
+		return Ok(Resolution::None);
+	}
+	let start = thread.segment_start(step);
+	let steps = start..step + u64::from(!before);
+	if steps.is_empty() {
+		return Ok(Resolution::None);
+	}
 	let mut tags = [false; 256];
 	let width = TRACE_PAGE_SIZE as u64;
 	let full = steps.start.div_ceil(width) as usize..(steps.end / width) as usize;
@@ -127,10 +136,7 @@ pub(super) fn resolve<E: From<CortexError>>(
 			}
 		}
 	}
-	let eff_idx = thread
-		.effects
-		.get_or_init(|| super::effects::EffectIndex::build(data.calls.nodes(tid)));
-	eff_idx.collect_tags(steps, &range, &mut tags);
+	thread.effects(data.calls.nodes(tid)).collect_tags(start..step + 1, &range, &mut tags);
 	if tags[0] {
 		return Ok(Resolution::Exact);
 	}

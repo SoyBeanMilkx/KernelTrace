@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use cortex_core::engine::index::{
 	CallSearchPage, CallSearchRequest, FoldedCallPosition, IndexStatus, TraceFilter, TraceIndex,
 };
+use cortex_core::engine::memory::address::{self, Resolution};
 use crate::wire;
 use cortex_core::KtrFile;
 use serde::{Deserialize, Serialize};
@@ -292,6 +293,12 @@ pub async fn find_memory(
 		.await.map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+pub struct MemoryWindow {
+	cells: Vec<wire::Byte>,
+	tags: Vec<u8>,
+}
+
 #[tauri::command]
 pub async fn get_ktr_memory(
 	state: State<'_, AppState>,
@@ -301,17 +308,28 @@ pub async fn get_ktr_memory(
 	base: Option<u64>,
 	base_hex: Option<String>,
 	size: usize,
-) -> Result<Vec<wire::Byte>, String> {
+) -> Result<MemoryWindow, String> {
 	let base = match base_hex {
 		Some(hex) => u64::from_str_radix(&hex, 16).map_err(|e| e.to_string())?,
 		None => base.ok_or_else(|| "Missing memory address".to_string())?,
 	};
 	let index = state.index(id)?;
 	tauri::async_runtime::spawn_blocking(move || {
-		index
-			.memory(tid, step, base, size.min(65536))
-			.map(|cells| cells.into_iter().map(wire::Byte::from).collect())
-			.map_err(|e| e.to_string())
+		let size = size.min(65536);
+		let range = base..base.saturating_add(size as u64);
+		let resolution = address::resolve(&index, tid, step, false, range, || cortex_core::Result::Ok(()))
+			.map_err(|e| e.to_string())?;
+		let cells = match resolution.observed(base) {
+			Some(address) => index.memory(tid, step, address, size).map_err(|e| e.to_string())?
+				.into_iter().map(wire::Byte::from).collect(),
+			None => Vec::new(),
+		};
+		let tags = match resolution {
+			Resolution::Tbi(tag) => vec![tag],
+			Resolution::Ambiguous(tags) => tags,
+			_ => Vec::new(),
+		};
+		Ok(MemoryWindow { cells, tags })
 	})
 	.await
 	.map_err(|e| e.to_string())?

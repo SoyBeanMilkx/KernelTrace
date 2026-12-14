@@ -1,13 +1,13 @@
 use super::*;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use cortex_core::engine::memory::{WriteHints, address::Resolution};
+use cortex_core::engine::memory::address::{self, Resolution};
 use cortex_core::format::elf::StaticImage;
 use cortex_core::model::{AccessKind, Confidence};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Evidence {
-	source: Option<(u32, u64, usize)>,
+	source: Option<(u32, u64, Option<usize>)>,
 	stale: Option<(u64, u32)>,
 	kind: &'static str,
 	confidence: Confidence,
@@ -24,34 +24,33 @@ const UNKNOWN: Evidence = Evidence {
 const STATIC: Evidence = Evidence { kind: "static", confidence: Confidence::Observed, reason: None, ..UNKNOWN };
 
 enum Input<'a> {
-	Trace(&'a TraceIndex, u32, Option<u64>, &'a mut WriteHints),
+	Trace(&'a TraceIndex, u32, u64, bool),
 	Archive(&'a TraceIndex),
 	Image(&'a StaticImage),
 }
 
 impl Input<'_> {
-	fn read(&mut self, q: &Query, resolution: &Resolution, start: u64, len: usize) -> Result<(Vec<Evidence>, Vec<u8>)> {
+	fn read(&self, resolution: &Resolution, start: u64, len: usize) -> Result<(Vec<Evidence>, Vec<u8>)> {
 		let mut evidence = vec![UNKNOWN; len];
 		let mut bytes = vec![0; len];
 		match *self {
-			Self::Trace(index, tid, Some(step), ref mut hints) => {
+			Self::Trace(index, tid, step, before) => {
 				let Some(start) = resolution.observed(start) else {
 					if matches!(resolution, Resolution::Ambiguous(_)) {
 						evidence.fill(Evidence { reason: Some("ambiguous_tag"), ..UNKNOWN });
 					}
 					return Ok((evidence, bytes));
 				};
-				let cells = index.memory(tid, step, start, len)?;
-				hints.extend(index.nodes(tid)?, &cells, || q.check())?;
+				let cells = if before {
+					index.memory_before(tid, step, start, len)?
+				} else {
+					index.memory(tid, step, start, len)?
+				};
 				for cell in cells {
-					let reason = if cell.conflicting {
-						Some("conflicting")
-					} else {
-						cell.value.is_none().then_some(if cell.kind == AccessKind::Write { "unknown_write" } else { "not_recorded" })
-					};
+					let reason = cell.reason();
 					evidence[cell.offset] = Evidence {
 						source: (!cell.conflicting).then_some((tid, cell.step, cell.access_index)),
-						stale: if reason.is_none() { hints.stale_since(&cell) } else { None },
+						stale: cell.stale,
 						kind: match cell.kind {
 							_ if cell.conflicting => "unknown",
 							AccessKind::Read => "read",
@@ -66,7 +65,6 @@ impl Input<'_> {
 					}
 				}
 			}
-			Self::Trace(_, _, None, _) => {}
 			Self::Archive(index) => {
 				let address = index
 					.session_info()
@@ -143,10 +141,9 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let end = start.checked_add(length).ok_or_else(|| error("OUT_OF_RANGE", "Address range overflow"))?;
 	let at = q.s("at").unwrap_or("after");
 	let encoding = q.s("encoding").unwrap_or("base64");
-	let mut writes = ctx.memory_writes.borrow_mut();
 	let mut segment = None;
 	let mut selection = Resolution::Exact;
-	let mut input = if trace {
+	let input = if trace {
 		let tid = thread_id(q)?;
 		let step = q.u("step").ok_or_else(|| invalid("--step is required"))?;
 		let index = ctx.index()?;
@@ -159,9 +156,18 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 		if last.is_some_and(|s| s as usize / TRACE_PAGE_SIZE > starts[id] as usize / TRACE_PAGE_SIZE) {
 			q.prepare_memory(index, tid)?;
 		}
-		let hints = WriteHints::for_query(&mut writes, tid, starts[id]..step, start..end);
-		selection = hints.resolve(index, last, q.fold_address(), || q.check())?;
-		Input::Trace(index, tid, last, hints)
+		let before = at == "before";
+		if q.fold_address() {
+			let mut cache = ctx.memory_address.borrow_mut();
+			selection = if let Some((key, value)) = &*cache && key == &q.key {
+				value.clone()
+			} else {
+				let resolution = address::resolve(index, tid, step, before, start..end, || q.check())?;
+				*cache = Some((q.key.clone(), resolution.clone()));
+				resolution
+			};
+		}
+		Input::Trace(index, tid, step, before)
 	} else {
 		let module = q.s("module").ok_or_else(|| invalid("--module is required"))?;
 		if !ctx.so.is_empty() {
@@ -194,7 +200,7 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	while addr < end {
 		q.check()?;
 		let len = (end - addr).min(4096 - (addr - start) % 4096) as usize;
-		let (evidence, bytes) = input.read(q, &selection, addr, len)?;
+		let (evidence, bytes) = input.read(&selection, addr, len)?;
 		let mut i = 0;
 		while i < len {
 			let e = evidence[i];
@@ -207,7 +213,7 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 				"address":hex(addr + i as u64),"byte_len":(j - i).to_string(),"known":observed.is_some(),
 				"stale":e.stale.is_some(),"stale_since":null,"stale_call_id":null,"stale_function":null,
 				"source":e.source.map(|(tid, step, _)| json!({"tid":tid,"step":step.to_string()})),
-				"access_index":e.source.map(|(_, _, id)| id),"kind":e.kind,"confidence":e.confidence,"reason":e.reason
+				"access_index":e.source.and_then(|(_, _, id)| id),"kind":e.kind,"confidence":e.confidence,"reason":e.reason
 			});
 			if trace && q.wants("observed_address") {
 				let address = selection

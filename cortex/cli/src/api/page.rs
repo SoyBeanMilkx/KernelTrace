@@ -191,6 +191,14 @@ impl Page {
 				return Err(too_large(buf.len()));
 			}
 			if self.checkpoints.len() == 1 {
+				if q.cmd == "decode"
+					&& q.view("") == "steps"
+					&& q.args.get("max_bytes").is_none()
+					&& (q.s("detail") == Some("full") || q.args.get("fields").is_some())
+					&& q.wants("mem")
+					&& buf.len() <= spec::MAX_RESPONSE_BYTES as usize {
+					return Ok((buf, self.next));
+				}
 				let mut key: Value = serde_json::from_slice(&self.rows)?;
 				self.rows.clear();
 				self.checkpoints.clear();

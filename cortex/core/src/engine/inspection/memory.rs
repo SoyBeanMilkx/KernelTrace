@@ -44,7 +44,7 @@ impl<'a> Memory<'a> {
 		let mut observed = vec![false; size];
 		if address != 0 {
 			for cell in self.index.memory(self.tid, self.step, address, size)? {
-				bytes[cell.offset] = (cell.value, cell.step);
+				bytes[cell.offset] = (cell.current_value(), cell.stale.map_or(cell.step, |(since, _)| since));
 				observed[cell.offset] = true;
 			}
 		}

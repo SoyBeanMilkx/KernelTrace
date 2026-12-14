@@ -77,10 +77,14 @@ fn invocations(ctx: &Context, q: &Query) -> Result<Page> {
 }
 
 pub(super) fn capture(info: &TraceSessionInfo) -> Value {
-	let mut capture = json!(info.capture);
-	capture["meta"] = json!(info.meta);
+	let (mut capture, meta) = crate::render::capture_json(info);
+	capture["meta"] = meta;
 	stringify_counts(&mut capture);
 	capture
+}
+
+pub(super) fn capture_steps(info: &TraceSessionInfo) -> Value {
+	json!(crate::render::capture_steps(info).map(|n| n.to_string()))
 }
 
 fn stringify_counts(value: &mut Value) {
@@ -106,10 +110,8 @@ pub(super) fn counts(ctx: &Context, q: &Query, full: bool) -> Result<Value> {
 			"unattached_snapshots":null, "instruction_steps":null
 		})
 	};
-	let capture =
-		session.meta.as_ref().map(|m| m.total_steps).or_else(|| session.capture.subset.as_ref().map(|s| s.steps));
 	let status = reader.status();
-	values["capture_steps"] = json!(capture.map(|n| n.to_string()));
+	values["capture_steps"] = capture_steps(session);
 	values["indexed_steps"] =
 		json!(status.done.then(|| status.threads.iter().map(|t| t.step_count).sum::<u64>().to_string()));
 	values["threads"] = json!(status.done.then(|| status.threads.len().to_string()));

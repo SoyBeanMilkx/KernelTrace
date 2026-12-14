@@ -36,12 +36,25 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 	});
 	useLayoutEffect(() => { viewport.current!.scrollTop = 0; }, [baseAddr, highlight]);
 	const addressWidth = hex64(baseAddr + BigInt(rows * BYTES_PER_ROW - 1)).length;
+	function describe(addr: bigint) {
+		const cell = snapshot.bytes.get(addr);
+		if (!cell) return `${hex64(addr)} (unobserved)`;
+		const value = cell.value === null ? "?" : "0x" + byteHex(cell.value);
+		const source = cell.effect ? "external call" : cell.reason?.replaceAll("_", " ") ?? cell.kind;
+		const step = cell.lastStep === null ? "static" : "#" + cell.lastStep;
+		const stale = cell.staleSince == null ? "" : ` · stale since external write #${cell.staleSince}`;
+		return `${hex64(addr)} = ${value} · ${source} · ${cell.confidence} · ${step}${stale}`;
+	}
 	function color(addr: bigint, ascii: boolean) {
 		const cell = snapshot.bytes.get(addr);
-		if (selection && addr >= selection.address && addr < selection.address + BigInt(selection.length)) return "bg-chosen text-ink";
+		const selected = selection && addr >= selection.address && addr < selection.address + BigInt(selection.length);
+		if (cell?.staleSince != null) return selected ? "bg-chosen text-error line-through" : "text-error line-through";
+		if (selected) return "bg-chosen text-ink";
 		const highlighted = highlight && addr >= highlight.addr && addr < highlight.addr + BigInt(highlight.length);
 		if (highlighted && highlight.kind === "match") return "bg-match text-on-match";
+		if (cell?.reason === "conflicting") return "text-error";
 		if (cell?.value === null) return "text-unobserved";
+		if (cell?.effect) return "text-external underline decoration-dotted underline-offset-2";
 		if (cell && snapshot.touchedAtStep.has(addr)) return cell.kind === "snapshot" ? "text-accent" : cell.kind === "write" ? "memory-write" : "memory-read";
 		if (highlighted) return "bg-chosen text-(color:--md-sys-color-on-secondary-container)";
 		if (!cell) return "text-unobserved";
@@ -85,7 +98,7 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 							{group.map(c => {
 								const cell = snapshot.bytes.get(addr + BigInt(c));
 								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), false)}
-									title={cell ? `${hex64(addr + BigInt(c))} = ${cell.value === null ? "?" : "0x" + byteHex(cell.value)} · ${cell.kind} · ${cell.confidence} · ${cell.lastStep === null ? "static" : "#" + cell.lastStep}` : `${hex64(addr + BigInt(c))} (unobserved)`}>
+									title={describe(addr + BigInt(c))}>
 									{cell ? cell.value === null ? "??" : byteHex(cell.value) : "--"}
 								</span>;
 							})}
@@ -93,7 +106,7 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 						<span className="hex-ascii whitespace-pre">
 							{cols.map(c => {
 								const cell = snapshot.bytes.get(addr + BigInt(c));
-								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), true)}>{cell?.value != null ? byteAscii(cell.value) : "·"}</span>;
+								return <span key={c} data-byte={hex64(addr + BigInt(c))} className={color(addr + BigInt(c), true)} title={describe(addr + BigInt(c))}>{cell?.value != null ? byteAscii(cell.value) : "·"}</span>;
 							})}
 						</span>
 					</div>;

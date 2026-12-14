@@ -53,7 +53,7 @@ pub(super) struct Context {
 	pub strings: OnceCell<Vec<usize>>,
 	pub steps: RefCell<Option<logical::Block>>,
 	pub boundaries: RefCell<logical::Boundaries>,
-	pub memory_writes: RefCell<Option<cortex_core::engine::memory::WriteHints>>,
+	pub memory_address: RefCell<Option<(String, cortex_core::engine::memory::address::Resolution)>>,
 	pub deadline: Cell<Option<std::time::Instant>>,
 	stamps: Vec<Stamp>,
 	origin: OnceCell<Stamp>,
@@ -110,7 +110,7 @@ impl Context {
 			bases: OnceCell::new(),
 			built: Cell::new(false),
 			steps: RefCell::new(None),
-			memory_writes: RefCell::new(None),
+			memory_address: RefCell::new(None),
 			boundaries: RefCell::default(),
 			deadline: Cell::new(None),
 		})

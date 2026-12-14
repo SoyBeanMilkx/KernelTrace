@@ -60,7 +60,12 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 			let mut out = BufWriter::new(io::stdout().lock());
 			if json {
 				let info = ktr.session_info();
-				let text = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
+				let (capture, meta) = render::capture_json(&info);
+				let mut data = serde_json::json!(info);
+				data["capture"] = capture;
+				data["meta"] = meta;
+				data["total_steps"] = serde_json::json!(render::capture_steps(&info));
+				let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
 				writeln!(out, "{text}").map_err(|e| e.to_string())?;
 			} else {
 				render_info(&mut out, &ktr, show_maps, show_syms).map_err(|e| e.to_string())?;

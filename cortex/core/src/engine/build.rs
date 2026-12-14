@@ -212,7 +212,7 @@ impl Cursor {
 		}
 		let same_inv = self.pending.as_ref().zip(next.as_ref()).is_some_and(|(p, row)| p.invocation == row.invocation);
 		if let Some(row) = &mut next {
-			crate::format::mark_gap(&mut row.flags, same_inv && ktr.trailer.capture.integrity != crate::model::Integrity::Complete);
+			crate::format::mark_gap(&mut row.flags, same_inv && ktr.trailer.capture.source_integrity() != crate::model::Integrity::Complete);
 			row.segment_start = !same_inv || row.flags & crate::format::DISCONTINUITY != 0;
 		}
 		let mut next_after_svc = false;

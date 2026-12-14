@@ -61,6 +61,9 @@ fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 	if !default.is_null() {
 		schema["default"] = default;
 	}
+	if (cmd, view, key) == ("decode", "steps", "max_bytes") {
+		schema["description"] = json!("If omitted, one step with mem may exceed the default page budget up to the maximum. An explicit limit is always enforced.");
+	}
 	schema
 }
 
