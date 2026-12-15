@@ -6,6 +6,7 @@ export interface Site {
 }
 export interface Observations {
 	sites: Site[];
+	control?: { postdom: number[]; arms: ControlDependencies["arms"] };
 	edges: [from: number, to: number, resumed: boolean, count: number, ticks: number, timed: number, step: number][];
 }
 export interface Block {
@@ -49,7 +50,7 @@ function transition(op: Operation, pc: bigint, next: bigint, resumed: boolean): 
 	}
 }
 
-export function buildGraph({ sites, edges: pairs }: Observations): Graph {
+export function buildGraph({ sites, edges: pairs, control }: Observations): Graph {
 	const pcs = sites.map(site => BigInt(site.pc));
 	const ops = sites.map((site, i) => operation(site, pcs[i]));
 	const edges: Edge[] = [];
@@ -101,6 +102,17 @@ export function buildGraph({ sites, edges: pairs }: Observations): Graph {
 			links.push(link);
 		}
 	}
-	return { blocks, edges: links, loops: findLoops(blocks, links), control: controlDependencies(blocks, links),
+	const dependencies = () => {
+		if (!control || control.postdom.length !== blocks.length + 1) return controlDependencies(blocks, links);
+		const positions = new Map(links.map((link, i) => [link.step, i]));
+		const arms: ControlDependencies["arms"] = [];
+		for (const arm of control.arms) {
+			const edge = positions.get(pairs[arm.edge][6]);
+			if (edge === undefined) return controlDependencies(blocks, links);
+			arms.push({ edge, count: arm.count });
+		}
+		return { postdom: Int32Array.from(control.postdom), arms };
+	};
+	return { blocks, edges: links, loops: findLoops(blocks, links), control: dependencies(),
 		instructions: blocks.reduce((n, block) => n + block.instructions, 0) };
 }

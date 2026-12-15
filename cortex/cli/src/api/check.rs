@@ -229,12 +229,14 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 				|i| json!({"raw_index":unlinked[i].to_string()}),
 			));
 			let counts = &data["counts"];
-			if counts["non_snapshot_records"] != counts["indexed_steps"] {
-				let result = json!({"expected":counts["non_snapshot_records"],"actual":counts["indexed_steps"]});
+			let count = |key: &str| counts[key].as_str().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+			let expected = (count("non_snapshot_records") - count("vector_records")).to_string();
+			if counts["indexed_steps"] != expected {
+				let result = json!({"expected":expected,"actual":counts["indexed_steps"]});
 				groups.push(Group::new(
 					"step_count_mismatch",
 					"error",
-					"Indexed row count differs from non-snapshot count",
+					"Indexed row count differs from step record count",
 					1,
 					move |_| result.clone(),
 				));

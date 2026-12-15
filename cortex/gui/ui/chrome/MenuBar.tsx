@@ -15,7 +15,7 @@ export interface MenuBarProps {
 	onCallStep?: (mode: Motion) => void;
 	openPanels: Record<PanelId, boolean>;
 	onOpenFile: () => void;
-	onLoadDemo: () => void;
+	onOpenWithSymbols: () => void;
 	onSaveAnalysis: () => void;
 	canSaveAnalysis: boolean;
 	canCompare: boolean;
@@ -114,9 +114,9 @@ export function MenuBar(props: MenuBarProps) {
 			label: "File",
 			items: [
 				{ label: "Open .ktr / .atr…", shortcut: "Ctrl+O", onClick: props.onOpenFile },
+				{ label: "Open with SO symbols…", onClick: props.onOpenWithSymbols, disabled: !isTauri },
 				{ label: "Save Analysis As .atr…", shortcut: "Ctrl+S", onClick: props.onSaveAnalysis, disabled: !props.canSaveAnalysis },
 				{ label: "Trace Diff…", disabled: !props.canCompare, onClick: props.onCompare },
-				{ label: "Load Demo Trace", onClick: props.onLoadDemo },
 				{ label: "Header Metadata...", onClick: props.onShowMeta, disabled: !session },
 				{ label: "", divider: true },
 				{ label: "Save Layout", onClick: props.onSaveLayout, disabled: !session },
@@ -182,7 +182,7 @@ export function MenuBar(props: MenuBarProps) {
 			ref={barRef}
 			data-tauri-drag-region={customTitleBar ? "true" : undefined}
 			data-titlebar={macTitleBar ? "mac" : winTitleBar ? "win" : undefined}
-			className="app-bar relative z-40 flex shrink-0 items-center justify-between gap-4 px-4 text-xs"
+			className="app-bar relative z-40 flex shrink-0 items-center justify-between gap-4 px-4 text-ui"
 		>
 			<div className="flex select-none items-center gap-1">
 				{menus.map((m) => {
@@ -249,7 +249,7 @@ export function MenuBar(props: MenuBarProps) {
 			>
 				{session && <div
 					data-tauri-drag-region={customTitleBar ? "true" : undefined}
-					className="session-meta flex min-w-0 select-none items-center gap-3 font-mono-code text-[11px]"
+					className="session-meta flex min-w-0 select-none items-center gap-3 font-mono-code text-caption"
 				>
 					<FileBox size={14} aria-hidden="true" /><span className="session-module truncate font-medium">
 						{session.module_name || "unknown.so"}

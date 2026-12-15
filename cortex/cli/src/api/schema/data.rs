@@ -10,7 +10,7 @@ fn named(keys: &str, schema: Value) -> Value {
 
 fn counts() -> Value {
 	named(
-		"capture_steps raw_records non_snapshot_records snapshots attached_snapshots unattached_snapshots indexed_steps instruction_steps threads maps symbols",
+		"capture_steps raw_records non_snapshot_records vector_records snapshots attached_snapshots unattached_snapshots indexed_steps instruction_steps threads maps symbols",
 		nullable(ty("U")),
 	)
 }
@@ -20,9 +20,10 @@ fn capture() -> Value {
 	observed["description"] = json!("Lower bound on dropped records when result_flags indicates missing final status.");
 	object(json!({
 		"integrity":ty("Integrity"),"result_flags":nullable(ty("N")),
-		"lossless":choice("disabled unknown"),"snapshot_coverage":choice("disabled unknown"),
+		"lossless":choice("disabled unknown"),"snapshot_coverage":choice("disabled partial unknown"),
 		"observed_drops":observed,
-		"written_bytes":nullable(ty("U")),"dropped_snap":nullable(ty("U")),
+		"written_bytes":nullable(ty("U")),"dropped_snap":nullable(ty("U")),"snap_read_errors":nullable(ty("U")),
+		"vec_missing":nullable(ty("U")),"vector_coverage":choice("disabled partial unknown no_reported_gaps"),
 		"meta":nullable(object(json!({
 			"cntfrq":ty("U"),"total_steps":nullable(ty("U")),"dropped_records":nullable(ty("U")),
 			"atomic_skips":nullable(ty("U")),"ext_skips":nullable(ty("U")),"cfg_flags":ty("N")
@@ -51,7 +52,7 @@ fn overview() -> Value {
 			"state":choice("unloaded ready rebuilt"),"revision":nullable(ty("string")),"rules_version":ty("string")
 		})),
 		"counts":counts(),"capture":capture(),
-		"capabilities":named("bytes ktr_raw sections steps invocations maps symbols registers memory calls dynamic_strings static_strings cfg stats diff clock notes split",cap)
+		"capabilities":named("bytes ktr_raw sections steps invocations maps symbols registers memory calls dynamic_strings static_strings cfg taint references stats diff clock notes split",cap)
 	}))
 }
 
@@ -104,7 +105,7 @@ fn path() -> Value {
 fn schema() -> Value {
 	let command = object(json!({
 		"name":ty("string"),"summary":ty("string"),"input_kinds":list(ty("string")),
-		"views":list(ty("string")),"batch":ty("boolean"),"writes":ty("boolean"),"paged":ty("boolean")
+		"views":list(ty("string")),"write_views":list(ty("string")),"batch":ty("boolean"),"writes":ty("boolean"),"paged":ty("boolean")
 	}));
 	let overview = object(json!({
 		"api_version":{"const":1},"program_version":ty("string"),"default_format":{"const":"json"},
@@ -118,18 +119,57 @@ fn schema() -> Value {
 	details["properties"]["result"] = ty("object");
 	details["properties"]["errors"] = errors;
 	details["properties"]["examples"] = list(ty("object"));
-	details["anyOf"] = json!([{"required":["args"]},{"required":["result"]},{"required":["errors"]}]);
+	details["anyOf"] = json!([{"required":["args"]},{"required":["result"]},{"required":["errors"]},{"required":["examples"]}]);
 	json!({"oneOf":[overview,details]})
+}
+
+fn taint_summary() -> Value {
+	object(json!({
+		"nodes":ty("U"), "edges":ty("U"), "groups":ty("U"),
+		"min_step":nullable(ty("U")), "max_step":nullable(ty("U")),
+		"status":choice("partial complete interrupted")
+	}))
+}
+
+fn stop() -> Value {
+	object(json!({
+		"step":nullable(ty("U")), "reason":ty("string"),"code":choice(analysis::STOP_CODES),"complete":ty("boolean"),
+		"missing_evidence":nullable(ty("string"))
+	}))
 }
 
 pub(super) fn data(cmd: &str, view: &str) -> Result<Value> {
 	Ok(match (cmd, view) {
+		("session", _) => object(json!({
+			"pid":ty("N"),"state":choice("open ready closed"),"backend":choice("unloaded atr ktr"),
+			"peak_rss_bytes":nullable(ty("U")),"archive_cache":choice("off pending hit missing unverified invalid attachments")
+		})),
 		("info", "overview") => overview(),
 		("info", "symbols") => object(json!({
 			"unit":{"const":"symbols"},"symbol_count":ty("U"),"module_count":ty("U"),
 			"module_status":nullable(choice("available not_recorded not_mapped"))
 		})),
 		("info", "sections") => object(json!({"unit":{"const":"section"}})),
+		("decode", "branch") => object(json!({
+			"tid":ty("N"),"step":ty("U"),"pc":ty("A"),"insn":ty("W"),"instruction":ty("string"),
+			"test":ty("string"),"taken":ty("boolean"),"target":ty("A"),"fallthrough":ty("A"),
+			"expected":ty("A"),"observed":nullable(ty("A")),"matches":nullable(ty("boolean")),
+			"source":nullable(ty("string")),
+			"definition":nullable(object(json!({"stop":stop(),"hit":nullable(object(json!({
+				"tid":ty("N"),"step":ty("U"),"pc":ty("A"),"kind":{"const":"Definition"},
+				"instruction":ty("string"),"function":ty("string")
+			})))})))
+		})),
+		("taint", "slice") => object(json!({
+			"out":ty("string"), "format":{"const":"cortex.dynamic-data-slice"}, "version":{"const":1},
+			"nodes":ty("U"),"scanned":ty("U"),"stop":stop(),"summary":taint_summary()
+		})),
+		("taint", _) => object(json!({
+			"unit":choice("nodes groups"), "stop":nullable(stop()), "summary":taint_summary()
+		})),
+		("references", _) => object(json!({
+			"unit":{"const":"references"}, "stop":nullable(stop())
+		})),
 		("decode", "steps") => {
 			let mut schema = object(json!({"unit":{"const":"step"}}));
 			schema["properties"]["window"] = object(json!({
@@ -161,7 +201,12 @@ pub(super) fn data(cmd: &str, view: &str) -> Result<Value> {
 		}
 		("calls", _) => object(json!({"unit":{"const":"call"}})),
 		("strings", _) => object(json!({
-			"unit":{"const":"string"},"view":{"const":view},"encoding":{"const":"utf-8"},"granularity":choice("history static observed_readonly")
+			"unit":{"const":"string"},"view":{"const":view},"encoding":{"const":"utf-8"},
+			"granularity":match view {
+				"summary" => choice("text"),
+				"dynamic" => choice("history"),
+				_ => choice("static observed_readonly")
+			}
 		})),
 		("cfg", _) => object(json!({
 			"scanned_steps":ty("U"),"total_steps":ty("U"),"truncated":ty("boolean"),
@@ -192,7 +237,7 @@ pub(super) fn data(cmd: &str, view: &str) -> Result<Value> {
 		}))]}),
 		("split", _) => object(json!({
 			"out_dir":ty("string"),"manifest_path":ty("string"),"file_count":ty("U"),
-			"read_records":ty("U"),"non_snapshot_records":ty("U"),"snapshots":ty("U"),
+			"read_records":ty("U"),"non_snapshot_records":ty("U"),"vector_records":ty("U"),"snapshots":ty("U"),
 			"limited":ty("boolean"),"source_integrity":ty("Integrity"),"verified":ty("boolean"),"committed":ty("boolean")
 		})),
 		("schema", _) => schema(),

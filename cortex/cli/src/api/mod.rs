@@ -11,6 +11,7 @@ mod page;
 mod physical;
 mod query;
 mod schema;
+mod session;
 mod spec;
 
 use context::Context;
@@ -45,6 +46,9 @@ fn execute(ctx: Option<&Context>, q: &Query) -> Result<Page> {
 		}
 		return physical::run(ctx, q);
 	}
+	if q.cmd == "session" {
+		return session::run(ctx, q);
+	}
 	if q.cmd == "check" {
 		return check::run(ctx, q);
 	}
@@ -56,7 +60,7 @@ fn execute(ctx: Option<&Context>, q: &Query) -> Result<Page> {
 		("index", _) if q.flag("accelerate") => accelerator::build(ctx, q),
 		("info", "sections") | ("decode", "raw") | ("index" | "split", _) => physical::run(ctx, q),
 		("info" | "strings" | "notes", _) => catalog::run(ctx, q),
-		("cfg" | "stats" | "diff", _) => analysis::run(ctx, q),
+		("cfg" | "stats" | "diff" | "taint" | "references", _) | ("decode", "branch") => analysis::run(ctx, q),
 		_ => logical::run(ctx, q),
 	}
 }
@@ -65,8 +69,12 @@ fn stream(ctx: Option<&Context>, q: &mut Query, out: &mut dyn Write) -> Result<(
 	let ctx = ctx.filter(|_| q.cmd != "schema");
 	for input in ctx.into_iter().chain(ctx.and_then(|c| c.other.as_deref())) {
 		input.deadline.set(q.deadline);
+		input.progress.replace(q.flag("progress").then(|| q.id.clone()));
+		input.load_time.set(std::time::Duration::ZERO);
 	}
-	if let Some(ctx) = ctx {
+	let mut timing = q.metrics.then(|| session::Timing::begin(ctx, q));
+	let closing = q.cmd == "session" && q.view("") == "close";
+	if let Some(ctx) = ctx.filter(|_| !closing) {
 		ctx.check()?;
 		if q.cmd == "diff" {
 			ctx.right(q)?;
@@ -86,15 +94,20 @@ fn stream(ctx: Option<&Context>, q: &mut Query, out: &mut dyn Write) -> Result<(
 	}
 	loop {
 		let page = execute(ctx, q)?;
-		if !spec::writable(&q.cmd) {
+		if !closing && !spec::writes(&q.cmd, q.view("")) {
 			q.check()?;
 			if let Some(ctx) = ctx {
 				ctx.check()?;
 			}
 		}
+		let started = q.metrics.then(std::time::Instant::now);
 		let (buf, next) = page.finish(q, ctx)?;
+		let encoded = started.map(|start| start.elapsed());
 		out.write_all(&buf)?;
 		out.flush()?;
+		if let (Some(timer), Some(start), Some(encode)) = (&mut timing, started, encoded) {
+			timer.report(ctx, q, buf.len(), encode, start.elapsed().saturating_sub(encode));
+		}
 		let Some(pos) = next.filter(|_| q.s("format") == Some("jsonl")) else {
 			return Ok(());
 		};
@@ -150,6 +163,9 @@ fn open_input(path: PathBuf, q: &Query) -> Result<Context> {
 		q.s("symbol_source").map(PathBuf::from),
 		q.s("symbol_map").map(PathBuf::from),
 	)?;
+	if q.flag("prefer_atr") {
+		ctx.prefer_archive();
+	}
 	if q.cmd == "batch" {
 		ctx.reader()?;
 		ctx.images()?;
@@ -233,6 +249,17 @@ fn batch(context: &mut Option<Context>, options: &Query, out: &mut dyn Write) ->
 			let q = query.insert(Query::new(cmd.ok_or_else(bad)?, req["args"].clone(), json!(id.ok_or_else(bad)?))?);
 			if q.cmd == "schema" {
 				return stream(None, q, out);
+			}
+			q.metrics |= options.flag("metrics");
+			if options.flag("progress") {
+				q.args["progress"] = json!(true);
+			}
+			if q.cmd == "session" && q.view("") == "close" {
+				let ctx = context.as_mut().ok_or_else(|| error("SOURCE_REQUIRED", "No open session"))?;
+				batch_request(ctx, &mut recent, q, out)?;
+				*context = None;
+				recent = None;
+				return Ok(());
 			}
 			if let Some(ctx) = context {
 				return batch_request(ctx, &mut recent, q, out);

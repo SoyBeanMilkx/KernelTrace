@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FilterKind } from "../lib/types";
+import type { FilterKind, Invocation } from "../lib/types";
 import type { useTraceStore } from "../state/trace";
 
 export interface View {
@@ -8,6 +8,7 @@ export interface View {
 	filter: FilterKind;
 	query: string;
 	range?: [number, number];
+	invocation?: Invocation;
 }
 export interface Saved extends View {
 	name: string;
@@ -27,7 +28,8 @@ export function useJournal(store: Store, reveal: () => void) {
 		step: instruction.selectedStep,
 		filter: traceView.filterKind,
 		query: traceView.searchQuery,
-		range: calls.range,
+		range: calls.selection,
+		invocation: calls.invocation,
 	};
 	const valid = (v: View) => {
 		const count = session?.threads.find((t) => t.tid === v?.tid)?.step_count ?? 0;
@@ -37,6 +39,10 @@ export function useJournal(store: Store, reveal: () => void) {
 			v.step < count &&
 			typeof v.query === "string" &&
 			["all", "mem", "calls", "events", "svc"].includes(v.filter) &&
+			(!v.invocation || (Number.isSafeInteger(v.invocation.id) && Number.isSafeInteger(v.invocation.steps)
+				&& Number.isSafeInteger(v.invocation.first)
+				&& Number.isSafeInteger(v.invocation.last) && v.invocation.first >= 0 && v.invocation.first <= v.step
+				&& v.invocation.last >= v.step && v.invocation.last < count)) &&
 			(!v.range ||
 				(Array.isArray(v.range) &&
 					v.range.length === 2 &&
@@ -44,13 +50,15 @@ export function useJournal(store: Store, reveal: () => void) {
 					v.range[0] >= 0 &&
 					v.range[0] <= v.step &&
 					v.step < v.range[1] &&
-					v.range[1] <= count))
+					v.range[1] <= count &&
+					(!v.invocation || (v.range[0] >= v.invocation.first && v.range[1] <= v.invocation.last + 1))))
 		);
 	};
 	function apply(v: View, show = true) {
 		if (!valid(v)) return;
 		store.visitReference(v.tid, v.step, true);
-		calls.setRange(v.range);
+		calls.setInvocation(v.invocation);
+		calls.setSelection(v.range);
 		traceView.setFilterKind(v.filter);
 		traceView.setSearchQuery(v.query);
 		if (show) reveal();

@@ -9,7 +9,9 @@ use rustc_hash::FxHashMap;
 use serde::{Serialize, Serializer};
 use std::sync::atomic::Ordering;
 
+mod dependencies;
 mod graph;
+pub use dependencies::{Arm, Control, FlowAnalysis};
 pub use graph::{Block, Graph, Loop};
 
 fn hex<S: Serializer>(pc: &u64, serializer: S) -> std::result::Result<S::Ok, S::Error> {

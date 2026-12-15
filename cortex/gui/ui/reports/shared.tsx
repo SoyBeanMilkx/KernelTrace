@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Spinner } from "../chrome/Progress";
+import { invoke } from "../lib/invoke";
 import { save } from "@tauri-apps/plugin-dialog";
 import { ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -37,7 +38,7 @@ export function useReport<T>(request: object, visible: boolean): { data?: T; err
 export function Pending({ error }: { error?: string }) {
 	return (
 		<p role={error ? "alert" : "status"} className="report-message">
-			{error ?? "Calculating…"}
+			{error ?? <><Spinner/>Calculating…</>}
 		</p>
 	);
 }
@@ -63,7 +64,10 @@ function field(value: unknown) {
 
 export function Export({ rows, name }: { rows: object[]; name: string }) {
 	const { setStatusMessage } = useSessionPanel();
+	const [saving, setSaving] = useState(false);
 	async function write(ext: "csv" | "json") {
+		if (saving) return;
+		setSaving(true);
 		try {
 			const path = await save({ defaultPath: name + "." + ext, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
 			if (!path) return;
@@ -80,13 +84,15 @@ export function Export({ rows, name }: { rows: object[]; name: string }) {
 			setStatusMessage("Saved " + path);
 		} catch (e) {
 			setStatusMessage(String(e));
+		} finally {
+			setSaving(false);
 		}
 	}
 	return (
 		<span className="report-export">
-			<Download size={14} />
+			{saving ? <Spinner/> : <Download size={14} />}
 			{(["csv", "json"] as const).map((ext) => (
-				<button key={ext} className="text-action" disabled={!rows.length} onClick={() => void write(ext)}>
+				<button key={ext} className="text-action" disabled={saving || !rows.length} onClick={() => void write(ext)}>
 					{ext.toUpperCase()}
 				</button>
 			))}

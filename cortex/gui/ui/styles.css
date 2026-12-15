@@ -1,13 +1,17 @@
+@import "@fontsource-variable/jetbrains-mono/wght.css";
 @import "tailwindcss";
 @import "dockview-react/dist/styles/dockview.css";
 @import "./styles/theme.css";
+@import "./styles/typography.css";
 @import "./styles/fitText.css";
 @import "./styles/fields.css";
 @import "./styles/workbench.css";
 @import "./styles/inspectors.css";
+@import "./styles/taint.css";
 @import "./styles/controlFlow.css";
 @import "./styles/diff.css";
 @import "./styles/analysis.css";
 @import "./styles/reports.css";
 @import "./styles/scrollbars.css";
+@import "./styles/progress.css";
 @import "./styles/motion.css";

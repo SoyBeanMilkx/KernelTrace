@@ -8,13 +8,14 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use cortex_core::format::{
 	KT_TLV_MAPS, KT_TLV_META, KT_TLV_SUBSET, KT_TLV_SYMS, KTRACE_HEADER_SIZE, KTRACE_REC_FUNC_RETURN,
-	KTRACE_REC_LOOP_BREAK, KTRACE_REC_MEM_SNAP, KTRACE_RECORD_HDR_SIZE, KTRACE_TLV_HDR_SIZE,
+	KTRACE_REC_LOOP_BREAK, KTRACE_REC_MEM_SNAP, KTRACE_REC_VEC_REGS, KTRACE_RECORD_HDR_SIZE, KTRACE_TLV_HDR_SIZE,
 	KTRACE_TRAILER_FOOTER_SIZE,
 };
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 pub(super) use mapping::{Mapping, counts, locate, unattached};
+pub(super) use output::target;
 
 pub(super) fn thread_choices(ktr: &KtrFile, q: &Query) -> Result<Vec<u32>> {
 	let mut stream = ktr.record_stream()?;
@@ -25,7 +26,7 @@ pub(super) fn thread_choices(ktr: &KtrFile, q: &Query) -> Result<Vec<u32>> {
 			q.check()?;
 		}
 		raw += 1;
-		if !row.snapshot() && !tids.contains(&row.tid) {
+		if !row.auxiliary() && !tids.contains(&row.tid) {
 			tids.push(row.tid);
 			if tids.len() == 2 {
 				break;
@@ -47,7 +48,9 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 }
 
 pub(super) fn kind(insn: u32, flags: u16) -> &'static str {
-	if flags & KTRACE_REC_MEM_SNAP != 0 {
+	if flags & KTRACE_REC_VEC_REGS != 0 {
+		"vector"
+	} else if flags & KTRACE_REC_MEM_SNAP != 0 {
 		"snapshot"
 	} else if flags & (KTRACE_REC_FUNC_RETURN | KTRACE_REC_LOOP_BREAK) != 0 {
 		"control"
@@ -62,8 +65,12 @@ fn outside() -> Error {
 	error("OUT_OF_RANGE", "Range outside input")
 }
 
-fn corrupt(e: impl ToString, raw: u64, offset: u64) -> Error {
-	error("CORRUPT_INPUT", e).details(json!({
+fn corrupt(e: cortex_core::CortexError, raw: u64, offset: u64) -> Error {
+	let code = match e {
+		cortex_core::CortexError::UnsupportedFormat(_) => "UNSUPPORTED_FORMAT",
+		_ => "CORRUPT_INPUT",
+	};
+	error(code, e).details(json!({
 		"raw_index":raw.to_string(), "byte_offset":offset.to_string(), "last_good_offset":offset.to_string()
 	}))
 }

@@ -4,7 +4,7 @@ use cortex_core::arm64::flow::{FlowKind, classify_flow};
 use cortex_core::engine::reorder::ReorderQueue;
 use cortex_core::engine::session::accepts_snapshot;
 use cortex_core::format::reader::RecordStream;
-use cortex_core::format::{DISCONTINUITY, mark_gap};
+use cortex_core::format::{DISCONTINUITY, mark_gap, vectors::Banks};
 use cortex_core::model::Integrity;
 use std::cell::{OnceCell, RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -13,6 +13,7 @@ const STRIDE: u64 = 2048;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Header {
+	pub timestamp: u64,
 	pub tid: u32,
 	pub invocation: u32,
 	pub pc: u64,
@@ -23,12 +24,25 @@ pub(super) struct Header {
 impl Header {
 	pub fn read(bytes: &[u8]) -> Self {
 		Self {
+			timestamp: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
 			tid: u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
 			invocation: u32::from_le_bytes(bytes[36..40].try_into().unwrap()),
 			pc: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
 			insn: u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
 			flags: u16::from_le_bytes(bytes[34..36].try_into().unwrap()),
 		}
+	}
+
+	pub fn key(self) -> (u64, u64, u32) {
+		(self.timestamp, self.pc, self.invocation)
+	}
+
+	pub fn vector(self) -> bool {
+		self.flags & KTRACE_REC_VEC_REGS != 0
+	}
+
+	pub fn auxiliary(self) -> bool {
+		self.snapshot() || self.vector()
 	}
 
 	pub fn snapshot(self) -> bool {
@@ -41,10 +55,18 @@ pub(super) struct State {
 	pub next: u64,
 	pub last: Option<Header>,
 	after_svc: bool,
+	#[serde(default)]
+	banks: Banks,
 }
 
 impl State {
 	pub fn advance(&mut self, row: Header, uncertain: bool) -> Option<u64> {
+		if row.vector() {
+			if self.last?.key() != row.key() || !self.banks.accept(row.flags) {
+				return None;
+			}
+			return Some(self.next - 1);
+		}
 		if row.snapshot() {
 			let last = self.last?;
 			return (last.invocation == row.invocation
@@ -59,6 +81,7 @@ impl State {
 				&& last.pc.wrapping_add(4) == row.pc
 				&& matches!(classify_flow(last.pc, last.insn), FlowKind::Svc(_))
 		});
+		self.banks = Banks::default();
 		self.last = Some(row);
 		self.next += 1;
 		Some(self.next - 1)
@@ -91,7 +114,7 @@ impl Thread {
 	}
 
 	fn record(&mut self, row: Header, raw: u64, step: u64, words: u32) {
-		if step < self.first {
+		if row.vector() || step < self.first {
 			return;
 		}
 		if row.snapshot() {
@@ -132,18 +155,24 @@ struct Links {
 	seen: u64,
 	high: u64,
 	snapshots: u64,
+	vectors: u64,
 	attached: u64,
 	unattached: Vec<u64>,
 	instructions: u64,
 }
 
 impl Links {
-	fn add(&mut self, row: Header, raw: u64, words: u32, uncertain: bool, view: View) {
+	fn add(&mut self, row: Header, raw: u64, words: u32, uncertain: bool, view: View) -> cortex_core::Result<bool> {
 		let thread = self.threads.entry(row.tid).or_default();
 		let step = thread.state.advance(row, uncertain);
+		if row.vector() && step.is_none() {
+			return Err(cortex_core::CortexError::InvalidFormat(format!("Invalid Q/V association at raw record {raw}")));
+		}
 		self.seen += 1;
 		if let View::Counts(group) = view {
-			if row.snapshot() {
+			if row.vector() {
+				self.vectors += 1;
+			} else if row.snapshot() {
 				self.snapshots += 1;
 				if step.is_some() {
 					self.attached += 1;
@@ -153,30 +182,31 @@ impl Links {
 			} else {
 				self.instructions += u64::from(kind(row.insn, row.flags) == "instruction");
 			}
-			return;
+			return Ok(true);
 		}
 		if matches!(view, View::Steps(_)) {
 			if let Some(step) = step {
 				thread.record(row, raw, step, words);
 			}
-			return;
+			return Ok(true);
 		}
 		self.high = self.high.max(raw);
 		if raw < self.first {
 			thread.last_run = None;
-			return;
+			return Ok(true);
 		}
-		if !row.snapshot()
+		if !row.auxiliary()
 			&& let Some(step) = step {
 			if let Some((start, first)) = thread.last_run
 				&& first + (step - start) == raw
 				&& let Some(run) = self.by_raw.get_mut(&first) {
 				run.0 = raw;
-				return;
+				return Ok(true);
 			}
 			thread.last_run = Some((step, raw));
 		}
 		self.by_raw.insert(raw, (raw, step));
+		Ok(true)
 	}
 
 	fn retain_from(&mut self, first: u64) {
@@ -204,7 +234,7 @@ pub(super) struct Scan {
 	reader: RecordStream,
 	order: ReorderQueue<(Header, u64, u32)>,
 	offsets: BTreeMap<u64, u64>,
-	corrupt: Option<String>,
+	corrupt: Option<Error>,
 	view: View,
 	raw: u64,
 	links: Links,
@@ -249,7 +279,7 @@ impl Scan {
 		}
 		let offset = self.reader.position();
 		if let Some(e) = &self.corrupt {
-			return Err(corrupt(e, self.raw, offset));
+			return Err(e.clone());
 		}
 		if matches!(self.view, View::Steps(_)) && self.raw.is_multiple_of(STRIDE) {
 			self.offsets.insert(self.raw / STRIDE, offset);
@@ -257,28 +287,28 @@ impl Scan {
 		let item = self
 			.reader
 			.read_record(|bytes, mask| {
-				(Header::read(bytes), u64::from_le_bytes(bytes[..8].try_into().unwrap()), mask)
+				(Header::read(bytes), mask)
 			})
 			.map_err(|e| {
-				self.corrupt = Some(e.to_string());
-				corrupt(e, self.raw, offset)
+				let err = corrupt(e, self.raw, offset);
+				self.corrupt = Some(err.clone());
+				err
 			})?;
-		let mut emit = |(header, raw, words)| {
-			self.links.add(header, raw, words, self.uncertain, self.view);
-			Ok(true)
-		};
-		if let Some((header, stamp, mask)) = item {
+		let mut emit = |(header, raw, words)| self.links.add(header, raw, words, self.uncertain, self.view);
+		if let Some((header, mask)) = item {
 			if let View::Counts(group) = self.view {
 				if group.is_some_and(|key| key != (header.tid, header.invocation)) {
-					return Err(corrupt("Record in wrong output group", self.raw, offset));
+					let err = cortex_core::CortexError::InvalidFormat("Record in wrong output group".into());
+					return Err(corrupt(err, self.raw, offset));
 				}
 				let len = header.insn;
 				if header.snapshot() && (!(1..=256).contains(&len) || mask != (1u64 << len.div_ceil(8)) - 1) {
-					return Err(corrupt(format!("Invalid snapshot length={len}, reg_mask=0x{mask:016x}"), self.raw, offset));
+					let err = cortex_core::CortexError::InvalidFormat(format!("Invalid snapshot length={len}, reg_mask=0x{mask:016x}"));
+					return Err(corrupt(err, self.raw, offset));
 				}
 			}
 			if !matches!(self.view, View::Steps(Some(tid)) if tid != header.tid) {
-				self.order.push_keyed(header.tid, stamp, (header, self.raw, mask.count_ones()), &mut emit)?;
+				self.order.push_keyed(header.tid, header.timestamp, (header, self.raw, mask.count_ones()), &mut emit)?;
 			}
 			self.raw += 1;
 		} else {
@@ -474,9 +504,9 @@ fn count_records(ktr: &KtrFile, q: &Query, group: Option<(u32, u32)>) -> Result<
 	Ok(scan.links)
 }
 
-pub(super) fn verify(ktr: &KtrFile, q: &Query, group: (u32, u32)) -> Result<(u64, u64, u64)> {
+pub(super) fn verify(ktr: &KtrFile, q: &Query, group: (u32, u32)) -> Result<(u64, u64, u64, u64)> {
 	let links = count_records(ktr, q, Some(group))?;
-	Ok((links.seen - links.snapshots, links.snapshots, links.snapshots - links.attached))
+	Ok((links.seen - links.snapshots - links.vectors, links.vectors, links.snapshots, links.snapshots - links.attached))
 }
 
 fn measure<'a>(ctx: &'a Context, q: &Query) -> Result<&'a (Value, Vec<u64>)> {
@@ -489,6 +519,7 @@ fn measure<'a>(ctx: &'a Context, q: &Query) -> Result<&'a (Value, Vec<u64>)> {
 	let data = json!({
 		"raw_records":links.seen.to_string(),
 		"non_snapshot_records":(links.seen - links.snapshots).to_string(),
+		"vector_records":links.vectors.to_string(),
 		"snapshots":links.snapshots.to_string(),
 		"attached_snapshots":links.attached.to_string(),
 		"unattached_snapshots":(links.snapshots - links.attached).to_string(),
@@ -499,7 +530,7 @@ fn measure<'a>(ctx: &'a Context, q: &Query) -> Result<&'a (Value, Vec<u64>)> {
 
 pub(in crate::api) fn counts(ctx: &Context, q: &Query) -> Result<Value> {
 	if !ctx.is_ktr() || q.flag("fast") {
-		return Ok(json!({"raw_records":null, "non_snapshot_records":null, "snapshots":null,
+		return Ok(json!({"raw_records":null, "non_snapshot_records":null, "vector_records":null, "snapshots":null,
 			"attached_snapshots":null, "unattached_snapshots":null, "instruction_steps":null}));
 	}
 	Ok(measure(ctx, q)?.0.clone())

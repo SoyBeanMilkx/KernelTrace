@@ -1,5 +1,6 @@
+import { Spinner } from "../chrome/Progress";
 import { FitButton } from "../chrome/FitText";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "../lib/invoke";
 import { useEffect, useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
 import { chooseTracePath, closeKtrFile, openTraceFile } from "../lib/client";
@@ -108,7 +109,7 @@ export function TraceDiff({ base, initialTid, visible, onHide, onEnd, onReplace,
 			</label>
 			{(error || (rightStatus?.done && !rightStatus.error && (!a || !b))) &&
 				<p className="diff-error" role="alert">{error || "Choose a valid step range on both sides."}</p>}
-			{busy && <div className="diff-job"><span role="status">{busy} {progress}</span>
+			{busy && <div className="diff-job"><span role="status"><Spinner/>{busy} {progress}</span>
 				{token.current !== null && <md-text-button onClick={() => { cancel(); setBusy(""); }}>Cancel scan</md-text-button>}</div>}
 			{result && ranking && <div className="diff-views segments" role="group" aria-label="Comparison results">
 				<FitButton type="button" aria-pressed={resultView === "path"} onClick={() => setResultView("path")}>Path difference</FitButton>

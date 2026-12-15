@@ -50,6 +50,9 @@ export interface Capture {
 	result_flags: number | null;
 	written_bytes: number | null;
 	dropped_snap: number | null;
+	snap_read_errors?: number | null;
+	vec_missing?: string | null;
+	vector_coverage?: "partial" | "disabled" | "no_reported_gaps" | "unknown";
 	accounting: { produced_bytes: number; slot_failures: number; record_errors: number; loop_breaks: number; stop_reason: number } | null;
 	subset: { steps: number; limited: boolean; cntfrq: number | null; cfg_flags: number | null; source_integrity: Integrity } | null;
 }
@@ -65,7 +68,6 @@ export interface TraceSessionInfo {
 	file_bytes: number;
 	ranges: VaRange[];
 	threads: ThreadSummary[];
-	is_demo: boolean;
 	meta?: TrailerMetaInfo | null;
 	map_count?: number;
 	sym_libs?: SymbolLibInfo[];
@@ -110,6 +112,7 @@ export interface TraceStep {
 	depth: number;
 	call_id: number;
 	regs: HexWord[];
+	vectors_before?: (HexWord | null)[];
 	deltas: RegDelta[];
 	mem: MemAccess[];
 	svc: SvcInfo | null;
@@ -159,46 +162,36 @@ export function callParent(node: CallNode) {
 	return node.folded_branch ? node.folded_branch.parent_id : node.parent_id;
 }
 
-export interface CallEdge {
-	from_id: number;
-	to_id: number;
-	count: number;
-	is_external: boolean;
-}
-
-export interface CallGraph {
-	nodes: CallNode[];
-	edges: CallEdge[];
-}
-
 export type LoadPhase = "parsing" | "restoring";
 
 export interface IndexStatus {
 	phase: LoadPhase;
 	threads: ThreadSummary[];
+	clocks: Record<number, boolean>;
 	indexed_bytes: number;
 	done: boolean;
 	error: string | null;
 }
 
+export interface Invocation {
+	id: number;
+	first: number;
+	last: number;
+	steps: number;
+}
+
 export type StringSource = "trace" | "so";
-export type TraceString = { address: string; text: string; history?: { occurrences: number; last_step: number; until: number | null; confidence: Confidence } | null } & (
+export type TraceString = { invocation_id?: number | null; address: string; text: string; history?: { occurrences: number; last_step: number; until: number | null; confidence: Confidence } | null } & (
 	{ step: number; tid: number; offset: null } | { step: null; tid: null; offset: string }
 );
-
-export interface MemorySegment {
-	label: string;
-	base: bigint;
-	bytes: number[];
-	soImage?: boolean;
-}
 
 export interface MemoryByte {
 	value: number | null;
 	lastStep: number | null;
 	kind: AccessKind | "static";
 	confidence: Confidence;
-	effect?: boolean;
+	evidence?: "access" | "modeled" | "lifetime" | "conflicting";
+	validity?: "known" | "stale" | "boundary" | "unknown";
 	reason?: string | null;
 	staleSince?: number | null;
 }
@@ -218,10 +211,7 @@ export interface MemoryHighlight {
 
 export interface LoadedWorkspace {
 	session: TraceSessionInfo;
-	stepsByTid: Record<number, TraceStep[]>;
-	callGraphsByTid: Record<number, CallGraph>;
-	memorySegments: MemorySegment[];
-	file?: { id: number; archiveVersion?: number };
+	file: { id: number; archiveVersion?: number };
 }
 
 export type FilterKind = "all" | "calls" | "mem" | "svc" | "events";
@@ -229,8 +219,21 @@ export type MemorySearchMode = "addr" | "hex" | "text";
 export type PanelId = "calltree" | "trace" | "callgraph" | "controlflow" | "registers" | "memory" | "strings" | "profiler" | "timeline" | "compare" | "diagnostics" | "journal";
 
 export type InspectionTarget = { call: number } | { svc: number };
-export interface InspectionValue { text: string; raw: string | null; is_address: boolean }
+export interface InspectionValue {
+	text: string;
+	raw: string | null;
+	is_address: boolean;
+	type_name?: string;
+	file?: { step: number; path: string | null };
+}
+export interface JniLink {
+	step: number;
+	method: string;
+	argument: string;
+	detail: string | null;
+}
 export interface Inspection {
+	jni?: { method: string; inputs: JniLink[]; uses: JniLink[] };
 	arguments: { name: string; value: InspectionValue }[];
 	result: InspectionValue;
 	typed: boolean;

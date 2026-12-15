@@ -31,7 +31,24 @@ fn thread_id(q: &Query) -> Result<u32> {
 	q.n("tid").ok_or_else(|| invalid("--tid is required"))
 }
 
-fn node(index: &TraceIndex, tid: u32, id: u32) -> Result<&CallNode> {
+pub(super) fn length(index: &TraceIndex, tid: u32) -> Result<u64> {
+	index
+		.status()
+		.threads
+		.into_iter()
+		.find(|t| t.tid == tid)
+		.map(|t| t.step_count)
+		.ok_or_else(|| error("NOT_FOUND", "Unknown thread").details(json!({"tid":tid})))
+}
+
+pub(super) fn anchor(index: &TraceIndex, q: &Query) -> Result<(u32, u64)> {
+	let tid = thread_id(q)?;
+	let step = q.u("step").ok_or_else(|| invalid("--step is required"))?;
+	check_step(tid, step, length(index, tid)?, None)?;
+	Ok((tid, step))
+}
+
+pub(super) fn node(index: &TraceIndex, tid: u32, id: u32) -> Result<&CallNode> {
 	index
 		.nodes(tid)?
 		.get(id as usize)

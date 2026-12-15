@@ -1,3 +1,4 @@
+import { LoadingOverlay } from "../chrome/Progress";
 import { KeyboardEvent, ReactNode, Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ScrollRail } from "./ScrollRail";
 
@@ -26,10 +27,11 @@ interface Props<T> {
 }
 
 export function ContinuousList<T>({ ref, source, rowHeight, reveal, revealKey, resumeKey, alignRevealToTop = false, label, render, onKey, fitWidth }: Props<T>) {
+	const { load } = source;
 	const viewport = useRef<HTMLDivElement>(null);
 	const [height, setHeight] = useState(0);
 	const [position, setPosition] = useState(0);
-	const [loaded, setLoaded] = useState<{ source: RowSource<T>; start: number; rows: T[] }>();
+	const [loaded, setLoaded] = useState<{ load: typeof load; start: number; rows: T[] }>();
 	const [error, setError] = useState("");
 	useLayoutEffect(() => {
 		const el = viewport.current!;
@@ -46,15 +48,15 @@ export function ContinuousList<T>({ ref, source, rowHeight, reveal, revealKey, r
 	const length = Math.min(source.count, block + 128 + Math.ceil(visibleCount / 16) * 16 + 32) - start;
 	const scroll = useCallback((n: number) => setPosition(Math.max(0, Math.min(n, max))), [max]);
 	const restored = useRef<string | undefined>(undefined);
-	const navigation = useRef<{ source: RowSource<T>; reveal?: number; key?: number } | null>(null);
+	const navigation = useRef<{ load: typeof load; reveal?: number; key?: number } | null>(null);
 	useLayoutEffect(() => {
 		if (!height) return;
 		const previous = navigation.current;
-		if (previous?.source === source && previous.reveal === reveal && previous.key === revealKey) {
+		if ((!resumeKey || !source.count || restored.current === resumeKey) && previous?.load === load && previous.reveal === reveal && previous.key === revealKey) {
 			setPosition(p => Math.min(p, max));
 			return;
 		}
-		navigation.current = { source, reveal, key: revealKey };
+		navigation.current = { load, reveal, key: revealKey };
 		if (resumeKey && source.count && restored.current !== resumeKey) {
 			restored.current = resumeKey;
 			try {
@@ -66,7 +68,7 @@ export function ContinuousList<T>({ ref, source, rowHeight, reveal, revealKey, r
 			} catch { /* Ignore invalid scroll state. */ }
 		}
 		setPosition(p => {
-			const current = previous?.source === source ? Math.min(p, max) : 0;
+			const current = previous?.load === load ? Math.min(p, max) : 0;
 			if (reveal === undefined || reveal < 0 || reveal >= source.count) return current;
 			const target = reveal * rowHeight;
 			if (alignRevealToTop || target < current) return Math.min(target, max);
@@ -85,16 +87,18 @@ export function ContinuousList<T>({ ref, source, rowHeight, reveal, revealKey, r
 		return () => { clearTimeout(timer); window.removeEventListener("pagehide",save); };
 	}, [resumeKey, height, source.count, reveal, top]);
 	const ready = height > 0;
+	const available = loaded?.load === load ? loaded : null;
 	useEffect(() => {
 		let active = true;
 		setError("");
-		if (length > 0 && ready) {
-			void source.load(start, length).then((rows) => {
-				if (active) setLoaded({ source, start, rows });
+		const cached = available?.start === start ? available.rows : [];
+		if (ready && length > cached.length) {
+			void load(start + cached.length, length - cached.length).then((rows) => {
+				if (active) setLoaded({ load, start, rows: cached.length ? cached.concat(rows) : rows });
 			}, (err) => { if (active) setError(String(err)); });
 		}
 		return () => { active = false; };
-	}, [source, start, length, ready]);
+	}, [load, start, length, ready]);
 	useEffect(() => {
 		const el = viewport.current!.parentElement!;
 		function wheel(event: WheelEvent) {
@@ -106,7 +110,6 @@ export function ContinuousList<T>({ ref, source, rowHeight, reveal, revealKey, r
 		el.addEventListener("wheel", wheel, { passive: false });
 		return () => el.removeEventListener("wheel", wheel);
 	}, [max, height, rowHeight]);
-	const available = loaded?.source === source ? loaded : null;
 	useImperativeHandle(ref, () => ({
 		firstVisibleRow: () => available?.rows[first - available.start],
 		rowAt: ordinal => available?.rows[ordinal - available.start],
@@ -132,7 +135,8 @@ export function ContinuousList<T>({ ref, source, rowHeight, reveal, revealKey, r
 	return <div className="relative flex min-h-0 flex-1">
 		<div role="list" aria-label={label} ref={viewport} tabIndex={0} onKeyDown={keys} className="relative min-w-0 flex-1 select-text overflow-x-auto overflow-y-hidden outline-none">
 			{available && <div className={`list-content ${fitWidth ? "w-full" : "min-w-full w-max"}`} style={{ transform: `translateY(${(items.length ? firstRendered * rowHeight - top : 0)}px)` }}>{items}</div>}
-			{error && <div role="alert" className="p-3 text-xs text-error">{error}</div>}
+			{ready && length > 0 && !items.length && !error && available?.start !== start && <LoadingOverlay label="Loading rows…"/>}
+			{error && <div role="alert" className="p-3 text-ui text-error">{error}</div>}
 		</div>
 		{height > 0 && max > 0 && <ScrollRail label={label} height={height} fraction={height / (max + height)} position={top / max}
 			value={Math.round(top)} max={max} onKeyDown={keys} onScrub={fraction => scroll(fraction * max)} />}

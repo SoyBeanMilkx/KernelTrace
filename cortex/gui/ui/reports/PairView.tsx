@@ -1,4 +1,5 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Spinner } from "../chrome/Progress";
+import { Channel, invoke } from "../lib/invoke";
 import { useEffect, useRef, useState } from "react";
 import { useControlFlowCache } from "../controlFlow/workspace";
 import { PathResult } from "../diff/DiffResults";
@@ -85,7 +86,7 @@ export function PairView({ left, right }: { left: CallNode; right: CallNode }) {
 						Stop
 					</button>
 				)}
-				<span role="status">{hasBody ? status : "No recorded body for one or both calls"}</span>
+				<span role="status">{busy && <Spinner/>}{hasBody ? status : "No recorded body for one or both calls"}</span>
 			</div>
 			{diff && (
 				<PathResult

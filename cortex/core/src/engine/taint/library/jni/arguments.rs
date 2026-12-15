@@ -12,16 +12,16 @@ fn signature(name: &str, r: &Registers, ev: &Evidence) -> Option<Vec<Argument>> 
 	let lookup =
 		if name.starts_with("CallStatic") { "JNIEnv::GetStaticMethodID" } else { "JNIEnv::GetMethodID" };
 	let data = ev.index.workspace().ok()?;
-	let (site, c) = data
+	let (site, c, _) = data
 		.calls
 		.jni_calls_before(ev.tid, ev.step)
-		.filter(|(_, c)| {
+		.filter(|(_, c, label)| {
 			c.invocation_id == ev.entry.invocation
-				&& c.name == lookup
+				&& *label == lookup
 				&& c.args[0] == r[0]
 				&& c.ret_val == Some(r[2])
 		})
-		.max_by_key(|(s, _)| *s)?;
+		.max_by_key(|(s, _, _)| *s)?;
 	let row = ev.index.rows(ev.tid, site, 1, None).ok()?.pop()?;
 	let base = c.args[3];
 	let mut sig = Vec::new();

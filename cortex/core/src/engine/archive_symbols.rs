@@ -12,10 +12,12 @@ use crate::model::TraceSessionInfo;
 
 const KSYM: Key = (u32::MAX, u32::MAX, 1);
 const MAIN: Key = (u32::MAX, u32::MAX, 2);
+const SUPPLEMENTS: Key = (u32::MAX, u32::MAX, 4);
 
 pub(super) struct ArchiveSymbols {
 	pub embedded: Option<SymbolStore>,
 	pub main: Option<MainSoSymbols>,
+	pub supplements: SymbolStore,
 	pub bound: Vec<Vec<u8>>,
 }
 
@@ -80,7 +82,25 @@ impl ArchiveSymbols {
 				..MainSoSymbols::default()
 			})
 		})?;
-		Ok(Self { embedded, main, bound: Vec::new() })
+		let supplements = load(flows, SUPPLEMENTS, |decoder| {
+			let saved: Vec<(String, u64, Vec<SymbolEntry>)> =
+				options().deserialize_from(decoder).map_err(|_| invalid())?;
+			let mut store = SymbolStore::default();
+			for (name, size, entries) in saved {
+				if entries.is_empty() || entries.windows(2).any(|w| w[0].offset >= w[1].offset)
+					|| store.get(&name).is_some() {
+					return Err(invalid());
+				}
+				let mut table = KsymTable::from_entries(name, entries);
+				table.src_size = size;
+				if embedded.as_ref().and_then(|s| s.get(&table.so_name)).is_some_and(|old| !table.covers(old)) {
+					return Err(invalid());
+				}
+				store.insert(table);
+			}
+			Ok(store)
+		})?.unwrap_or_default();
+		Ok(Self { embedded, main, supplements, bound: Vec::new() })
 	}
 }
 
@@ -99,11 +119,18 @@ pub(super) fn pack(
 	replacement: Option<&MainSoSymbols>,
 	cancelled: &AtomicBool,
 ) -> io::Result<Attachments> {
-	let (blobs, main) = match source {
-		Source::Ktr(ktr) => (&ktr.trailer.raw_sym_blobs, ktr.main_so.as_ref()),
-		Source::Atr(archive) => (&archive.symbols.bound, None),
+	let (blobs, main, supplements) = match source {
+		Source::Ktr(ktr) => (&ktr.trailer.raw_sym_blobs, ktr.main_so.as_ref(), &ktr.supplements),
+		Source::Atr(archive) => (&archive.symbols.bound, None, &archive.symbols.supplements),
 	};
 	let mut records = Attachments::new();
+	if !supplements.is_empty() {
+		let mut tables: Vec<_> = supplements.tables().map(|t| (&t.so_name, t.src_size, t.entries())).collect();
+		tables.sort_by_key(|t| t.0);
+		records.insert(SUPPLEMENTS, compress(|encoder| {
+			options().serialize_into(encoder, &tables).map_err(io::Error::other)
+		})?);
+	}
 	if !blobs.is_empty() {
 		let bytes = compress(|encoder| {
 			let mut remaining = MAX_GRAPH;

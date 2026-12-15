@@ -129,6 +129,9 @@ pub(super) fn dispatch(
 				let symbol = node.name.rsplit('!').next().unwrap_or(&node.name);
 				symbol == name
 					|| symbol == format!("{}::{name}", kind.prefix())
+					|| symbol.rsplit_once("::").is_some_and(|(class, method)| {
+						method == name && (class.starts_with("art::JNI<") || class == "art::CheckJNI" || class == "art::JavaVMExt")
+					})
 					|| (symbol.contains("3JNI")
 						|| symbol.contains("8CheckJNI")
 						|| symbol.contains("JavaVM"))

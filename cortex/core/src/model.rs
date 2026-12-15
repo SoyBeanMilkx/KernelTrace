@@ -57,6 +57,10 @@ pub struct Capture {
 	pub result_flags: Option<u32>,
 	pub written_bytes: Option<u64>,
 	pub dropped_snap: Option<u64>,
+	#[serde(skip)]
+	pub snap_read_errors: Option<u32>,
+	#[serde(skip)]
+	pub vec_missing: Option<u64>,
 	pub accounting: Option<Accounting>,
 	pub subset: Option<Subset>,
 }
@@ -180,6 +184,8 @@ pub struct TraceStep {
 	pub depth: u16,
 	pub call_id: u32,
 	pub regs: Vec<u64>,
+	#[serde(skip)]
+	pub vectors: Option<std::sync::Arc<crate::format::vectors::VectorState>>,
 	pub deltas: Vec<RegDelta>,
 	pub mem: Vec<MemAccess>,
 	pub svc: Option<SvcInfo>,

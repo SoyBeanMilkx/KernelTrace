@@ -1,4 +1,7 @@
 use std::collections::HashMap;
+use std::sync::Arc;
+use crate::format::vectors::{Tracker, VectorState};
+use crate::error::Result;
 
 use crate::arm64::flow::{FlowKind, classify_flow};
 use crate::arm64::mem::decode_mem_accesses;
@@ -22,6 +25,7 @@ pub struct ReplayedStep {
 	pub flow: FlowKind,
 	pub mnemonic: String,
 	pub operands: String,
+	pub vectors: Option<Arc<VectorState>>,
 	pub pre_regs: [u64; KTRACE_REG_COUNT],
 	pub post_regs: Option<[u64; KTRACE_REG_COUNT]>,
 	pub next_pc: Option<u64>,
@@ -45,6 +49,7 @@ struct ThreadReplay {
 	has_regs: bool,
 	last_inv: u32,
 	pending: Option<PendingRecord>,
+	vectors: Tracker,
 }
 
 impl Default for ThreadReplay {
@@ -55,6 +60,7 @@ impl Default for ThreadReplay {
 			has_regs: false,
 			last_inv: 0,
 			pending: None,
+			vectors: Tracker::default(),
 		}
 	}
 }
@@ -79,8 +85,13 @@ impl ReplayEngine {
 		}
 	}
 
-	pub fn push(&mut self, mut raw: RawRecord) -> Option<ReplayedStep> {
+	pub fn push(&mut self, mut raw: RawRecord) -> Result<Option<ReplayedStep>> {
 		let state = self.threads.entry(raw.tid).or_default();
+		let key = (raw.timestamp, raw.pc, raw.invocation_id);
+		if raw.flags & crate::format::KTRACE_REC_VEC_REGS != 0 {
+			state.vectors.apply(key, raw.flags, raw.insn, raw.reg_mask, raw.reg_slice())?;
+			return Ok(None);
+		}
 		if (raw.flags & KTRACE_REC_MEM_SNAP) != 0 {
 			if let Some(prev) = state.pending.as_mut()
 				&& can_attach_snap(prev, &raw)
@@ -91,7 +102,7 @@ impl ReplayEngine {
 					raw.reg_slice(),
 				));
 			}
-			return None;
+			return Ok(None);
 		}
 
 		let mut cur_regs = if !state.has_regs
@@ -123,6 +134,7 @@ impl ReplayEngine {
 				&& raw.pc == prev.raw.pc.wrapping_add(4);
 			Some(finalize_step(
 				prev,
+				state.vectors.state.clone(),
 				post,
 				next_pc,
 				next_flags,
@@ -132,6 +144,7 @@ impl ReplayEngine {
 			None
 		};
 
+		state.vectors.begin(key, raw.flags);
 		state.pending = Some(PendingRecord {
 			step: cur_step,
 			raw,
@@ -140,7 +153,7 @@ impl ReplayEngine {
 			after_svc,
 		});
 
-		finished
+		Ok(finished)
 	}
 
 	pub fn flush(&mut self) -> Vec<ReplayedStep> {
@@ -151,7 +164,7 @@ impl ReplayEngine {
 			if let Some(mut st) = self.threads.remove(&tid)
 				&& let Some(prev) = st.pending.take()
 			{
-				out.push(finalize_step(prev, None, None, 0, self.disassemble));
+				out.push(finalize_step(prev, st.vectors.state, None, None, 0, self.disassemble));
 			}
 		}
 		out
@@ -187,6 +200,7 @@ fn compute_deltas(pre: &[u64; KTRACE_REG_COUNT], post: &[u64; KTRACE_REG_COUNT])
 
 fn finalize_step(
 	prev: PendingRecord,
+	vectors: Option<Arc<VectorState>>,
 	post: Option<&[u64; KTRACE_REG_COUNT]>,
 	next_pc: Option<u64>,
 	next_flags: u16,
@@ -219,6 +233,7 @@ fn finalize_step(
 		flow,
 		mnemonic,
 		operands,
+		vectors,
 		pre_regs: prev.regs,
 		post_regs: post.copied(),
 		next_pc,

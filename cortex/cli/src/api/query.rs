@@ -13,6 +13,9 @@ pub(super) struct Query {
 	pub id: Value,
 	pub scope: Value,
 	pub deadline: Option<Instant>,
+	pub started: Instant,
+	pub metrics: bool,
+	pub row_time: std::cell::Cell<Duration>,
 }
 
 pub(super) fn number(v: &Value) -> Option<u64> {
@@ -23,6 +26,15 @@ pub(super) fn number(v: &Value) -> Option<u64> {
 		return s.parse().ok();
 	}
 	v.as_u64()
+}
+
+pub(super) fn register(name: &str) -> Result<usize> {
+	match name.to_ascii_uppercase().as_str() {
+		"X29" => Ok(29),
+		"X30" => Ok(30),
+		name => cortex_core::arm64::REG_NAMES.iter().position(|&s| s == name)
+			.ok_or_else(|| invalid("Unknown register")),
+	}
 }
 
 fn decimal(s: &str) -> bool {
@@ -130,13 +142,37 @@ pub(super) fn parse(cmd: &str, args: &[String]) -> Result<(Option<PathBuf>, Valu
 	Ok((path, options))
 }
 
+pub(super) struct Workload {
+	min: u64,
+	min_self: u64,
+	own: bool,
+	desc: bool,
+}
+
+impl Workload {
+	pub fn new(q: &Query, default: &str) -> Self {
+		Self {
+			min: q.u("min_steps").unwrap_or(0),
+			min_self: q.u("min_self_steps").unwrap_or(0),
+			own: q.s("sort_by").unwrap_or(default) == "self_steps",
+			desc: q.s("direction") != Some("asc"),
+		}
+	}
+
+	pub fn keep(&self, total: u64, own: u64) -> bool {
+		total >= self.min && own >= self.min_self
+	}
+
+	pub fn rank(&self, total: u64, own: u64) -> u64 {
+		let value = if self.own { own } else { total };
+		if self.desc { !value } else { value }
+	}
+}
+
 impl Query {
 	pub fn new(cmd: &str, mut args: Value, id: Value) -> Result<Self> {
 		let batch = !id.is_null();
 		let views = spec::views(cmd)?;
-		if batch && !spec::batch_allowed(cmd) {
-			return Err(invalid("Batch requests must be read-only"));
-		}
 		let obj = args
 			.as_object_mut()
 			.ok_or_else(|| error("INVALID_REQUEST", "args must be an object"))?;
@@ -168,9 +204,20 @@ impl Query {
 		}
 		let view = obj.get(select).and_then(Value::as_str).unwrap_or("").to_owned();
 		let shape = spec::shape(cmd, &view)?;
+		let writes = spec::writes(cmd, &view);
+		if batch && (cmd == "batch" || writes) {
+			return Err(invalid("Batch requests must be read-only"));
+		}
+		if writes && obj.get("format").is_some_and(|v| v != "json") {
+			return Err(invalid("Write operations require JSON format"));
+		}
+		if matches!(cmd, "references" | "taint") {
+			let before = view == "definitions";
+			obj.entry("at").or_insert(json!(if before { "before" } else { "after" }));
+		}
 		for (key, v) in obj.iter_mut() {
 			let input = batch && cmd != "schema" && key == "input";
-			if (!input && !shape.allows(cmd, &view, key)) || batch && in_set("symbol_source symbol_map so", key) {
+			if (!input && !shape.allows(cmd, &view, key)) || batch && in_set("symbol_source symbol_map so prefer_atr", key) {
 				return Err(invalid(format!("Invalid {cmd} option --{}", key.replace('_', "-"))));
 			}
 			*v = normalized(cmd, key, v.take(), !batch)?;
@@ -207,10 +254,17 @@ impl Query {
 		if obj.contains_key("address") && in_set(shape.options, "address_mode") {
 			obj.entry("address_mode").or_insert(json!("auto"));
 		}
+		if cmd == "strings" && obj.contains_key("call") {
+			obj.entry("scope").or_insert(json!("subtree"));
+		}
+		if cmd == "calls" && obj.get("sort_by").is_some_and(|s| s != "start") {
+			obj.entry("direction").or_insert(json!("desc"));
+		}
 		let mut scope = args.clone();
 		scope.as_object_mut().unwrap().retain(|k, _| {
-			!in_set("format page_size max_bytes cursor timeout_ms input so other symbol_source symbol_map", k)
-				&& !(cmd == "search" && k == "scan_steps")
+			!(in_set("format page_size max_bytes cursor timeout_ms input so other symbol_source symbol_map metrics progress prefer_atr", k)
+				|| cmd == "notes" && writes && in_set("text name", k)
+				|| cmd == "search" && k == "scan_steps")
 		});
 		let key = Self::filter_key(cmd, &scope)?;
 		let limit = args["page_size"].as_u64().unwrap_or(100) as usize;
@@ -219,6 +273,9 @@ impl Query {
 			.as_u64()
 			.map(|ms| Instant::now() + Duration::from_millis(ms));
 		let q = Self {
+			started: Instant::now(),
+			metrics: args["metrics"] == true,
+			row_time: Default::default(),
 			cmd: cmd.into(),
 			args,
 			id,
@@ -250,9 +307,36 @@ impl Query {
 		if has("address_mode") && !has("address") {
 			return Err(invalid("--address-mode requires --address"));
 		}
-		if self.fold_address() && let (Some(start), Some(length)) = (self.u("address"), self.u("length"))
+		if cmd == "taint" {
+			if has("expand") && !has("group_by") {
+				return Err(invalid("--expand requires --group-by call"));
+			}
+			if has("reg") == has("address") || has("address") != has("length") || has("address") && has("width") {
+				return Err(invalid("Select --reg [--width 4|8] or --address with --length"));
+			}
+			if !matches!(self.n("width"), None | Some(4 | 8)) {
+				return Err(invalid("Register width must be 4 or 8 bytes"));
+			}
+			if let (Some(addr), Some(len)) = (self.u("address"), self.u("length"))
+				&& (len > 65536 || addr.checked_add(len - 1).is_none()) {
+				return Err(error("OUT_OF_RANGE", "Expected a valid range of 1 to 65536 bytes"));
+			}
+		}
+		if cmd == "notes" && matches!(view, "annotate" | "rename") {
+			let key = if view == "rename" { "name" } else { "text" };
+			if self.flag("clear") == has(key) || self.s(key).is_some_and(|s| s.trim().is_empty()) {
+				return Err(invalid(format!("Specify --{key} with a nonblank value or --clear")));
+			}
+		}
+		if has("address_mode") && self.fold_address() && let (Some(start), Some(length)) = (self.u("address"), self.u("length"))
 			&& length - 1 > cortex_core::engine::memory::address::MASK - start {
 			return Err(error("OUT_OF_RANGE", "Address range crosses a top-byte boundary. Use --address-mode exact for raw addresses"));
+		}
+		if has("exact") && !has("text") {
+			return Err(invalid("--exact requires --text"));
+		}
+		if cmd == "session" && view == "close" && self.id.is_null() {
+			return Err(invalid("Closing a session requires batch"));
 		}
 		if has("scope") && !has("call left_call right_call") {
 			return Err(invalid("--scope requires a call selection"));
@@ -341,7 +425,7 @@ impl Query {
 		match self.view("") {
 			"maps" => "path",
 			"marks" => "note",
-			"dynamic" | "static" => "text",
+			"dynamic" | "summary" | "static" => "text",
 			_ => "name",
 		}
 	}

@@ -39,7 +39,6 @@ export function applyTheme(seed: string) {
 	const neutral = scheme.neutralVariantPalette;
 	set("--color-muted", neutral.tone(36));
 	set("--color-dim", neutral.tone(43));
-	set("--color-rule", neutral.tone(92));
 	set("--color-unobserved", neutral.tone(66));
 	const primary = scheme.primaryPalette;
 	const secondary = scheme.secondaryPalette;

@@ -96,10 +96,10 @@ export function StringReader({ row, query, onClose }: ReaderProps) {
 			<div className="reader-meta">
 				<SelectableAction title="Show full string in Memory" className="reader-address" onClick={() => showMemory(true)}>{row.address}</SelectableAction>
 				{row.step === null ? <span>{workspace.session.module_name}+{row.offset}</span>
-					: <><span>Step {row.step.toLocaleString()}</span><span>T{row.tid}</span></>}<span>{byteLength.toLocaleString()} B</span>
+					: <><span>First #{row.step.toLocaleString()}</span><span>T{row.tid}</span>{row.invocation_id != null && <span>Invocation #{row.invocation_id}</span>}</>}<span>{byteLength.toLocaleString()} B</span>
 				{row.history && <><Confidence level={row.history.confidence} />
-					<span>{row.history.occurrences.toLocaleString()} occurrences</span>
-					<span>Latest #{row.history.last_step} · {row.history.until === null ? "through segment end" : "until #" + row.history.until + " (exclusive)"}</span></>}
+					<span>{row.history.occurrences.toLocaleString()} {row.history.occurrences === 1 ? "occurrence" : "occurrences"} in invocation</span>
+					<span>Latest #{row.history.last_step.toLocaleString()} · {row.history.until === null ? "through segment end" : "until #" + row.history.until.toLocaleString() + " (exclusive)"}</span></>}
 			</div>
 			<div className="string-toolbar flex flex-wrap items-center gap-0.5">
 				{matches.length > 1 && <>
@@ -118,7 +118,7 @@ export function StringReader({ row, query, onClose }: ReaderProps) {
 					onClick={expanded ? closeExpanded : onClose}><X /></button>
 			</div>
 		</header>
-		<pre tabIndex={0} aria-label="Full string" ref={body} className="reader-text m-0 min-h-0 flex-1 cursor-text overflow-auto overscroll-contain whitespace-pre-wrap px-3 py-2 font-mono-code text-xs leading-relaxed wrap-anywhere select-text"
+		<pre tabIndex={0} aria-label="Full string" ref={body} className="reader-text m-0 min-h-0 flex-1 cursor-text overflow-auto overscroll-contain whitespace-pre-wrap px-3 py-2 font-mono-code text-code leading-relaxed wrap-anywhere select-text"
 			onKeyDown={e => {
 				if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
 					e.preventDefault();

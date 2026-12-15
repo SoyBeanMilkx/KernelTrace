@@ -1,3 +1,4 @@
+import { Spinner } from "../chrome/Progress";
 import { ArrowRight, Bookmark, MessageSquare, PencilLine } from "lucide-react";
 import { useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
@@ -35,7 +36,7 @@ export function AnnotationEditor({ kind, target, initial, original, save, close 
 				{error && <p role="alert">{error}</p>}
 			</div>
 			<footer className="annotation-footer"><md-text-button type="button" disabled={busy} onClick={dismiss}>Cancel</md-text-button>
-				<md-filled-button type="submit" disabled={busy || initial === value}>{rename ? "Rename" : "Save"}</md-filled-button></footer>
+				<md-filled-button type="submit" disabled={busy || initial === value}>{busy && <Spinner/>}{rename ? "Rename" : "Save"}</md-filled-button></footer>
 		</form>
 	</SurfaceDialog>;
 }

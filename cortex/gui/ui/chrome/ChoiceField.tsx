@@ -41,7 +41,7 @@ export function ChoiceField<T extends Choice>({ label, accessibleLabel = label, 
 				selected?.focus();
 			}}
 			onclosed={e => { if (!e.currentTarget.open) setOpen(false); }}>
-			{options.map(option => <md-menu-item key={String(option.value)} type="option" selected={option.value === value}
+			{open && options.map(option => <md-menu-item key={String(option.value)} type="option" selected={option.value === value}
 				aria-selected={option.value === value ? "true" : "false"} onclose-menu={e => {
 					const { reason } = e.detail;
 					if (reason.kind === "click-selection" || reason.key === "Enter" || reason.key === "Space") onChange(option.value);

@@ -58,10 +58,10 @@ export function CallCard({ node, x, y, selected, onSelect, onFlow }: { node: Cal
 		aria-pressed={selected} aria-label={`Call ${node.id}, ${name}, caller ${caller} (${callParent(node) ?? "root"})${detail ? ", " + detail : ""}`}
 		onClick={() => onSelect(node)} onKeyDown={e => { handlers.onKeyDown(e); if (e.defaultPrevented) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(node); } }}>
 		<title>{caller} → {name} · #{node.start_step}–#{node.end_step} · {node.total_steps.toLocaleString()} steps{detail && " · " + detail}</title>
-		<rect width={CARD_WIDTH} height={CARD_HEIGHT} rx="8" stroke="var(--color-divider)"
+		<rect width={CARD_WIDTH} height={CARD_HEIGHT} rx="12" stroke="var(--color-divider)"
 			fill={selected ? "var(--color-chosen)" : external ? "var(--color-external-surface)" : "var(--color-panel)"} />
-		<text x="12" y="19" className="font-mono-code text-[12px] font-medium" fill={external ? "var(--color-external)" : "var(--color-ink)"}>{caption.length > 26 ? caption.slice(0,25) + "…" : caption}</text>
-		<g className="font-mono-code text-[10px]" fill="var(--color-muted)">
+		<text x="12" y="19" className="font-mono-code text-code font-semibold" fill={external ? "var(--color-external)" : "var(--color-ink)"}>{caption.length > 26 ? caption.slice(0,25) + "…" : caption}</text>
+		<g className="font-mono-code text-caption" fill="var(--color-muted)">
 			<text x="12" y="36">#{node.start_step}</text>
 			<text x={CARD_WIDTH - 12} y="36" textAnchor="end" fill={hidden ? "var(--color-external)" : undefined}>{hidden ? badge : steps}</text>
 		</g>

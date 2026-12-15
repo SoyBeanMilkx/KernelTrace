@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/invoke";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { memoryPattern, searchMemory, type MemorySnapshot } from "../../lib/memory";
 import type { MemorySearchHit, MemorySearchMode, TraceStep } from "../../lib/types";

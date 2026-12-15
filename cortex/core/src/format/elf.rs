@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use crate::error::{CortexError, Result};
@@ -82,98 +83,20 @@ impl MainSoSymbols {
 
 	pub fn parse(data: &[u8], module_name: &str) -> Result<Self> {
 		let (min_vaddr, static_segments) = StaticImage::parse(data)?;
-		let e_shoff = read_u64_le(data, 40) as usize;
-		let e_shentsize = read_u16_le(data, 58) as usize;
-		let e_shnum = read_u16_le(data, 60) as usize;
+		let shdrs = sections(data);
 		let e_shstrndx = read_u16_le(data, 62) as usize;
-
-
-		if e_shoff == 0 || e_shnum == 0 || e_shentsize < 64 {
-			return Ok(Self {
-				static_segments,
-				..Self::default()
-			});
-		}
-
-		let mut shdrs = Vec::with_capacity(e_shnum);
-		for i in 0..e_shnum {
-			let off = e_shoff.saturating_add(i * e_shentsize);
-			if off.saturating_add(64) > data.len() {
-				break;
-			}
-			shdrs.push(SectionHeader {
-				name_off: read_u32_le(data, off),
-				sh_type: read_u32_le(data, off + 4),
-				sh_addr: read_u64_le(data, off + 16),
-				sh_offset: read_u64_le(data, off + 24),
-				sh_size: read_u64_le(data, off + 32),
-				sh_link: read_u32_le(data, off + 40),
-				sh_entsize: read_u64_le(data, off + 56),
-			});
-		}
-
 		let shstr = shdrs
 			.get(e_shstrndx)
 			.and_then(|s| slice_section(data, s))
 			.unwrap_or(&[]);
 
-		let mut raw_syms: Vec<(u32, u32, u8, String)> = Vec::new();
-		let mut dynsym_names: Vec<String> = Vec::new();
-
-		for sh in &shdrs {
-			if sh.sh_type != SHT_SYMTAB && sh.sh_type != SHT_DYNSYM {
-				continue;
-			}
-			let Some(str_sh) = shdrs.get(sh.sh_link as usize) else { continue };
-			let Some(sym_bytes) = slice_section(data, sh) else { continue };
-			let Some(str_bytes) = slice_section(data, str_sh) else { continue };
-			if sh.sh_entsize < 24 {
-				continue;
-			}
-			let entsize = sh.sh_entsize as usize;
-			let count = sym_bytes.len() / entsize;
-			let prio = if sh.sh_type == SHT_SYMTAB { 0u8 } else { 1u8 };
-
-			if sh.sh_type == SHT_DYNSYM {
-				dynsym_names.clear();
-				dynsym_names.reserve(count);
-			}
-
-			for j in 0..count {
-				let off = j * entsize;
-				let st_name = read_u32_le(sym_bytes, off) as usize;
-				let st_info = sym_bytes[off + 4];
-				let st_shndx = read_u16_le(sym_bytes, off + 6);
-				let st_value = read_u64_le(sym_bytes, off + 8);
-				let st_size = read_u64_le(sym_bytes, off + 16);
-
-				let name = if st_name < str_bytes.len() {
-					read_cstr(&str_bytes[st_name..])
-				} else {
-					String::new()
-				};
-
-				if sh.sh_type == SHT_DYNSYM {
-					dynsym_names.push(name.clone());
-				}
-
-				let stype = st_info & 0x0f;
-				if (stype == STT_FUNC || stype == STT_GNU_IFUNC)
-					&& st_shndx != 0
-					&& st_value >= min_vaddr
-					&& !name.is_empty()
-				{
-					let rel = st_value - min_vaddr;
-					if rel <= u32::MAX as u64 {
-						raw_syms.push((
-							rel as u32,
-							st_size.min(u32::MAX as u64) as u32,
-							prio,
-							name,
-						));
-					}
-				}
-			}
+		let mut raw_syms = Vec::new();
+		let dynsym_names = collect_functions(data, &shdrs, min_vaddr, 0, &mut raw_syms);
+		if let Some(debug) = shdrs.iter()
+			.find(|sh| shstr.get(sh.name_off as usize..).is_some_and(|s| s.starts_with(b".gnu_debugdata\0")))
+			.and_then(|sh| slice_section(data, sh))
+			.and_then(decode_debug) {
+			collect_functions(&debug, &sections(&debug), min_vaddr, 2, &mut raw_syms);
 		}
 
 		raw_syms.sort_by(|a, b| {
@@ -189,7 +112,9 @@ impl MainSoSymbols {
 		let functions = if entries.is_empty() {
 			None
 		} else {
-			Some(KsymTable::from_entries(module_name.to_string(), entries))
+			let mut table = KsymTable::from_entries(module_name.to_string(), entries);
+			table.src_size = data.len() as u64;
+			Some(table)
 		};
 
 		let got_to_name = parse_rela_plt(data, &shdrs, shstr, &dynsym_names);
@@ -210,6 +135,118 @@ impl MainSoSymbols {
 		let hit = self.functions.as_ref()?.lookup(rel_offset)?;
 		Some((hit.name, hit.in_sym_offset))
 	}
+}
+
+const MAX_DEBUG_BYTES: usize = 64 << 20;
+
+fn decode_debug(bytes: &[u8]) -> Option<Vec<u8>> {
+	if bytes.is_empty() || bytes.len() > MAX_DEBUG_BYTES {
+		return None;
+	}
+	let stream = liblzma::stream::Stream::new_stream_decoder(65 << 20, 0).ok()?;
+	let mut decoder = liblzma::bufread::XzDecoder::new_stream(bytes, stream);
+	let mut data = Vec::new();
+	decoder.by_ref().take(MAX_DEBUG_BYTES as u64 + 1).read_to_end(&mut data).ok()?;
+	(data.len() <= MAX_DEBUG_BYTES && decoder.total_in() == bytes.len() as u64
+		&& data.len() >= 64 && data.starts_with(b"\x7fELF\x02\x01")
+		&& read_u16_le(&data, 18) == ELF_EM_AARCH64).then_some(data)
+}
+
+fn sections(data: &[u8]) -> Vec<SectionHeader> {
+	let e_shoff = read_u64_le(data, 40) as usize;
+	let e_shentsize = read_u16_le(data, 58) as usize;
+	let e_shnum = read_u16_le(data, 60) as usize;
+
+	if e_shoff == 0 || e_shnum == 0 || e_shentsize < 64 {
+		return Vec::new();
+	}
+
+	let mut shdrs = Vec::with_capacity(e_shnum);
+	for i in 0..e_shnum {
+		let off = e_shoff.saturating_add(i * e_shentsize);
+		if off.saturating_add(64) > data.len() {
+			return Vec::new();
+		}
+		shdrs.push(SectionHeader {
+			name_off: read_u32_le(data, off),
+			sh_type: read_u32_le(data, off + 4),
+			sh_addr: read_u64_le(data, off + 16),
+			sh_offset: read_u64_le(data, off + 24),
+			sh_size: read_u64_le(data, off + 32),
+			sh_link: read_u32_le(data, off + 40),
+			sh_entsize: read_u64_le(data, off + 56),
+		});
+	}
+	shdrs
+}
+
+fn collect_functions(
+	data: &[u8],
+	shdrs: &[SectionHeader],
+	min_vaddr: u64,
+	priority: u8,
+	raw_syms: &mut Vec<(u32, u32, u8, String)>,
+) -> Vec<String> {
+	let mut dynsym_names = Vec::new();
+	let mut name_bytes = 0usize;
+	for sh in shdrs {
+		if sh.sh_type != SHT_SYMTAB && sh.sh_type != SHT_DYNSYM {
+			continue;
+		}
+		let Some(str_sh) = shdrs.get(sh.sh_link as usize) else { continue };
+		let Some(sym_bytes) = slice_section(data, sh) else { continue };
+		let Some(str_bytes) = slice_section(data, str_sh) else { continue };
+		if sh.sh_entsize != 24 || sym_bytes.len() > MAX_DEBUG_BYTES || str_bytes.len() > 32 << 20 {
+			continue;
+		}
+		let entsize = sh.sh_entsize as usize;
+		let count = sym_bytes.len() / entsize;
+		let prio = priority + u8::from(sh.sh_type == SHT_DYNSYM);
+
+		if priority == 0 && sh.sh_type == SHT_DYNSYM {
+			dynsym_names.clear();
+			dynsym_names.reserve(count);
+		}
+
+		for j in 0..count {
+			let off = j * entsize;
+			let st_name = read_u32_le(sym_bytes, off) as usize;
+			let st_info = sym_bytes[off + 4];
+			let st_shndx = read_u16_le(sym_bytes, off + 6);
+			let st_value = read_u64_le(sym_bytes, off + 8);
+			let st_size = read_u64_le(sym_bytes, off + 16);
+
+			let name = str_bytes.get(st_name..)
+				.and_then(|s| s.iter().position(|&c| c == 0).map(|end| &s[..end]))
+				.unwrap_or_default();
+			name_bytes += name.len();
+			if name_bytes > MAX_DEBUG_BYTES {
+				return dynsym_names;
+			}
+			let name = String::from_utf8_lossy(name);
+			if priority == 0 && sh.sh_type == SHT_DYNSYM {
+				dynsym_names.push(name.to_string());
+			}
+
+			let stype = st_info & 0x0f;
+			if (stype == STT_FUNC || stype == STT_GNU_IFUNC)
+				&& st_shndx != 0
+				&& st_value >= min_vaddr
+				&& !name.is_empty()
+			{
+				let rel = st_value - min_vaddr;
+				if rel <= u32::MAX as u64 {
+					raw_syms.push((
+						rel as u32,
+						st_size.min(u32::MAX as u64) as u32,
+						prio,
+						name.into_owned(),
+					));
+				}
+			}
+		}
+	}
+	dynsym_names
 }
 
 fn slice_section<'a>(data: &'a [u8], sh: &SectionHeader) -> Option<&'a [u8]> {

@@ -1,0 +1,39 @@
+@theme static {
+	--font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	--font-mono-code: "JetBrains Mono Variable", "SFMono-Regular", Menlo, Consolas, monospace;
+	--font-mono: var(--font-mono-code);
+	--text-badge: 10px;
+	--text-badge--line-height: 14px;
+	--text-caption: 11px;
+	--text-caption--line-height: 16px;
+	--text-ui: 12px;
+	--text-ui--line-height: 16px;
+	--text-title: 13px;
+	--text-title--line-height: 18px;
+	--text-code: var(--cortex-code-size);
+	--text-code--line-height: 1.4;
+}
+
+@layer base {
+	:root {
+		--cortex-code-size: 12px;
+		--md-ref-typeface-plain: var(--font-sans);
+		--md-ref-typeface-brand: var(--font-sans);
+		--md-sys-typescale-label-large-font: var(--font-sans);
+		--md-sys-typescale-label-large-weight: 500;
+		--md-sys-typescale-label-large-tracking: .1px;
+		--md-sys-typescale-body-large-font: var(--font-sans);
+		--md-sys-typescale-body-large-tracking: .1px;
+	}
+	body { font-size: var(--text-ui); line-height: 1.4; }
+	body, input, button { font-variant-numeric: tabular-nums; }
+	:where(code, pre, kbd, .font-mono-code) { font-family: var(--font-mono-code); }
+	:where(#root, .dialog-layer, [popover]) { font-variant-ligatures: none; }
+	strong, b { font-weight: 600; }
+}
+
+.section-label, .table-heading, .report-panel th, .cfg-panel th, .diff-result th {
+	font: 500 var(--text-caption)/16px var(--font-sans);
+	letter-spacing: .015em;
+	color: var(--color-muted);
+}

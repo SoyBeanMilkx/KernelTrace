@@ -65,6 +65,7 @@ impl TraceIndex {
 			replacement: Some(symbols),
 			..SoStrings::default()
 		};
+		self.flows.lock().unwrap().archived = false;
 		Ok(())
 	}
 
@@ -78,7 +79,7 @@ impl TraceIndex {
 		if so.image.segments().next().is_none() {
 			return Ok(None);
 		}
-		let (total, rows) = so.filter.page(so.rows(), query, start, count, |s| &s.text);
+		let (total, rows) = so.filter.page(so.rows(), None, query, start, count, |s| s.text.contains(query));
 		Ok(Some((total, rows.into_iter().cloned().collect())))
 	}
 

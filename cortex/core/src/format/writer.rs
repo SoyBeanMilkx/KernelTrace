@@ -52,7 +52,7 @@ impl KtrWriter {
 			self.writer.write_all(&val.to_le_bytes())?;
 			self.bytes_written += 8;
 		}
-		if (rec.flags & crate::format::KTRACE_REC_MEM_SNAP) == 0 {
+		if rec.flags & (crate::format::KTRACE_REC_MEM_SNAP | crate::format::KTRACE_REC_VEC_REGS) == 0 {
 			self.record_count += 1;
 		}
 		Ok(())

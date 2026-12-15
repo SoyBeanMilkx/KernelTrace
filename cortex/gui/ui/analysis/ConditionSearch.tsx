@@ -1,6 +1,7 @@
+import { Spinner } from "../chrome/Progress";
 import { useReports } from "../reports/Workspace";
 import { ListFilterPlus } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { useEffect, useRef, useState } from "react";
 import { useNotebook } from "./Notebook";
 import { ChoiceField } from "../chrome/ChoiceField";
@@ -133,7 +134,7 @@ export function ConditionSearch({ workspace, initialTid, call, includeChildren, 
 				}}>Pin loaded results</button>}
 			</div>
 			<div className="analysis-actions">
-				{busy && <><span role="status">Scanning from #{cursor.toLocaleString()}</span><md-text-button onClick={() => { stop(); setStopped(true); }}>Stop</md-text-button></>}
+				{busy && <><span role="status"><Spinner/>Scanning from #{cursor.toLocaleString()}</span><md-text-button onClick={() => { stop(); setStopped(true); }}>Stop</md-text-button></>}
 				{stopped && !busy && <><span role="status">Stopped at #{cursor.toLocaleString()}</span><md-text-button onClick={() => void scan(cursor, !pages.length)}>Resume</md-text-button></>}
 				{error && <span role="alert">{error}</span>}
 				<md-filled-button disabled={busy || (!query.register && !query.memory)} onClick={() => void scan(query.start, true)}>Find first match</md-filled-button>

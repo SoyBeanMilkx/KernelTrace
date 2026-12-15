@@ -21,7 +21,7 @@ export function useIndexStatus(id: number | undefined, report: (message: string)
 				}
 			} catch (error) {
 				if (active) {
-					setResult({ id: workspaceId, status: { threads: [], phase: "parsing", indexed_bytes: 0, done: true, error: String(error) } });
+					setResult({ id: workspaceId, status: { threads: [], clocks: {}, phase: "parsing", indexed_bytes: 0, done: true, error: String(error) } });
 					report(String(error));
 				}
 			}
@@ -35,13 +35,18 @@ export function useIndexStatus(id: number | undefined, report: (message: string)
 	return result?.id === id ? result?.status : undefined;
 }
 
-let nextQuery = 1;
+let nextQuery = Date.now() * 8;
+
+export interface SearchProgress {
+	scanned: number;
+	total: number;
+}
 
 export function useTraceFilter(id: number | undefined, tid: number | null, kind: FilterKind, input: string, start: number, end: number, call: number | null) {
 	const text = input.trim();
 	const key = id !== undefined && tid !== null && (kind !== "all" || text || call !== null) ? JSON.stringify([id, tid, kind, text, start, end, call]) : "";
 	const completed = useRef("");
-	const [outcome, setOutcome] = useState<{ key: string; result: { token: number; count: number } } | { key: string; error: string }>();
+	const [outcome, setOutcome] = useState<{ key: string; result: { token: number; count: number; progress?: SearchProgress } } | { key: string; error: string }>();
 	const [attempt, setAttempt] = useState(0);
 	const retry = useCallback(() => setAttempt(n => n + 1), []);
 	useEffect(() => {
@@ -53,7 +58,10 @@ export function useTraceFilter(id: number | undefined, tid: number | null, kind:
 		let running = false;
 		const timer = setTimeout(() => {
 			running = true;
-			void filterKtrSteps(id, tid, token, kind, text, start, end, call).then((count) => {
+			const update = (scanned: number, total: number, count: number) => {
+				if (active && running) setOutcome({ key, result: { token, count, progress: { scanned, total } } });
+			};
+			void filterKtrSteps(id, tid, token, kind, text, start, end, call, update).then((count) => {
 				running = false;
 				if (!active) return;
 				completed.current = key;
@@ -73,7 +81,8 @@ export function useTraceFilter(id: number | undefined, tid: number | null, kind:
 	const result = current && "result" in current ? current.result : undefined;
 	return {
 		filtered: !!key,
-		searching: Boolean(key && !current),
+		searching: Boolean(key && (!current || result?.progress)),
+		progress: result?.progress,
 		count: key ? result?.count ?? 0 : Math.max(0, end - start),
 		token: result?.token,
 		error: current && "error" in current ? current.error : undefined,

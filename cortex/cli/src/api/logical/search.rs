@@ -1,5 +1,4 @@
 use super::*;
-use cortex_core::arm64::REG_NAMES;
 use cortex_core::engine::conditions::{Access, MemoryFilter, MemoryMatch, MemoryTest};
 use cortex_core::engine::memory::address;
 use cortex_core::engine::search_index::Events;
@@ -35,15 +34,7 @@ fn register(q: &Query) -> Result<Option<(usize, Register)>> {
 		forbid(q, &["equals", "changed", "changed_to"])?;
 		return Ok(None);
 	};
-	let name = name.to_ascii_uppercase();
-	let id = match name.as_str() {
-		"X29" => 29,
-		"X30" => 30,
-		_ => REG_NAMES
-			.iter()
-			.position(|&s| s == name)
-			.ok_or_else(|| invalid("Unknown register"))?,
-	};
+	let id = query::register(name)?;
 	let test = match (q.u("equals"), q.flag("changed"), q.u("changed_to")) {
 		(Some(value), false, None) => Register::Equals(value),
 		(None, true, None) => Register::Changed(None),
@@ -216,15 +207,16 @@ impl<'a> Filter<'a> {
 					&& (contains(&row.mnemonic)
 						|| contains(&row.operands)
 						|| text.contains(' ') && contains(&format!("{} {}", row.mnemonic, row.operands)));
-				if !asm
-					&& !contains(&loc.module)
-					&& !loc.symbol.as_deref().is_some_and(contains)
-					&& !row.call_target.as_deref().is_some_and(contains)
-					&& !(row.call_target.is_some() && {
+				let matched = asm
+					|| contains(&loc.module)
+					|| loc.symbol.as_deref().is_some_and(contains)
+					|| row.call_target.as_deref().is_some_and(contains)
+					|| row.call_target.is_some() && {
 						let index = ctx.index()?;
 						target(index, row)?.and_then(|n| index.alias(n)).as_deref().is_some_and(contains)
-					})
-					&& !row.svc.as_ref().is_some_and(|v| contains(&v.name)) {
+					}
+					|| row.svc.as_ref().is_some_and(|v| contains(&v.name));
+				if !matched {
 					return Ok(Some(false));
 				}
 			}

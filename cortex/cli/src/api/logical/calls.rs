@@ -101,7 +101,7 @@ fn relation(index: &TraceIndex, q: &Query, r: Window, mut page: Page) -> Result<
 
 pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let index = ctx.index()?;
-	let ranges = windows(index, q)?;
+	let mut ranges = windows(index, q)?;
 	let mut page = Page::new(json!({"unit":"call"}));
 	if q.view("list") != "list" {
 		thread_id(q)?;
@@ -114,7 +114,45 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let external = q.s("external").map(|v| v == "yes");
 	let depth = q.n("max_depth");
 	let name = q.s("name");
-	if ["target", "module", "inv", "external", "max_depth", "name", "start", "end"]
+	let work = query::Workload::new(q, "total_steps");
+	let matches = |n: &CallNode, r: Window| {
+		n.end_step >= r.start && work.keep(n.total_steps, n.self_steps)
+			&& inv.is_none_or(|v| n.invocation_id == v)
+			&& target.is_none_or(|v| n.target_va == v)
+			&& module.is_none_or(|v| n.module == v)
+			&& depth.is_none_or(|v| u32::from(n.depth) <= v)
+			&& external.is_none_or(|v| n.is_external == v)
+			&& name.is_none_or(|v| n.name.contains(v) || index.alias(n).is_some_and(|alias| alias.contains(v)))
+	};
+	if q.s("sort_by").is_some_and(|v| v != "start") {
+		ranges.sort_unstable_by_key(|r| r.tid);
+		let rows = ctx.ranked_calls.rows(q, || {
+			let mut ranked = Vec::new();
+			for (w, &r) in ranges.iter().enumerate() {
+				if r.start == r.end {
+					continue;
+				}
+				for n in index.nodes(r.tid)?.iter().take_while(|n| n.start_step < r.end) {
+					if n.id.is_multiple_of(4096) {
+						q.check()?;
+					}
+					if matches(n, r) {
+						ranked.push((work.rank(n.total_steps, n.self_steps), w as u32, n.id));
+					}
+				}
+			}
+			ranked.sort_unstable();
+			Ok(ranked.into_iter().map(|(_, w, id)| (w, id)).collect())
+		})?;
+		page.list(q, rows.len(), |i| {
+			let (w, id) = rows[i];
+			let r = ranges[w as usize];
+			let nodes = index.nodes(r.tid)?;
+			render(index, q, nodes, &nodes[id as usize], r)
+		})?;
+		return Ok(page);
+	}
+	if ["target", "module", "inv", "external", "max_depth", "name", "start", "end", "min_steps", "min_self_steps"]
 		.iter()
 		.all(|&key| q.args.get(key).is_none()) {
 		let mut count = 0;
@@ -135,13 +173,7 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 			}
 			scanned += 1;
 			let n = &nodes[if q.desc() { end - i - 1 } else { i }];
-			if n.end_step < r.start
-				|| inv.is_some_and(|v| n.invocation_id != v)
-				|| target.is_some_and(|v| n.target_va != v)
-				|| module.is_some_and(|v| n.module != v)
-				|| depth.is_some_and(|v| u32::from(n.depth) > v)
-				|| external.is_some_and(|v| n.is_external != v)
-				|| name.is_some_and(|v| !n.name.contains(v) && !index.alias(n).is_some_and(|alias| alias.contains(v))) {
+			if !matches(n, r) {
 				continue;
 			}
 			page.scanned = Some(scanned);

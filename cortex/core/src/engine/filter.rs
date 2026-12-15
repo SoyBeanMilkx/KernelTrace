@@ -1,7 +1,10 @@
+use super::filter_cache::Scratch;
+use super::filter_columns::Query;
 use super::index::{TRACE_PAGE_SIZE, TraceIndex};
 use crate::error::{CortexError, Result};
 use crate::model::TraceStep;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
 
 pub(super) fn mask(first: u64, start: u64, end: u64) -> u64 {
 	let left = start.saturating_sub(first).min(64) as u32;
@@ -9,26 +12,31 @@ pub(super) fn mask(first: u64, start: u64, end: u64) -> u64 {
 	u64::MAX.checked_shl(left).unwrap_or(0) & u64::MAX.checked_shr(64 - right).unwrap_or(0)
 }
 
+#[derive(Clone)]
 struct Matches {
 	block: usize,
 	first: u64,
 	bits: Vec<u64>,
 }
 
+#[derive(Clone)]
 pub struct TraceFilter {
 	tid: u32,
 	pub count: u64,
-	matches: Vec<Matches>,
+	matches: Arc<RwLock<Vec<Matches>>>,
 }
 
 impl TraceFilter {
 	pub fn position(&self, step: u64) -> Option<u64> {
 		let block = usize::try_from(step / TRACE_PAGE_SIZE as u64).ok()?;
-		let index = self
-			.matches
+		let matches = self.matches.read().unwrap();
+		let index = matches
 			.binary_search_by_key(&block, |entry| entry.block)
 			.ok()?;
-		let entry = &self.matches[index];
+		let entry = &matches[index];
+		if entry.first >= self.count {
+			return None;
+		}
 		let offset = step as usize % TRACE_PAGE_SIZE;
 		let word = *entry.bits.get(offset / 64)?;
 		let bit = 1u64 << (offset % 64);
@@ -56,16 +64,28 @@ impl TraceIndex {
 		call: Option<u32>,
 		cancelled: impl Fn() -> bool,
 	) -> Result<TraceFilter> {
+		self.filter_with_progress(tid, kind, text, range, call, |_, _, _| cancelled())
+	}
+
+	pub fn filter_with_progress(
+		&self,
+		tid: u32,
+		kind: &str,
+		text: &str,
+		range: std::ops::Range<u64>,
+		call: Option<u32>,
+		mut cancelled: impl FnMut(u64, u64, &TraceFilter) -> bool,
+	) -> Result<TraceFilter> {
 		let data = self.workspace()?;
 		let mut view = TraceFilter {
 			tid,
 			count: 0,
-			matches: Vec::new(),
+			matches: Default::default(),
 		};
 		let Some(thread) = data.threads.get(&tid) else {
 			return Ok(view);
 		};
-		let (mut start, mut end) = (range.start, range.end);
+		let (mut start, mut end) = (range.start, range.end.min(thread.count));
 		if let Some(id) = call {
 			let node = data
 				.calls
@@ -92,18 +112,29 @@ impl TraceIndex {
 			_ => return Err(CortexError::InvalidArg("unknown trace filter".into())),
 		};
 		let query = text.trim().to_lowercase();
+		let module = self.session_info().module_base;
+		let total = end.saturating_sub(start);
+		let cache = self.search.get().filter(|_| total > TRACE_PAGE_SIZE as u64);
+		let query = (!query.is_empty()).then(|| {
+			let mut q = Query::new(&query, module);
+			if cache.is_some() {
+				q.prepare(data, tid, start, end);
+			}
+			q
+		});
+		let mut scratch = Scratch::default();
 		for (block_id, block) in thread
 			.blocks
 			.iter()
 			.enumerate()
 			.skip(start as usize / TRACE_PAGE_SIZE)
 		{
-			if cancelled() || self.cancelled.load(Ordering::Relaxed) {
-				return Err(CortexError::InvalidArg("search cancelled".into()));
-			}
 			let base = (block_id * TRACE_PAGE_SIZE) as u64;
 			if base >= end {
 				break;
+			}
+			if self.cancelled.load(Ordering::Relaxed) || cancelled(base.saturating_sub(start), total, &view) {
+				return Err(CortexError::InvalidArg("search cancelled".into()));
 			}
 			if call.is_some() {
 				while children.next_if(|c| c.end_step < base).is_some() {}
@@ -136,44 +167,25 @@ impl TraceIndex {
 					children.next();
 				}
 			}
-			if !query.is_empty() && bits.iter().any(|&word| word != 0) {
-				for (i, row) in block.read(&data.backing, &data.assembly)?.iter().enumerate() {
-					let Some(word) = bits.get_mut(i / 64) else {
-						break;
-					};
+			if let Some(query) = &query
+				&& bits.iter().any(|&word| word != 0)
+				&& cache.and_then(|c| c.scan(block, base, query, &mut bits, &mut scratch)).is_none()
+			{
+				let rows = block.read(&data.backing, &data.assembly)?;
+				if let Some(cache) = cache {
+					cache.populate(block, &rows, module);
+				}
+				for (i, row) in rows.iter().enumerate() {
+					let Some(word) = bits.get_mut(i / 64) else { break };
 					let bit = 1u64 << (i % 64);
-					if *word & bit == 0 {
-						continue;
-					}
-					let op = &data.assembly[&row.insn];
-					let addr = |v: u64| format!("{v:#x}").contains(&query);
-					let matched = op.mnemonic.contains(&query)
-						|| op.operands.to_lowercase().contains(&query)
-						|| addr(row.pc)
-						|| addr(row.pc.saturating_sub(self.session_info().module_base))
-						|| row.target.as_deref().is_some_and(|original| {
-							original.to_lowercase().contains(&query)
-								|| data
-									.calls
-									.jni_label(tid, base + i as u64)
-									.is_some_and(|name| name.to_lowercase().contains(&query))
-						})
-						|| row
-							.svc
-							.as_ref()
-							.is_some_and(|s| s.name.contains(&query) || s.number.to_string() == query)
-						|| row.changes.iter().any(|&(r, v)| {
-							crate::arm64::reg_name(r as usize).to_lowercase().contains(&query) || addr(v)
-						})
-						|| row.mem.iter().any(|m| addr(m.addr) || m.value.is_some_and(addr));
-					if !matched {
+					if *word & bit != 0 && !query.matches(data, tid, row, base + i as u64) {
 						*word &= !bit;
 					}
 				}
 			}
 			let count = bits.iter().map(|w| w.count_ones() as u64).sum::<u64>();
 			if count != 0 {
-				view.matches.push(Matches {
+				view.matches.write().unwrap().push(Matches {
 					block: block_id,
 					first: view.count,
 					bits,
@@ -199,8 +211,14 @@ impl TraceIndex {
 			if tid != view.tid || start >= view.count {
 				return Ok(rows);
 			}
-			let first_block = view.matches.partition_point(|m| m.first <= start) - 1;
-			for entry in &view.matches[first_block..] {
+			let entries = {
+				let matches = view.matches.read().unwrap();
+				let end = start.saturating_add(count as u64).min(view.count);
+				let first = matches.partition_point(|m| m.first <= start) - 1;
+				let last = matches.partition_point(|m| m.first < end);
+				matches[first..last].to_vec()
+			};
+			for entry in entries {
 				let mut ordinal = entry.first;
 				let block = self.steps(tid, entry.block)?;
 				for (i, row) in block.into_iter().enumerate() {

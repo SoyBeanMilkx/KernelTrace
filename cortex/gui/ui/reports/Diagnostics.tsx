@@ -1,3 +1,4 @@
+import { Spinner } from "../chrome/Progress";
 import { useState } from "react";
 import { recordingInfo } from "../lib/recording";
 import { useCallPanels, useSessionPanel } from "../state/panelContexts";
@@ -96,9 +97,9 @@ function Review({ tid, visible }: { tid: number; visible: boolean }) {
 				<strong>T{tid}</strong>
 				{scan ? (
 					<>
-						<progress value={scan.fraction} max={1} />
+						<md-linear-progress aria-label="Timestamp scan" value={scan.fraction} max={1} />
 						<button className="text-action" onClick={stop}>
-							Stop · T{scan.tid} {fmt(100 * scan.fraction)}%
+							<Spinner/>Stop · T{scan.tid} {fmt(100 * scan.fraction)}%
 						</button>
 					</>
 				) : tid in checked ? (

@@ -23,7 +23,7 @@ struct Checkpoint {
 
 enum PageState {
 	Fixed,
-	Search(Value),
+	Data(Value),
 	Memory(Vec<Value>),
 }
 
@@ -114,13 +114,17 @@ impl Page {
 		if !self.rows.is_empty() {
 			self.rows.push(b',');
 		}
+		let start = q.metrics.then(std::time::Instant::now);
 		serde_json::to_writer(&mut self.rows, row).expect("Serializable row");
+		if let Some(start) = start {
+			q.row_time.set(q.row_time.get() + start.elapsed());
+		}
 		self.checkpoints.push(Checkpoint {
 			end: self.rows.len(),
 			next,
 			scanned: self.scanned,
 			state: match q.cmd.as_str() {
-				"search" => PageState::Search(self.data.clone()),
+				"search" | "taint" | "references" => PageState::Data(self.data.clone()),
 				"memory" => PageState::Memory(self.warnings.clone()),
 				_ => PageState::Fixed,
 			},
@@ -221,7 +225,7 @@ impl Page {
 			self.reason = "byte_budget";
 			self.scanned = last.scanned;
 			match &last.state {
-				PageState::Search(data) => self.data.clone_from(data),
+				PageState::Data(data) => self.data.clone_from(data),
 				PageState::Memory(warnings) => self.warnings.clone_from(warnings),
 				PageState::Fixed => {}
 			}

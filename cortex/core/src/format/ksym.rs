@@ -18,8 +18,33 @@ pub struct SymbolEntry {
 #[derive(Debug, Clone)]
 pub struct SymbolHit<'a> {
 	pub name: &'a str,
+	pub raw_name: &'a str,
 	pub sym_offset: u64,
 	pub in_sym_offset: u64,
+}
+
+#[derive(Default)]
+struct DisplayName(String);
+
+impl std::fmt::Write for DisplayName {
+	fn write_str(&mut self, text: &str) -> std::fmt::Result {
+		if self.0.len() + text.len() > 8192 {
+			return Err(std::fmt::Error);
+		}
+		self.0.push_str(text);
+		Ok(())
+	}
+}
+
+fn demangle(name: &str) -> Option<String> {
+	if !name.starts_with("_Z") || name.len() > 4096 {
+		return None;
+	}
+	let sym = cpp_demangle::Symbol::new(name).ok()?;
+	let options = cpp_demangle::DemangleOptions::new().no_params().no_return_type();
+	let mut label = DisplayName::default();
+	sym.structured_demangle(&mut label, &options).ok()?;
+	Some(label.0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +53,7 @@ pub struct KsymTable {
 	pub src_size: u64,
 	pub src_mtime: i64,
 	entries: Vec<SymbolEntry>,
+	display: HashMap<u32, String>,
 }
 
 impl KsymTable {
@@ -35,10 +61,16 @@ impl KsymTable {
 		&self.entries
 	}
 
+	pub fn display_name<'a>(&'a self, entry: &'a SymbolEntry) -> &'a str {
+		self.display.get(&entry.offset).unwrap_or(&entry.name)
+	}
+
 	pub fn from_entries(so_name: String, mut entries: Vec<SymbolEntry>) -> Self {
 		entries.sort_by_key(|e| e.offset);
 		entries.dedup_by_key(|e| e.offset);
+		let display = entries.iter().filter_map(|e| Some((e.offset, demangle(&e.name)?))).collect();
 		Self {
+			display,
 			so_name,
 			src_size: 0,
 			src_mtime: 0,
@@ -90,13 +122,36 @@ impl KsymTable {
 			entries.push(SymbolEntry { offset, size, name });
 		}
 
-		entries.sort_by_key(|e| e.offset);
-		Ok(Self {
-			so_name,
-			src_size,
-			src_mtime,
-			entries,
-		})
+		let mut table = Self::from_entries(so_name, entries);
+		table.src_size = src_size;
+		table.src_mtime = src_mtime;
+		Ok(table)
+	}
+
+	pub(crate) fn validate_attachment<'a>(&self, paths: impl Iterator<Item = &'a str>,
+		recorded: Option<&Self>, previous: Option<&Self>, main: bool) -> Result<()> {
+		let name = &self.so_name;
+		let mut paths = paths.map(|p| p.trim_end_matches(" (deleted)"))
+			.filter(|p| p.rsplit('/').next() == Some(name.as_str()));
+		if let Some(path) = paths.next() {
+			if paths.any(|p| p != path) {
+				return Err(CortexError::InvalidArg(format!("Ambiguous module name {name}")));
+			}
+		} else if !main && recorded.is_none() {
+			return Err(CortexError::InvalidArg(format!("Module {name} was not recorded")));
+		}
+		if recorded.into_iter().chain(previous).any(|t| !self.covers(t)) {
+			return Err(CortexError::InvalidArg(format!("SO does not match recorded size or symbols for {name}")));
+		}
+		Ok(())
+	}
+
+	pub(crate) fn covers(&self, recorded: &Self) -> bool {
+		self.so_name == recorded.so_name
+			&& (recorded.src_size == 0 || self.src_size == recorded.src_size)
+			&& recorded.entries.iter().all(|entry| self.entries
+				.binary_search_by_key(&entry.offset, |e| e.offset)
+				.is_ok_and(|i| self.entries[i] == *entry))
 	}
 
 	pub fn len(&self) -> usize {
@@ -125,7 +180,8 @@ impl KsymTable {
 			return None;
 		}
 		Some(SymbolHit {
-			name: &cand.name,
+			raw_name: &cand.name,
+			name: self.display_name(cand),
 			sym_offset: cand.offset as u64,
 			in_sym_offset: delta as u64,
 		})

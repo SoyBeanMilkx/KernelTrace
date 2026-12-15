@@ -2,8 +2,6 @@ import {
 	MemoryByte,
 	MemorySearchHit,
 	MemorySearchMode,
-	MemorySegment,
-	TraceStep,
 } from "./types";
 
 export const BYTES_PER_ROW = 16;
@@ -15,59 +13,6 @@ export interface MemorySnapshot {
 	touchedAtStep: Set<bigint>;
 	regionBases: bigint[];
 	tags?: number[];
-}
-
-export function buildMemorySnapshot(
-	segments: MemorySegment[],
-	steps: TraceStep[],
-	upToStep: number,
-): MemorySnapshot {
-	const bytes = new Map<bigint, MemoryByte>();
-	const touchedAtStep = new Set<bigint>();
-
-	for (const seg of segments) {
-		for (let i = 0; i < seg.bytes.length; i++) {
-			bytes.set(seg.base + BigInt(i), {
-				value: seg.bytes[i] & 0xff,
-				lastStep: null,
-				kind: "static", confidence: "observed",
-			});
-		}
-	}
-
-	for (const row of steps) {
-		if (row.step > upToStep) {
-			break;
-		}
-		for (const m of row.mem) {
-			let v = BigInt(m.value ?? 0);
-			for (let b = 0; b < m.size; b++) {
-				const addr = BigInt(m.addr) + BigInt(b);
-				bytes.set(addr, {
-					value: m.value === null ? null : Number(v & 0xffn),
-					lastStep: row.step,
-					kind: m.kind, confidence: m.value !== null && row.step < upToStep ? "inferred" : m.confidence,
-				});
-				if (row.step === upToStep) {
-					touchedAtStep.add(addr);
-				}
-				v >>= 8n;
-			}
-		}
-	}
-
-	const sortedAddrs = [...bytes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-	const regionBases: bigint[] = [];
-	let prevEnd = -1n;
-	for (const addr of sortedAddrs) {
-		const aligned = alignRow(addr);
-		if (regionBases.length === 0 || aligned > prevEnd + 64n) {
-			regionBases.push(aligned);
-		}
-		prevEnd = aligned + 16n;
-	}
-
-	return { bytes, touchedAtStep, regionBases };
 }
 
 export function alignRow(address: bigint): bigint {

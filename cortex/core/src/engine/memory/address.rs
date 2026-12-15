@@ -1,4 +1,5 @@
-use crate::engine::index::{TRACE_PAGE_SIZE, TraceIndex};
+use crate::engine::index::{TRACE_PAGE_SIZE, Thread, TraceIndex, Workspace};
+use crate::engine::parsed::ParsedRow;
 use crate::error::CortexError;
 use std::ops::Range;
 
@@ -25,6 +26,18 @@ pub enum Resolution {
 }
 
 impl Resolution {
+	fn from_tags(tags: &[bool; 256]) -> Self {
+		if tags[0] {
+			return Self::Exact;
+		}
+		let values: Vec<_> = (1..=u8::MAX).filter(|&v| tags[v as usize]).collect();
+		match values.as_slice() {
+			[] => Self::None,
+			[tag] => Self::Tbi(*tag),
+			_ => Self::Ambiguous(values),
+		}
+	}
+
 	pub fn observed(&self, address: u64) -> Option<u64> {
 		match self {
 			Self::Exact => Some(address),
@@ -51,11 +64,33 @@ pub fn resolve<E: From<CortexError>>(
 		return Ok(Resolution::None);
 	}
 	let start = thread.segment_start(step);
-	let steps = start..step + u64::from(!before);
-	if steps.is_empty() {
+	let end = step + u64::from(!before);
+	if start == end {
 		return Ok(Resolution::None);
 	}
 	let mut tags = [false; 256];
+	let ranges = thread.effects(data, tid)?.tag_ranges(start..step + 1, range, &mut tags);
+	let mut pages = std::array::from_fn(|_| (usize::MAX, Vec::new()));
+	for (part, since) in ranges {
+		if since < end {
+			collect_observed(data, thread, since..end, part, &mut tags, &mut pages, &check)?;
+		}
+		if tags[0] {
+			break;
+		}
+	}
+	Ok(Resolution::from_tags(&tags))
+}
+
+fn collect_observed<E: From<CortexError>>(
+	data: &Workspace,
+	thread: &Thread,
+	steps: Range<u64>,
+	range: Range<u64>,
+	tags: &mut [bool; 256],
+	pages: &mut [(usize, Vec<ParsedRow>); 2],
+	check: &impl Fn() -> Result<(), E>,
+) -> Result<(), E> {
 	let width = TRACE_PAGE_SIZE as u64;
 	let full = steps.start.div_ceil(width) as usize..(steps.end / width) as usize;
 	let first = (steps.start / width) as usize;
@@ -66,12 +101,15 @@ pub fn resolve<E: From<CortexError>>(
 		}
 		check()?;
 		let base = id as u64 * width;
-		let block = &thread.blocks[id];
-		for (i, row) in block.read(&data.backing, &data.assembly)?.into_iter().enumerate() {
+		let page = &mut pages[usize::from(id == last)];
+		if page.0 != id {
+			*page = (id, thread.blocks[id].read(&data.backing, &data.assembly)?);
+		}
+		for (i, row) in page.1.iter().enumerate() {
 			if !steps.contains(&(base + i as u64)) {
 				continue;
 			}
-			for access in row.mem {
+			for access in &row.mem {
 				for offset in 0..access.size {
 					let va = access.addr.wrapping_add(u64::from(offset));
 					if range.contains(&untag(va)) {
@@ -81,7 +119,7 @@ pub fn resolve<E: From<CortexError>>(
 			}
 		}
 		if tags[0] {
-			return Ok(Resolution::Exact);
+			return Ok(());
 		}
 	}
 	let memory = if full.is_empty() { &thread.memory } else { thread.history(data)? };
@@ -113,10 +151,10 @@ pub fn resolve<E: From<CortexError>>(
 				let key = with_tag(region << 4, value as u8) >> 4;
 				if let Some(history) = memory.get(&key)
 					&& touched(region, history)? {
-					if value == 0 {
-						return Ok(Resolution::Exact);
-					}
 					*found = true;
+					if value == 0 {
+						return Ok(());
+					}
 					break;
 				}
 			}
@@ -129,21 +167,12 @@ pub fn resolve<E: From<CortexError>>(
 			let value = tag(key << 4) as usize;
 			let region = untag(key << 4) >> 4;
 			if !tags[value] && (lo..=hi).contains(&region) && touched(region, history)? {
-				if value == 0 {
-					return Ok(Resolution::Exact);
-				}
 				tags[value] = true;
+				if value == 0 {
+					return Ok(());
+				}
 			}
 		}
 	}
-	thread.effects(data.calls.nodes(tid)).collect_tags(start..step + 1, &range, &mut tags);
-	if tags[0] {
-		return Ok(Resolution::Exact);
-	}
-	let values: Vec<_> = (1..=u8::MAX).filter(|&v| tags[v as usize]).collect();
-	Ok(match values.as_slice() {
-		[] => Resolution::None,
-		[tag] => Resolution::Tbi(*tag),
-		_ => Resolution::Ambiguous(values),
-	})
+	Ok(())
 }

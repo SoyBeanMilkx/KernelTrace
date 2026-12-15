@@ -7,6 +7,8 @@ mod diff;
 mod taint;
 mod slice;
 mod wire;
+#[cfg(target_os = "macos")]
+mod macos;
 
 use commands::{
 	AppState, attach_so_image, find_memory, get_so_memory, cancel_ktr_filter, close_ktr_workspace, filter_ktr_steps, get_call_at_step,
@@ -23,6 +25,8 @@ fn main() {
 		.manage(reports::Scan::default())
 		.plugin(tauri_plugin_dialog::init())
 		.setup(|_app| {
+			#[cfg(target_os = "macos")]
+			macos::route_quit(_app.handle());
 			#[cfg(target_os = "windows")]
 			{
 				use tauri::Manager;
@@ -46,10 +50,12 @@ fn main() {
 			get_so_memory,
 			find_memory,
 			open_ktr_workspace,
+			commands::pending_archives,
 			save_atr_workspace,
 			close_ktr_workspace,
 			get_ktr_status,
 			get_ktr_steps,
+			commands::get_ktr_invocations,
 			get_ktr_calls,
 			get_call_at_step,
 			search_ktr_calls,

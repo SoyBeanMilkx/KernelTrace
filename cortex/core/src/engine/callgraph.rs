@@ -1,3 +1,5 @@
+use super::archive_symbols::ArchiveSymbols;
+use rustc_hash::{FxHashMap, FxHashSet};
 use super::folded_calls::{CallLocation, FoldedCallPosition, FoldedCalls};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +30,12 @@ pub struct StepCallMeta {
 	pub call_id: u32,
 	pub call_target: Option<String>,
 	pub call_is_external: bool,
+}
+
+pub(super) fn external_resume(pc: u64, flow: FlowKind, lr: u64, next: u64, flags: u16) -> bool {
+	let tail = matches!(flow, FlowKind::BranchIndirect(_) | FlowKind::BranchDirect(_));
+	flags & crate::format::DISCONTINUITY == 0
+		&& (flags & KTRACE_REC_EXT_RETURN != 0 || next == pc.wrapping_add(4) || (tail && lr != 0 && next == lr))
 }
 
 pub fn target_at(nodes: &[CallNode], step: u64, active: u32) -> Option<&CallNode> {
@@ -343,7 +351,9 @@ impl ThreadCallTracker {
 			self_steps: 0,
 			total_steps: 0,
 			args: CallArgs::Registers(*step.pre_regs.first_chunk().unwrap()),
-			ret_val: step.return_value,
+			ret_val: step.return_value.filter(|_| step.next_pc.is_some_and(|next| {
+				external_resume(step.pc, step.flow, step.pre_regs[30], next, step.next_flags)
+			})),
 		});
 		self.ext_count += 1;
 		label
@@ -377,7 +387,9 @@ impl ThreadCallTracker {
 #[derive(Default, Serialize, Deserialize)]
 pub struct CallGraphBuilder {
 	#[serde(skip)]
-	jni_sites: rustc_hash::FxHashMap<(u32, u64), u32>,
+	jni_sites: FxHashMap<(u32, u64), (u32, Box<str>)>,
+	#[serde(skip)]
+	pub(super) restored: FxHashMap<String, String>,
 	threads: BTreeMap<u32, ThreadCallTracker>,
 }
 
@@ -422,20 +434,53 @@ impl CallGraphBuilder {
 		self.nodes(tid).get(id as usize).cloned()
 	}
 
+	pub(super) fn restore_symbols(&mut self, symbols: &ArchiveSymbols) {
+		let mut visited = FxHashSet::default();
+		for node in self.threads.values_mut().flat_map(|t| &mut t.nodes) {
+			let name = node.module.rsplit('/').next().unwrap_or(&node.module);
+			let mut table = symbols.supplements.get(name);
+			if table.is_none() && node.name.contains("!_Z") {
+				table = symbols.embedded.as_ref().and_then(|s| s.get(name));
+			}
+			let (Some(table), Some(offset)) = (table, node.target_offset) else { continue };
+			if visited.insert(node.target_va) {
+				let Some(hit) = table.lookup(offset) else { continue };
+				let suffix = if node.is_external && hit.in_sym_offset != 0 { format!("+0x{:x}", hit.in_sym_offset) } else { String::new() };
+				let prefix = if node.is_external { format!("{}!", node.module) } else { String::new() };
+				let label = format!("{prefix}{}{suffix}", hit.name);
+				if hit.name != hit.raw_name {
+					self.restored.insert(format!("{prefix}{}{suffix}", hit.raw_name), label.clone());
+				}
+				let fallback = if node.is_external { format!("{prefix}+0x{offset:x}") } else { format!("sub_{offset:x}") };
+				self.restored.insert(fallback, label);
+			}
+			if let Some(label) = self.restored.get(&node.name) {
+				node.name.clone_from(label);
+			}
+		}
+	}
+
 	pub(super) fn label_jni(&mut self, tid: u32, id: u32, step: u64, label: String) {
-		self.threads.get_mut(&tid).unwrap().nodes[id as usize].name = label;
-		self.jni_sites.insert((tid, step), id);
+		let node = &mut self.threads.get_mut(&tid).unwrap().nodes[id as usize];
+		if !node.name.contains("!art::") {
+			node.name.clone_from(&label);
+		}
+		self.jni_sites.insert((tid, step), (id, label.into_boxed_str()));
 	}
 
 	pub(super) fn jni_label(&self, tid: u32, step: u64) -> Option<&str> {
-		self.name(tid, *self.jni_sites.get(&(tid, step))?)
+		Some(&self.jni_sites.get(&(tid, step))?.1)
 	}
 
-	pub(super) fn jni_calls_before(&self, tid: u32, step: u64) -> impl Iterator<Item = (u64, &CallNode)> {
+	pub(super) fn jni_display(&self, tid: u32, step: u64) -> Option<&str> {
+		self.name(tid, self.jni_sites.get(&(tid, step))?.0)
+	}
+
+	pub(super) fn jni_calls_before(&self, tid: u32, step: u64) -> impl Iterator<Item = (u64, &CallNode, &str)> {
 		let nodes = self.nodes(tid);
 		self.jni_sites.iter()
 			.filter(move |&(&(thread, site), _)| thread == tid && site < step)
-			.map(move |(&(_, site), &id)| (site, &nodes[id as usize]))
+			.map(move |(&(_, site), (id, label))| (site, &nodes[*id as usize], label.as_ref()))
 	}
 
 	pub(super) fn nodes(&self, tid: u32) -> &[CallNode] {

@@ -35,7 +35,7 @@ fn directory() -> Result<Value> {
 		commands.push(json!({
 			"name":name, "summary":summary, "input_kinds":kinds, "views":words(set),
 			"selector":(!set.is_empty()).then_some(selector(name)), "batch":batch_allowed(name),
-			"writes":writable(name), "paged":paged
+			"writes":writable(name) || !spec::write_views(name).is_empty(), "write_views":words(spec::write_views(name)), "paged":paged
 		}));
 	}
 	let mut exits = json!({"0":["OK"]});
@@ -57,7 +57,7 @@ fn directory() -> Result<Value> {
 				"origin":0, "interval":"[start,end)", "thread_order":"tid,step"
 			},
 			"missing":{"unknown":null,"absent":"not projected","empty":[],"reasons":words(
-				"not_recorded not_indexed not_scanned not_applicable unmapped boundary corrupt conflicting unknown_write external_write ambiguous_tag"
+				"not_recorded not_indexed not_scanned not_applicable unmapped boundary corrupt conflicting unknown_write external_write ambiguous_tag freed new_allocation resized file_mapping"
 			)}
 		}
 	}))

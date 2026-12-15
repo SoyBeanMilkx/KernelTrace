@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct Error {
 	pub code: &'static str,
 	message: String,
@@ -63,6 +63,7 @@ impl From<cortex_core::CortexError> for Error {
 		match e {
 			Io(err) => err.into(),
 			InvalidFormat(msg) => error("CORRUPT_INPUT", msg),
+			UnsupportedFormat(msg) => error("UNSUPPORTED_FORMAT", msg),
 			InvalidArg(msg) if msg.starts_with("Unknown") => error("NOT_FOUND", msg),
 			InvalidArg(msg) => invalid(msg),
 		}

@@ -8,6 +8,10 @@ import {
 	REC_FLAG_LOOP_BREAK,
 } from "./types";
 
+export function compactFunctionName(name: string) {
+	return name.replace(/^(?:libartd?\.so!)?(?:JNIEnv|JavaVM|art::(?:JNI<(?:true|false)>|JII|(?:\(anonymous namespace\)::)?CheckJ(?:NI|II)))::(\w+)$/, "$1");
+}
+
 export interface EventBadge {
 	label: string;
 	cls: string;

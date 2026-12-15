@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, ErrorKind, Write};
 
-fn target<'a>(q: &'a Query, key: &str) -> Result<(&'a Path, &'a Path)> {
+pub(in crate::api) fn target<'a>(q: &'a Query, key: &str) -> Result<(&'a Path, &'a Path)> {
 	let path = Path::new(q.s(key).ok_or_else(|| invalid("Missing destination"))?);
 	if path.file_name().is_none() {
 		return Err(invalid("Expected a new file or directory"));
@@ -87,9 +87,9 @@ pub(super) fn index(ctx: &Context, q: &Query) -> Result<Page> {
 		let status = saved.status();
 		if saved.archive_version() != Some(5)
 			|| input.embedded_symbols().filter(|s| !s.is_empty()) != saved.embedded_symbols().filter(|s| !s.is_empty())
+			|| input.supplemental_symbols() != saved.supplemental_symbols()
 			|| serde_json::to_value(&status.threads)? != serde_json::to_value(&expected)?
-			|| serde_json::to_value(&saved.session_info().capture)?
-				!= serde_json::to_value(&input.session_info().capture)?
+			|| saved.session_info().capture != input.session_info().capture
 			|| serde_json::to_value(saved.notebook()?)? != serde_json::to_value(&book)? {
 			return Err(error("CORRUPT_INPUT", "Saved index verification failed"));
 		}
@@ -102,6 +102,8 @@ pub(super) fn index(ctx: &Context, q: &Query) -> Result<Page> {
 		.map(|(i, path)| {
 			if Some(i) == main {
 				json!({"path":path, "status":"stored", "reason":null})
+			} else if input.supplemental_symbols().get(&context::module_name(path)).is_some() {
+				json!({"path":path, "status":"stored", "reason":"symbols_only"})
 			} else {
 				json!({"path":path, "status":"session_only", "reason":"only_main_image_stored"})
 			}
@@ -128,11 +130,14 @@ type Key = (u32, u32);
 struct Totals {
 	steps: u64,
 	snaps: u64,
+	vectors: u64,
 }
 
 impl Totals {
 	fn push(&mut self, header: Header) {
-		if header.snapshot() {
+		if header.vector() {
+			self.vectors += 1;
+		} else if header.snapshot() {
 			self.snaps += 1;
 		} else {
 			self.steps += 1;
@@ -140,7 +145,7 @@ impl Totals {
 	}
 
 	fn raw(&self) -> u64 {
-		self.steps + self.snaps
+		self.steps + self.snaps + self.vectors
 	}
 }
 
@@ -217,7 +222,7 @@ impl Groups {
 					self.limited = true;
 					return Ok(true);
 				}
-				if !record.snapshot() && limit == Some(self.read.steps) {
+				if !record.auxiliary() && limit == Some(self.read.steps) {
 					return Ok(false);
 				}
 				self.write(dir, &header, record, bytes)?;
@@ -256,8 +261,8 @@ fn prepare(ctx: &Context, q: &Query, dir: &Path, path: &Path) -> Result<Page> {
 		out.sync_all()?;
 		drop(out);
 		let child = KtrFile::open(&file)?;
-		let (steps, snaps, missing) = mapping::verify(&child, q, key)?;
-		if steps != size.steps || snaps != size.snaps
+		let (steps, vectors, snaps, missing) = mapping::verify(&child, q, key)?;
+		if steps != size.steps || snaps != size.snaps || vectors != size.vectors
 			|| !child.trailer.capture.subset.as_ref().is_some_and(|s| {
 				s.steps == steps && s.limited == groups.limited && s.source_integrity == integrity
 			}) {
@@ -265,10 +270,12 @@ fn prepare(ctx: &Context, q: &Query, dir: &Path, path: &Path) -> Result<Page> {
 		}
 		verified.steps += steps;
 		verified.snaps += snaps;
+		verified.vectors += vectors;
 		unlinked += missing;
 		let row = json!({
 			"schema_version":1,"source_id":id,"path":name,"tid":key.0,"invocation_id":key.1,
-			"raw_records":size.raw().to_string(),"non_snapshot_records":size.steps.to_string(),
+			"raw_records":size.raw().to_string(),"non_snapshot_records":(steps + vectors).to_string(),
+			"vector_records":vectors.to_string(),
 			"snapshots":size.snaps.to_string(),"file_bytes":child.file_bytes.to_string(),
 			"limited":groups.limited,"source_integrity":integrity
 		});
@@ -281,7 +288,8 @@ fn prepare(ctx: &Context, q: &Query, dir: &Path, path: &Path) -> Result<Page> {
 	}
 	let mut page = Page::new(json!({
 		"out_dir":path, "manifest_path":path.join("manifest.jsonl"), "file_count":groups.sizes.len().to_string(),
-		"read_records":verified.raw().to_string(), "non_snapshot_records":verified.steps.to_string(),
+		"read_records":verified.raw().to_string(), "non_snapshot_records":(verified.steps + verified.vectors).to_string(),
+		"vector_records":verified.vectors.to_string(),
 		"snapshots":verified.snaps.to_string(),"limited":groups.limited,"source_integrity":integrity,
 		"verified":true,"committed":true
 	}));

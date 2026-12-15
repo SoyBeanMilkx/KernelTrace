@@ -24,6 +24,8 @@ pub struct CallSearchRequest {
 	pub sort: CallSort,
 	pub start: usize,
 	pub count: usize,
+	#[serde(default)]
+	pub stride: usize,
 	pub call_id: Option<u32>,
 	pub range: Option<[u64; 2]>,
 }
@@ -151,6 +153,7 @@ impl CallSearch {
 		calls: &CallGraphBuilder,
 		start: usize,
 		count: usize,
+		stride: usize,
 		call_id: Option<u32>,
 		row: impl FnMut(CallNode) -> T,
 	) -> CallSearchPage<T> {
@@ -183,6 +186,7 @@ impl CallSearch {
 			.get(start..)
 			.unwrap_or_default()
 			.iter()
+			.step_by(stride.max(1))
 			.take(count)
 			.filter_map(|&id| calls.node(self.tid, id))
 			.map(row)

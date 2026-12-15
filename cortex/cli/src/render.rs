@@ -11,6 +11,7 @@ use cortex_core::model::{CallGraph, CallNode, TraceSessionInfo, TraceStep};
 use serde_json::{Value, json};
 
 const RESULT_STATUS: u32 = 1;
+const RESULT_SNAP_READ_ERROR: u32 = 1 << 5;
 const NO_SNAP: u32 = 1 << 5;
 const NO_LOSSLESS: u32 = 1 << 7;
 
@@ -37,13 +38,25 @@ fn policy(flags: Option<u32>, disable: u32) -> &'static str {
 	}
 }
 
+fn snapshot_coverage(info: &TraceSessionInfo) -> &'static str {
+	let c = &info.capture;
+	if c.dropped_snap.unwrap_or_default() != 0 || c.snap_read_errors.unwrap_or_default() != 0
+		|| c.result_flags.unwrap_or_default() & RESULT_SNAP_READ_ERROR != 0 {
+		return "partial";
+	}
+	policy(cfg_flags(info), NO_SNAP)
+}
+
 pub fn capture_json(info: &TraceSessionInfo) -> (Value, Value) {
 	let mut capture = json!(info.capture);
 	let mut meta = json!(info.meta);
 	let flags = cfg_flags(info);
 	let drops = info.meta.as_ref().filter(|_| missing_status(info)).map(|m| m.dropped_records);
 	capture["lossless"] = json!(policy(flags, NO_LOSSLESS));
-	capture["snapshot_coverage"] = json!(policy(flags, NO_SNAP));
+	capture["snap_read_errors"] = json!(info.capture.snap_read_errors);
+	capture["vec_missing"] = json!(info.capture.vec_missing);
+	capture["vector_coverage"] = json!(info.vector_coverage());
+	capture["snapshot_coverage"] = json!(snapshot_coverage(info));
 	capture["observed_drops"] = json!(drops);
 	if drops.is_some() {
 		for key in ["total_steps", "dropped_records", "atomic_skips", "ext_skips"] {
@@ -78,7 +91,11 @@ pub fn render_info<W: Write>(
 	let flags = cfg_flags(&info);
 	writeln!(w, "capture:      {:?}", capture.integrity)?;
 	writeln!(w, "lossless:     {}", policy(flags, NO_LOSSLESS))?;
-	writeln!(w, "snapshot_coverage: {}", policy(flags, NO_SNAP))?;
+	writeln!(w, "snapshot_coverage: {}", snapshot_coverage(&info))?;
+	writeln!(w, "vector_coverage: {}", info.vector_coverage())?;
+	if let Some(count) = info.capture.vec_missing {
+		writeln!(w, "vec_missing: {count}")?;
+	}
 	if let Some(s) = &capture.subset {
 		writeln!(w, "subset:       {} steps, limited={}, source={:?}", s.steps, s.limited, s.source_integrity)?;
 		if let Some(hz) = s.cntfrq {
@@ -95,6 +112,9 @@ pub fn render_info<W: Write>(
 		}
 		if let Some(snap) = capture.dropped_snap {
 			writeln!(w, "  drop_snap:  {snap}")?;
+		}
+		if let Some(errors) = capture.snap_read_errors {
+			writeln!(w, "  snap_read_errors: {errors}")?;
 		}
 		if let Some(a) = &capture.accounting {
 			let reason = ["unknown", "request", "return", "step-limit", "loop-limit", "range-exit", "error"];
@@ -214,6 +234,11 @@ pub fn render_step<W: Write>(w: &mut W, s: &TraceStep, full_regs: bool) -> io::R
 		}
 		if s.regs.len() > 32 {
 			writeln!(w, "    {:<4}={:016x}", reg_name(32), s.regs[32])?;
+		}
+		if let Some(vectors) = &s.vectors {
+			for (i, value) in vectors.values().enumerate() {
+				writeln!(w, "    V{i:<3}={}", value.as_deref().unwrap_or("unknown"))?;
+			}
 		}
 	}
 

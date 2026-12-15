@@ -18,12 +18,12 @@
 	.cortex-dockview[data-ready="false"] { opacity: .3; }
 	.cortex-dockview[data-ready="true"] { animation: workspace-in 320ms var(--ease-enter); }
 	@keyframes workspace-in { from { opacity: .3; transform: translateY(8px); } }
-	.menu-trigger, .segments > button, .thread-choices > [role="button"], .text-action,
+	.menu-trigger, .segments > button, .text-action,
 	.search-field, .string-toolbar button, .reader-address, .panel-tab, .window-control,
 	.field-control, .notebook-note, .marks-list button, .context-actions button, .theme-option,
 	.analysis-hit button, .reference-hit, .call-list-tools button, .scroll-rail > div,
 	.diff-picker, .diff-step, .slice-export, .inspection-address {
-		transition-property: background-color, color, box-shadow, border-color;
+		transition-property: background-color, color, box-shadow, border-color, border-radius;
 		transition-duration: var(--motion-state);
 		transition-timing-function: var(--ease-standard);
 	}
@@ -45,8 +45,8 @@
 	.expand-fields { transition: grid-template-rows var(--motion-enter) var(--ease-standard), opacity var(--motion-enter); }
 	.expand-fields[inert] { transition-duration: var(--motion-exit); }
 	.cfg-node rect, .graph-card > rect { transition: fill var(--motion-state); }
-	.dock-panel-enter { animation: dock-panel-in var(--motion-enter) var(--ease-enter); }
-	@keyframes dock-panel-in { from { opacity: .35; transform: translateX(var(--panel-offset)); } }
+	.dock-panel-enter { animation: dock-panel-in var(--motion-enter) var(--ease-standard); }
+	@keyframes dock-panel-in { from { opacity: .55; } }
 	.list-content { animation: results-in var(--motion-state) var(--ease-standard); }
 	@keyframes results-in { from { opacity: .8; } }
 	.analysis-results, .analysis-scope, .trace-scope, .diff-source, .diff-result, .cfg-empty,

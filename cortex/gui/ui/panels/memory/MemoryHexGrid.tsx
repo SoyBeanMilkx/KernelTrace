@@ -40,7 +40,7 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 		const cell = snapshot.bytes.get(addr);
 		if (!cell) return `${hex64(addr)} (unobserved)`;
 		const value = cell.value === null ? "?" : "0x" + byteHex(cell.value);
-		const source = cell.effect ? "external call" : cell.reason?.replaceAll("_", " ") ?? cell.kind;
+		const source = cell.reason?.replaceAll("_", " ") ?? (cell.evidence === "modeled" ? "modeled " + cell.kind : cell.kind);
 		const step = cell.lastStep === null ? "static" : "#" + cell.lastStep;
 		const stale = cell.staleSince == null ? "" : ` · stale since external write #${cell.staleSince}`;
 		return `${hex64(addr)} = ${value} · ${source} · ${cell.confidence} · ${step}${stale}`;
@@ -48,13 +48,13 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 	function color(addr: bigint, ascii: boolean) {
 		const cell = snapshot.bytes.get(addr);
 		const selected = selection && addr >= selection.address && addr < selection.address + BigInt(selection.length);
-		if (cell?.staleSince != null) return selected ? "bg-chosen text-error line-through" : "text-error line-through";
+		if (cell?.validity === "stale") return selected ? "bg-chosen text-error line-through" : "text-error line-through";
 		if (selected) return "bg-chosen text-ink";
 		const highlighted = highlight && addr >= highlight.addr && addr < highlight.addr + BigInt(highlight.length);
 		if (highlighted && highlight.kind === "match") return "bg-match text-on-match";
 		if (cell?.reason === "conflicting") return "text-error";
 		if (cell?.value === null) return "text-unobserved";
-		if (cell?.effect) return "text-external underline decoration-dotted underline-offset-2";
+		if (cell?.evidence === "modeled") return "text-external underline decoration-dotted underline-offset-2";
 		if (cell && snapshot.touchedAtStep.has(addr)) return cell.kind === "snapshot" ? "text-accent" : cell.kind === "write" ? "memory-write" : "memory-read";
 		if (highlighted) return "bg-chosen text-(color:--md-sys-color-on-secondary-container)";
 		if (!cell) return "text-unobserved";
@@ -83,11 +83,11 @@ export function MemoryHexGrid({ snapshot, baseAddr, rows, highlight, onSelect, o
 		}} role="region" aria-label="Memory bytes" tabIndex={0} className="hex-viewport min-w-0 flex-1 cursor-text overflow-auto overscroll-contain px-2.5 font-mono-code select-text">
 		<div className="hex-dump" style={{ "--address-width": `${addressWidth}ch` } as CSSProperties}>
 			<div className="hex-line sticky top-0 z-10 border-b border-rule bg-panel text-dim" style={{ height: MEMORY_HEADER_HEIGHT }}>
-				<span className="text-[10px] font-semibold tracking-wider">ADDRESS</span>
+				<span className="section-label">Address</span>
 				{groups.map(group => <div key={group[0]} className="hex-octet">
-					{group.map(c => <span key={c} className="text-[10px] font-semibold">{byteHex(c)}</span>)}
+					{group.map(c => <span key={c} className="text-caption font-medium">{byteHex(c)}</span>)}
 				</div>)}
-				<span className="hex-ascii text-[10px] font-semibold tracking-wider">ASCII</span>
+				<span className="hex-ascii section-label">ASCII</span>
 			</div>
 			<div className="relative" style={{ height: virtual.getTotalSize() }}>
 				{virtual.getVirtualItems().map(item => {

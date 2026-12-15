@@ -1,7 +1,7 @@
 use super::*;
 use cortex_core::DecodeOptions;
 use cortex_core::engine::reorder::ReorderQueue;
-use cortex_core::format::{KTRACE_REC_FULL_REGS, KTRACE_REG_COUNT};
+use cortex_core::format::{KTRACE_REC_FULL_REGS, KTRACE_REC_VEC_HI, KTRACE_REG_COUNT, vectors::Tracker};
 use cortex_core::model::Integrity;
 use mapping::{Header, State};
 use std::collections::HashMap;
@@ -53,8 +53,31 @@ fn baseline(regs: &Registers, row: &mut Header, bytes: &mut Vec<u8>) {
 	}
 }
 
-fn timestamp(bytes: &[u8]) -> u64 {
-	u64::from_le_bytes(bytes[..8].try_into().unwrap())
+fn vector_baseline(
+	parent: &mut Option<Vec<u8>>,
+	vectors: &Tracker,
+	write: &mut impl FnMut(Header, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+	let (Some(mut bytes), Some(state)) = (parent.take(), vectors.state.as_ref()) else {
+		return Ok(());
+	};
+	for bank in 0..2 {
+		let flags = KTRACE_REC_VEC_REGS | KTRACE_REC_FULL_REGS | if bank == 1 { KTRACE_REC_VEC_HI } else { 0 };
+		let valid = (state.valid >> (16 * bank)) & 0xffff;
+		let mut mask = 0u64;
+		bytes.truncate(KTRACE_RECORD_HDR_SIZE);
+		for (i, word) in state.words[bank * 16..(bank + 1) * 16].as_flattened().iter().enumerate() {
+			if *word != 0 && valid & (1 << (i / 2)) != 0 {
+				mask |= 1 << i;
+				bytes.extend_from_slice(&word.to_le_bytes());
+			}
+		}
+		bytes[16..24].copy_from_slice(&mask.to_le_bytes());
+		bytes[28..32].copy_from_slice(&valid.to_le_bytes());
+		bytes[34..36].copy_from_slice(&flags.to_le_bytes());
+		write(Header::read(&bytes), &bytes)?;
+	}
+	Ok(())
 }
 
 pub(super) fn copy(
@@ -67,6 +90,8 @@ pub(super) fn copy(
 	let stop = q.u("end");
 	let uncertain = ktr.trailer.capture.source_integrity() != Integrity::Complete;
 	let mut source = State::default();
+	let mut vectors = Tracker::default();
+	let mut first = None;
 	let mut child = State::default();
 	let mut regs = [0; KTRACE_REG_COUNT];
 	let mut ticks = HashMap::new();
@@ -78,8 +103,14 @@ pub(super) fn copy(
 			return Ok(false);
 		}
 		let mut row = Header::read(bytes);
+		if first.is_some() && !row.vector() {
+			vector_baseline(&mut first, &vectors, &mut write)?;
+		}
 		let reset = source.last.is_none_or(|prev| prev.invocation != row.invocation);
 		let Some(step) = source.advance(row, uncertain) else {
+			if row.vector() {
+				return Err(cortex_core::CortexError::InvalidFormat("Invalid Q/V association in slice".into()));
+			}
 			result.limited = true;
 			return Ok(true);
 		};
@@ -87,7 +118,20 @@ pub(super) fn copy(
 			result.limited = true;
 			return Ok(false);
 		}
-		if !row.snapshot() {
+		if row.vector() && step <= start && start > 0 {
+			let mask = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
+			let words: Vec<_> = bytes[KTRACE_RECORD_HDR_SIZE..].as_chunks::<8>().0.iter()
+				.copied().map(u64::from_le_bytes).collect();
+			vectors.apply(row.key(), row.flags, row.insn, mask, &words)?;
+			return Ok(true);
+		}
+		if !row.auxiliary() {
+			if step <= start && start > 0 {
+				vectors.begin(row.key(), row.flags);
+				if step == start {
+					first = Some(bytes[..KTRACE_RECORD_HDR_SIZE].to_vec());
+				}
+			}
 			apply(&mut regs, reset || row.flags & KTRACE_REC_FULL_REGS != 0, bytes);
 			if step == start || reset && step > start {
 				baseline(&regs, &mut row, bytes);
@@ -97,7 +141,7 @@ pub(super) fn copy(
 			result.limited = true;
 			return Ok(true);
 		}
-		let tick = timestamp(bytes);
+		let tick = row.timestamp;
 		if let Some(prev) = ticks.insert(row.invocation, tick) && tick < prev {
 			failure = Some(error("INVALID_CLOCK", "Re-indexing this slice would change its logical order")
 				.details(json!({
@@ -125,13 +169,14 @@ pub(super) fn copy(
 		}
 		let offset = stream.position();
 		let stamp = stream.read_record(|bytes, _| {
-			if Header::read(bytes).tid != tid {
+			let header = Header::read(bytes);
+			if header.tid != tid {
 				skipped = true;
 				return None;
 			}
 			buffer.clear();
 			buffer.extend_from_slice(bytes);
-			Some(timestamp(bytes))
+			Some(header.timestamp)
 		}).map_err(|e| corrupt(e, raw, offset))?;
 		raw += 1;
 		if let Some(stamp) = stamp.flatten() {
@@ -148,6 +193,7 @@ pub(super) fn copy(
 	if let Some(e) = failure {
 		return Err(e);
 	}
+	vector_baseline(&mut first, &vectors, &mut write)?;
 	if source.next == 0 {
 		return Err(error("NOT_FOUND", "Unknown thread").details(json!({"tid":tid})));
 	}

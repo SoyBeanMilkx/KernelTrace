@@ -37,20 +37,20 @@ fn array_bytes(ev: &Evidence, step: u64, env: u64, array: u64) -> Option<u64> {
 
 fn borrowed_bytes(ev: &Evidence, r: &Registers) -> Option<u64> {
 	let data = ev.index.workspace().ok()?;
-	let (step, call) = data
+	let (step, call, label) = data
 		.calls
 		.jni_calls_before(ev.tid, ev.step)
-		.filter(|(_, c)| {
+		.filter(|(_, c, label)| {
 			c.invocation_id == ev.entry.invocation
 				&& c.args[0] == r[0]
-				&& match c.name.as_str() {
+				&& match *label {
 					"JNIEnv::GetLongArrayElements" => c.ret_val == Some(r[2]),
 					"JNIEnv::ReleaseLongArrayElements" => c.args[2] == r[2] && c.args[3] as i32 != 1,
 					_ => false,
 				}
 		})
-		.max_by_key(|(s, _)| *s)?;
-	if call.name != "JNIEnv::GetLongArrayElements" || call.args[1] != r[1] {
+		.max_by_key(|(s, _, _)| *s)?;
+	if label != "JNIEnv::GetLongArrayElements" || call.args[1] != r[1] {
 		return None;
 	}
 	array_bytes(ev, step, r[0], r[1])
@@ -97,7 +97,7 @@ pub(super) fn model(
 	if r[2] != 0 {
 		e.fill(r[2], 1, None, "VM isCopy flag")?;
 	}
-	if !e.live.has_memory() && !(e.forward && e.live.tracks(handle)) {
+	if !(e.live.has_memory() || e.forward && e.live.tracks(handle)) {
 		return Ok(None);
 	}
 	if name == "GetLongArrayElements" {

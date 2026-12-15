@@ -10,7 +10,7 @@ interface Detail {
 }
 
 export function useSelectedInstruction(fileId: number | undefined, tid: number | null, step: number,
-	ready: boolean, demoSteps: TraceStep[], report: (message: string) => void) {
+	ready: boolean, report: (message: string) => void) {
 	const [detail, setDetail] = useState<Detail | null>(null);
 	const request = useRef<object | null>(null);
 	const scoped = detail && detail.fileId === fileId && detail.tid === tid ? detail : null;
@@ -38,6 +38,6 @@ export function useSelectedInstruction(fileId: number | undefined, tid: number |
 		return () => { request.current = null; };
 	}, [fileId, tid, step, ready, settled, report]);
 
-	const row = fileId === undefined ? demoSteps.find(row => row.step === step) ?? null : scoped?.row ?? null;
+	const row = scoped?.row ?? null;
 	return { row, acceptRow, pending: fileId !== undefined && tid !== null && !settled };
 }

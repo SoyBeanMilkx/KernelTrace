@@ -15,12 +15,12 @@ use super::callgraph::CallGraphBuilder;
 use super::parsed::Block;
 pub use super::memory::MemoryCell;
 pub use super::filter::TraceFilter;
-use super::strings::{StringFilter, TraceString};
+use super::strings::{StringFilter, StringScope, TraceString};
 use super::so_strings::SoStrings;
 use crate::arm64::Disasm;
 use crate::error::{CortexError, Result};
 use crate::format::elf::MainSoSymbols;
-use crate::format::ksym::SymbolStore;
+use crate::format::ksym::{KsymTable, SymbolStore};
 use crate::format::reader::KtrFile;
 use crate::model::{CallArgs, CallNode, MapRegionInfo, ThreadSummary, TraceSessionInfo, TraceStep};
 use rustc_hash::FxHashMap;
@@ -58,6 +58,8 @@ impl ArgumentPage {
 
 #[derive(Default, Serialize, serde::Deserialize)]
 pub(super) struct Thread {
+	#[serde(skip)]
+	pub(super) rebuild_strings: bool,
 	pub(super) blocks: Vec<Block>,
 	pub(super) segments: Vec<u64>,
 	#[serde(skip)]
@@ -87,13 +89,23 @@ impl Thread {
 	}
 }
 
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct BuildTimes {
+	pub read_us: u64,
+	pub parse_us: u64,
+	pub queue_us: u64,
+	pub writer_us: u64,
+}
+
 pub(super) struct Workspace {
+	pub(super) timings: Option<BuildTimes>,
 	pub(super) threads: BTreeMap<u32, Thread>,
 	pub(super) calls: CallGraphBuilder,
 	pub(super) assembly: FxHashMap<u32, Disasm>,
 	pub(super) backing: Mutex<Backing>,
 	pub(super) strings: Vec<TraceString>,
 	pub(super) legacy_strings: OnceLock<Vec<TraceString>>,
+	pub(super) string_rebuild: Mutex<()>,
 	pub(super) so: std::sync::RwLock<SoStrings>,
 }
 
@@ -122,6 +134,7 @@ impl Workspace {
 #[derive(Serialize)]
 pub struct IndexStatus {
 	pub threads: Vec<ThreadSummary>,
+	pub clocks: BTreeMap<u32, bool>,
 	pub indexed_bytes: u64,
 	pub phase: &'static str,
 	pub done: bool,
@@ -148,6 +161,7 @@ pub(super) enum Source {
 pub struct TraceIndex {
 	source: Source,
 	pub(super) flows: Mutex<FlowStore>,
+	pub(super) search: OnceLock<super::filter_cache::Cache>,
 	pub(super) names: std::sync::RwLock<super::annotations::Names>,
 	session: TraceSessionInfo,
 	maps: Vec<MapRegionInfo>,
@@ -174,10 +188,17 @@ impl TraceIndex {
 		Ok(index)
 	}
 
+	pub fn open_cached_atr(path: &Path, ktr: &KtrFile) -> Result<Option<Self>> {
+		let Some(origin) = &ktr.origin else { return Ok(None) };
+		let Some((source, session, maps, flows)) = Archive::cached(path, origin)? else { return Ok(None) };
+		Ok((flows.version == Some(5)).then(|| Self::from_source(source, session, maps, flows)))
+	}
+
 	fn from_source(source: Source, session: TraceSessionInfo, maps: Vec<MapRegionInfo>, flows: FlowStore) -> Self {
 		Self {
 			source,
 			flows: Mutex::new(flows),
+			search: OnceLock::new(),
 			names: Default::default(),
 			session,
 			maps,
@@ -234,6 +255,47 @@ impl TraceIndex {
 		}
 	}
 
+	pub fn supplemental_symbols(&self) -> &SymbolStore {
+		match &self.source {
+			Source::Ktr(file) => &file.supplements,
+			Source::Atr(archive) => &archive.symbols.supplements,
+		}
+	}
+
+	pub fn attach_symbol_file(&mut self, path: &Path) -> Result<()> {
+		let name = path.file_name().and_then(|p| p.to_str())
+			.ok_or_else(|| CortexError::InvalidArg("Expected an SO filename".into()))?;
+		if self.data.get().is_some() {
+			return Err(CortexError::InvalidArg("Attach symbols before indexing".into()));
+		}
+		if let Source::Ktr(file) = &mut self.source {
+			return file.attach_so(path);
+		}
+		let table = MainSoSymbols::load_file(path, name)?.functions
+			.ok_or_else(|| CortexError::InvalidArg(format!("No functions in {name}")))?;
+		self.attach_module_symbols(table)
+	}
+
+	pub fn attach_module_symbols(&mut self, table: KsymTable) -> Result<()> {
+		if self.data.get().is_some() || table.is_empty() {
+			return Err(CortexError::InvalidArg("Attach a non-empty symbol table before indexing".into()));
+		}
+		let name = &table.so_name;
+		let main = self.session.module_name.rsplit('/').next() == Some(name.as_str());
+		table.validate_attachment(
+			self.maps.iter().map(|m| m.path.as_str()),
+			self.embedded_symbols().and_then(|s| s.get(name)),
+			self.supplemental_symbols().get(name),
+			main,
+		)?;
+		match &mut self.source {
+			Source::Ktr(file) => file.supplements.insert(table),
+			Source::Atr(archive) => archive.symbols.supplements.insert(table),
+		}
+		self.flows.lock().unwrap().archived = false;
+		Ok(())
+	}
+
 	pub fn archived_main_so(&self) -> Option<&MainSoSymbols> {
 		match &self.source {
 			Source::Ktr(_) => None,
@@ -282,7 +344,69 @@ impl TraceIndex {
 		start: usize,
 		count: usize,
 	) -> Result<(usize, Vec<&TraceString>)> {
-		Ok(self.string_filter.page(self.trace_strings()?, query, start, count, |s| &s.text))
+		self.scoped_strings(None, query, start, count)
+	}
+
+	pub fn scoped_strings(
+		&self,
+		scope: Option<(u32, Option<[u64; 2]>)>,
+		query: &str,
+		start: usize,
+		count: usize,
+	) -> Result<(usize, Vec<&TraceString>)> {
+		self.string_results(scope, None, query, start, count)
+	}
+
+	pub fn string_results(
+		&self,
+		scope: Option<(u32, Option<[u64; 2]>)>,
+		call: Option<u32>,
+		query: &str,
+		start: usize,
+		count: usize,
+	) -> Result<(usize, Vec<&TraceString>)> {
+		let rows = self.trace_strings()?;
+		let (window, includes) = self.string_window(rows, scope, call)?;
+		let key = scope.map(|(tid, range)| StringScope { tid, range: range.unwrap_or([0, u64::MAX]), call });
+		Ok(self.string_filter.page(&rows[window], key, query, start, count, |s| {
+			includes(s.step) && s.text.contains(query)
+		}))
+	}
+
+	pub fn string_window(
+		&self,
+		rows: &[TraceString],
+		scope: Option<(u32, Option<[u64; 2]>)>,
+		self_call: Option<u32>,
+	) -> Result<(std::ops::Range<usize>, impl Fn(u64) -> bool + '_)> {
+		let mut window = 0..rows.len();
+		let mut nodes = &[][..];
+		if let Some((tid, range)) = scope {
+			let [mut first, mut end] = range.unwrap_or([0, u64::MAX]);
+			if let Some(id) = self_call {
+				nodes = self.nodes(tid)?;
+				let node = nodes.get(id as usize).ok_or_else(|| CortexError::InvalidArg("Unknown call".into()))?;
+				first = first.max(node.body_start());
+				end = end.min(node.end_step.saturating_add(1));
+			}
+			let bound = |step| rows.partition_point(|s| (s.tid, s.step) < (tid, step));
+			window = bound(first)..bound(end.max(first));
+		}
+		Ok((window, move |step| {
+			let Some(owner) = self_call else { return true };
+			let mut current = nodes[..nodes.partition_point(|n| n.start_step < step)].last();
+			while let Some(node) = current.filter(|n| n.id > owner) {
+				if node.end_step >= step {
+					return false;
+				}
+				current = node.parent_id.and_then(|id| nodes.get(id as usize));
+			}
+			true
+		}))
+	}
+
+	pub fn needs_archive(&self) -> bool {
+		self.data.get().is_some_and(|data| data.is_ok()) && !self.flows.lock().unwrap().archived
 	}
 
 	pub fn save_atr(&self, path: &Path) -> Result<()> {
@@ -312,6 +436,14 @@ impl TraceIndex {
 		Ok(self.flows.lock().unwrap().put((tid, call, version), graph)?)
 	}
 
+	pub fn build_times(&self) -> Option<BuildTimes> {
+		self.data.get()?.as_ref().ok()?.timings
+	}
+
+	pub fn indexed_bytes(&self) -> u64 {
+		self.progress.load(Ordering::Relaxed)
+	}
+
 	pub fn cancel(&self) {
 		self.cancelled.store(true, Ordering::Relaxed);
 	}
@@ -332,15 +464,20 @@ impl TraceIndex {
 	}
 
 	pub fn build_in(&self, directory: &Path) {
-		self.data
-			.get_or_init(|| self.parse(directory).map_err(|e| e.to_string()));
+		self.data.get_or_init(|| {
+			self.search.get_or_init(|| super::filter_cache::Cache::new(directory));
+			self.parse(directory).map_err(|e| e.to_string())
+		});
 	}
 
 	fn parse(&self, directory: &Path) -> Result<Workspace> {
 		let mut data = match &self.source {
-			Source::Ktr(ktr) => super::build::parse(ktr, directory, &self.progress, &self.cancelled)?,
+			Source::Ktr(ktr) => super::build::parse(ktr, directory, &self.progress, &self.cancelled, self.search.get())?,
 			Source::Atr(archive) => archive.restore(&self.cancelled)?,
 		};
+		if let Source::Atr(archive) = &self.source {
+			data.calls.restore_symbols(&archive.symbols);
+		}
 		super::jni::resolve(&mut data, &self.maps, self.session.module_base, &self.cancelled)?;
 		Ok(data)
 	}
@@ -356,8 +493,9 @@ impl TraceIndex {
 	pub fn status(&self) -> IndexStatus {
 		let mut status = IndexStatus {
 			threads: Vec::new(),
+			clocks: BTreeMap::new(),
 			done: self.data.get().is_some(),
-			indexed_bytes: self.progress.load(Ordering::Relaxed),
+			indexed_bytes: self.indexed_bytes(),
 			phase: match self.source {
 				Source::Ktr(_) => "parsing",
 				Source::Atr(_) => "restoring",
@@ -367,6 +505,9 @@ impl TraceIndex {
 		match self.data.get() {
 			Some(Ok(data)) => {
 				for (&tid, thread) in &data.threads {
+					if let Some(clock) = thread.clock.get() {
+						status.clocks.insert(tid, clock.usable());
+					}
 					let (call_count, ext_call_count) = data.calls.counts(tid);
 					status.threads.push(ThreadSummary {
 						tid,
@@ -432,8 +573,8 @@ impl TraceIndex {
 	) -> Result<CallSearchPage> {
 		let calls = &self.workspace()?.calls;
 		let mut search = self.call_search.lock().unwrap();
-		search.update(calls, &CallSearchRequest {tid, query:text.into(), fold_libraries:folded, sort:CallSort::Call, start,count,call_id,range:None}, &self.names.read().unwrap());
-		let mut page = search.page(calls, start, count, call_id, |node| node);
+		search.update(calls, &CallSearchRequest {tid, query:text.into(), fold_libraries:folded, sort:CallSort::Call, start,count,stride:1,call_id,range:None}, &self.names.read().unwrap());
+		let mut page = search.page(calls, start, count, 1, call_id, |node| node);
 		drop(search);
 		self.fill_arguments(&mut page.rows)?;
 		Ok(page)
@@ -445,7 +586,7 @@ impl TraceIndex {
 		let mut search = self.call_search.lock().unwrap();
 		let names = self.names.read().unwrap();
 		search.update(&data.calls, request, &names);
-		let mut page = search.page(&data.calls, request.start, request.count, request.call_id, |node| data.call_row(node, view, &names));
+		let mut page = search.page(&data.calls, request.start, request.count, request.stride, request.call_id, |node| data.call_row(node, view, &names));
 		drop(names);
 		drop(search);
 		self.fill_arguments(page.rows.iter_mut().map(|row| &mut row.node))?;

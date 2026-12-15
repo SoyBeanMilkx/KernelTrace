@@ -2,11 +2,12 @@ use super::*;
 use spec::{Kind, Shape, in_set, kind};
 
 const COMMON: &str =
-	"format max_bytes timeout_ms cursor page_size limit fields text_offset text_length other use_other so symbol_source symbol_map";
+	"format max_bytes timeout_ms cursor page_size limit fields text_offset text_length other use_other so symbol_source symbol_map metrics progress prefer_atr";
 
 fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 	let mut schema = match kind(cmd, key) {
 		Kind::Flag => ty("boolean"),
+		Kind::Number(_, _) if key == "width" => json!({"enum":[4,8]}),
 		Kind::Number(lo, hi) => bounds(lo, hi),
 		Kind::Decimal(false) => ty("UInput"),
 		Kind::Decimal(true) => json!({"$ref":"#/$defs/UInput","not":{"enum":["0",0]}}),
@@ -18,8 +19,12 @@ fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 		Kind::Text if key == "reg" => {
 			json!({"type":"string","pattern":"^([xX]([0-9]|[12][0-9]|30)|[fF][pP]|[lL][rR]|[sS][pP]|[nN][zZ][cC][vV])$"})
 		}
+		Kind::Text if cmd == "notes" && spec::writes(cmd, view) && matches!(key, "text" | "name") => {
+			json!({"type":"string","pattern":r"\S","x-max-utf8-bytes":if key == "text" {65536} else {256}})
+		}
 		Kind::Text => json!({"type":"string","minLength":1}),
 		Kind::Enum(_) if key == selector(cmd) => json!({"const":view}),
+		Kind::Enum(_) if key == "format" && spec::writes(cmd, view) => choice("json"),
 		Kind::Enum(set) => choice(set),
 		Kind::Array => {
 			let mut array = list(match key {
@@ -50,9 +55,16 @@ fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 		"address_mode" => json!("auto"),
 		"stdin" => json!(true),
 		"length" if cmd == "search" => json!("1"),
-		"direction" => json!("asc"),
+		"sort_by" if cmd == "calls" => json!("start"),
+		"sort_by" if view == "instances" => json!("total_steps"),
+		"sort_by" => json!("self_steps"),
+		"direction" if cmd == "stats" => json!("desc"),
+		"direction" if cmd != "taint" && cmd != "calls" => json!("asc"),
+		"width" => json!(8),
 		"detail" => json!("compact"),
+		"scope" if cmd == "strings" => json!("subtree"),
 		"scope" => json!("inclusive"),
+		"at" if view == "definitions" => json!("before"),
 		"at" => json!("after"),
 		"level" => json!("quick"),
 		_ if key != "use_other" && matches!(kind(cmd, key), Kind::Flag) => json!(false),
@@ -60,6 +72,9 @@ fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 	};
 	if !default.is_null() {
 		schema["default"] = default;
+	}
+	if (cmd, view, key) == ("calls", "list", "direction") {
+		schema["description"] = json!("Defaults to asc for start, desc for step counts.");
 	}
 	if (cmd, view, key) == ("decode", "steps", "max_bytes") {
 		schema["description"] = json!("If omitted, one step with mem may exceed the default page budget up to the maximum. An explicit limit is always enforced.");
@@ -83,13 +98,16 @@ fn constraints(cmd: &str, view: &str, shape: &Shape) -> Vec<Value> {
 	if in_set(shape.options, "address_mode") {
 		rules.push(json!({"dependentRequired":{"address_mode":["address"]}}));
 	}
+	if in_set(shape.options, "exact") {
+		rules.push(json!({"dependentRequired":{"exact":["text"]}}));
+	}
 	if in_set(shape.options, "scope") {
 		let calls = if cmd == "diff" { "left_call right_call" } else { "call" };
 		rules.push(json!({"if":{"required":["scope"]},"then":any(calls)}));
 	}
 	if shape.allows(cmd, view, "text_offset") {
 		let field = match view {
-			"dynamic" | "static" => "text",
+			"dynamic" | "static" | "summary" => "text",
 			"marks" => "note",
 			"maps" => "path",
 			_ => "name",
@@ -99,6 +117,17 @@ fn constraints(cmd: &str, view: &str, shape: &Shape) -> Vec<Value> {
 		}}));
 	}
 	match (cmd, view) {
+		("taint", _) => rules.push(json!({"dependentRequired":{"expand":["group_by"]},"oneOf":[
+			{"required":["reg"],"not":any("address length")},
+			{"required":["address","length"],"not":any("reg width")}
+		]})),
+		("notes", "annotate" | "rename") => {
+			let key = if view == "annotate" { "text" } else { "name" };
+			rules.push(json!({"oneOf":[
+				{"required":[key],"properties":{"clear":{"const":false}}},
+				{"required":["clear"],"properties":{"clear":{"const":true}},"not":{"required":[key]}}
+			]}));
+		}
 		("memory", _) => {
 			rules.push(json!({"if":{"required":["fields"],"properties":{"fields":{"contains":{"const":"bytes_base64"}}}},
 				"then":{"properties":{"encoding":{"not":{"const":"coverage"}},"format":{"not":{"const":"coverage"}}}}}));
@@ -155,14 +184,19 @@ fn constraints(cmd: &str, view: &str, shape: &Shape) -> Vec<Value> {
 	rules
 }
 
-fn alternatives(cmd: &str) -> Result<Value> {
+fn alternatives(cmd: &str, batch_only: bool) -> Result<Value> {
 	let variants = views(cmd)?;
 	let mut branches = Vec::new();
 	let mut cli = json!({});
 	for &view in &variants {
+		let writes = spec::writes(cmd, view);
+		let batch = batch_allowed(cmd) && !writes;
+		if batch_only && !batch {
+			continue;
+		}
 		let shape = shape(cmd, view)?;
 		let mut props = json!({});
-		if batch_allowed(cmd) && cmd != "schema" {
+		if batch && cmd != "schema" {
 			props["input"] = json!({"type":"string","minLength":1,
 				"description":"Batch only. Supply the input until bound, then omit or repeat the same file."});
 		}
@@ -198,16 +232,19 @@ fn alternatives(cmd: &str) -> Result<Value> {
 				});
 				cli_options[key] = description;
 			}
-			if batch_allowed(cmd) && key == "format" {
+			if batch && key == "format" {
 				param["enum"].as_array_mut().unwrap().retain(|v| v != "jsonl");
 			}
-			if !batch_allowed(cmd) || !in_set("symbol_map symbol_source so", key) {
+			if !batch || !in_set("symbol_map symbol_source so prefer_atr", key) {
 				props[key] = param;
 			}
 		}
 		let rules = constraints(cmd, view, &shape);
 		let label = if view.is_empty() { cmd } else { view };
-		cli[label] = json!({"options":cli_options,"required":needs,"constraints":rules});
+		cli[label] = json!({"writes":writes,"batch":batch,"options":cli_options,"required":needs,"constraints":rules});
+		if (cmd, view) == ("session", "close") {
+			cli[label]["batch_only"] = json!(true);
+		}
 		let keys: Vec<_> = words(shape.keys)
 			.into_iter()
 			.filter(|&k| k != "request_index")
@@ -241,13 +278,13 @@ fn alternatives(cmd: &str) -> Result<Value> {
 }
 
 pub(super) fn args(cmd: &str) -> Result<Value> {
-	let mut schema = alternatives(cmd)?;
+	let mut schema = alternatives(cmd, false)?;
 	schema["$schema"] = json!(DRAFT);
 	schema["$defs"] = defs();
 	if cmd == "batch" {
 		let mut entries = Vec::new();
 		for &(name, _, _) in COMMANDS.iter().filter(|v| batch_allowed(v.0)) {
-			let mut options = alternatives(name)?;
+			let mut options = alternatives(name, true)?;
 			options.as_object_mut().unwrap().remove("x-cli");
 			let mut entry = object(json!({
 				"id":{"type":"string","minLength":1,"maxLength":128,"x-max-utf8-bytes":128},
@@ -260,7 +297,7 @@ pub(super) fn args(cmd: &str) -> Result<Value> {
 		schema["x-cli"]["optional_positionals"] = json!(["input"]);
 		schema["x-cli"]["stdin"] = json!({
 			"format":"jsonl","item":ty("Request"),"utf8_bom":"optional_per_line","blank_lines":"ignore",
-			"input_binding":"Use the positional input or args.input on the first successful non-schema request. Later requests must use the same file.",
+			"input_binding":"Use the positional input or args.input on the first successful non-schema request. Bind another file after session close.",
 			"pages_per_request":1
 		});
 	}

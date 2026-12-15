@@ -1,11 +1,16 @@
 mod jni;
+mod jni_links;
+mod libc;
 mod memory;
 mod methods;
 mod observations;
 mod prototype;
 mod system;
+#[cfg(test)]
+mod tests;
 
 use super::index::TraceIndex;
+use super::jni::method_from_symbol;
 use crate::arm64::flow::{FlowKind, classify_flow};
 use crate::error::{CortexError, Result};
 use crate::model::CallNode;
@@ -21,18 +26,34 @@ pub enum Target {
 }
 
 #[derive(Serialize, Debug)]
+pub struct FileOrigin {
+	pub step: u64,
+	pub path: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
 pub struct Field {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub file: Option<FileOrigin>,
 	pub text: String,
 	pub raw: Option<String>,
 	pub is_address: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub type_name: Option<&'static str>,
 }
 
 impl Field {
+	fn with_type(self, kind: Kind) -> Self {
+		Self { type_name: kind.type_name(), ..self }
+	}
+
 	fn value(text: String, raw: u64) -> Self {
 		Self {
 			text,
 			raw: Some(format!("{raw:#x}")),
 			is_address: false,
+			type_name: None,
+			file: None,
 		}
 	}
 	fn address(text: String, address: u64) -> Self {
@@ -46,6 +67,8 @@ impl Field {
 			text: text.into(),
 			raw: None,
 			is_address: false,
+			type_name: None,
+			file: None,
 		}
 	}
 	fn missing() -> Self {
@@ -69,6 +92,8 @@ pub struct Method {
 
 #[derive(Serialize, Debug)]
 pub struct Inspection {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub jni: Option<jni_links::JniContext>,
 	pub arguments: Vec<Argument>,
 	pub result: Field,
 	pub typed: bool,
@@ -105,6 +130,8 @@ struct Frame<'a> {
 }
 
 fn describe(frame: Frame, entry: &Memory, resume_step: u64) -> Result<Inspection> {
+	let anonymous = frame.proto.is_some_and(|p| p.args.get(2) == Some(&("prot", Kind::Protection)))
+		&& frame.regs.get(3).is_some_and(|flags| flags & super::memory::effects::MAP_ANONYMOUS != 0);
 	let mut arguments = Vec::new();
 	let mut gp = 0;
 	let mut arg = |name: &str, kind: Kind| -> Result<()> {
@@ -114,17 +141,23 @@ fn describe(frame: Frame, entry: &Memory, resume_step: u64) -> Result<Inspection
 			let value = frame.regs.get(gp).copied();
 			gp += 1;
 			match value {
-				Some(v) => field(entry, resume_step, frame.ret, kind, v)?,
+				Some(v) => {
+					let mut field = field(entry, resume_step, frame.ret, kind, v)?;
+					if matches!(kind, Kind::Fd | Kind::DirFd) && !anonymous && v as i32 >= 0 {
+						field.file = entry.file(v as i32)?;
+					}
+					field
+				}
 				None => Field::missing(),
 			}
 		};
 		arguments.push(Argument {
 			name: name.into(),
-			value,
+			value: value.with_type(kind),
 		});
 		Ok(())
 	};
-	if let Some(name) = frame.receiver {
+	if let Some(name) = frame.receiver.filter(|_| frame.proto.is_some()) {
 		arg(name, Kind::Pointer)?;
 	}
 	let result_kind = if let Some(proto) = &frame.proto {
@@ -175,8 +208,9 @@ fn describe(frame: Frame, entry: &Memory, resume_step: u64) -> Result<Inspection
 		(_, Some(v)) => field(entry, resume_step, frame.ret, result_kind, v)?,
 	};
 	Ok(Inspection {
+		jni: None,
 		arguments,
-		result,
+		result: result.with_type(result_kind),
 		typed: frame.proto.is_some(),
 		variadic_registers: if frame.proto.is_some_and(|p| p.variadic) {
 			frame
@@ -219,6 +253,7 @@ impl TraceIndex {
 					.get(1)
 					.filter(|r| {
 						r.invocation_id == rows[0].invocation_id
+							&& r.flags & crate::format::DISCONTINUITY == 0
 							&& r.pc == rows[0].pc.wrapping_add(4)
 					})
 					.and(svc.ret);
@@ -259,21 +294,22 @@ impl TraceIndex {
 			let next = rows.get((site.step - first.step + 1) as usize);
 			next.filter(|r| {
 				r.invocation_id == site.invocation_id
-					&& (r.pc == first.pc.wrapping_add(4)
-						|| r.pc == site.regs[30]
-						|| r.flags & crate::format::KTRACE_REC_EXT_RETURN != 0)
+					&& super::callgraph::external_resume(
+						first.pc, classify_flow(site.pc, site.insn), site.regs[30], r.pc, r.flags,
+					)
 			})
 			.map(|r| r.regs[0])
 		} else {
 			node.ret_val
 		};
+		let module = node.module.rsplit('/').next().unwrap_or(&node.module);
 		let symbol = node.name.rsplit('!').next().unwrap_or(&node.name);
-		let (receiver, proto) = if let Some(name) = symbol.strip_prefix("JNIEnv::") {
-			(Some("env"), jni::signature(name))
-		} else if let Some(name) = symbol.strip_prefix("JavaVM::") {
-			(Some("vm"), jni::signature(name))
-		} else {
-			(None, system::library(&node.module, symbol, &site.regs))
+		let method = self.workspace()?.calls.jni_label(tid, site.step)
+			.and_then(|label| method_from_symbol(module, label))
+			.or_else(|| method_from_symbol(module, symbol));
+		let (receiver, proto) = match method {
+			Some((receiver, name)) => (Some(receiver), jni::signature(name)),
+			None => (None, system::library(module, symbol, &site.regs)),
 		};
 		let entry = Memory::at(self, tid, site.step, node.invocation_id);
 		let mut detail = describe(
@@ -287,7 +323,13 @@ impl TraceIndex {
 			&entry,
 			node.end_step.max(site.step).saturating_add(1),
 		)?;
-		if symbol == "JNIEnv::RegisterNatives" {
+		if let (Some((receiver, name)), Some(proto)) = (method, proto) {
+			detail.arguments[0].value.type_name = Some(if receiver == "vm" { "JavaVM*" } else { "JNIEnv*" });
+			if receiver == "env" {
+				detail.jni = jni_links::context(&entry, node, name, &proto, &site.regs, ret);
+			}
+		}
+		if method == Some(("env", "RegisterNatives")) {
 			detail.method_count = (site.regs[3] as i32).max(0) as usize;
 			detail.methods =
 				methods::page(&entry, site.regs[2], detail.method_count, method_start)?;

@@ -1,4 +1,7 @@
 mod content;
+mod notes;
+mod strings;
+pub(super) use strings::Summary;
 
 use super::*;
 use cortex_core::engine::inventory::Inventory;
@@ -14,9 +17,11 @@ pub(super) fn inventory<'a>(ctx: &'a Context, q: &Query) -> Result<&'a Inventory
 
 pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let mut page = match (q.cmd.as_str(), q.view("")) {
+		("strings", view) => strings::run(ctx, q, view)?,
 		("info", "overview") => overview(ctx, q)?,
 		("info", "threads") => threads(ctx, q)?,
 		("info", "invocations") => invocations(ctx, q)?,
+		("notes", view) => notes::run(ctx, q, view)?,
 		_ => content::run(ctx, q)?,
 	};
 	if let Some(ktr) = ctx.reader()?.ktr()
@@ -106,7 +111,7 @@ pub(super) fn counts(ctx: &Context, q: &Query, full: bool) -> Result<Value> {
 		physical::counts(ctx, q)?
 	} else {
 		json!({
-			"raw_records":null, "non_snapshot_records":null, "snapshots":null, "attached_snapshots":null,
+			"raw_records":null, "non_snapshot_records":null, "vector_records":null, "snapshots":null, "attached_snapshots":null,
 			"unattached_snapshots":null, "instruction_steps":null
 		})
 	};
@@ -159,7 +164,7 @@ fn overview(ctx: &Context, q: &Query) -> Result<Page> {
 	let maps = reader.map_regions();
 	let counts = counts(ctx, q, !fast)?;
 	let mut capabilities = json!({});
-	for name in "bytes ktr_raw sections steps invocations maps registers memory calls dynamic_strings static_strings cfg stats diff clock notes split".split_ascii_whitespace() {
+	for name in "bytes ktr_raw sections steps invocations maps registers memory calls dynamic_strings static_strings cfg taint references stats diff clock notes split".split_ascii_whitespace() {
 		let ready = match name {
 			"bytes" => Some(true),
 			"ktr_raw" | "sections" | "split" => Some(ctx.is_ktr()),

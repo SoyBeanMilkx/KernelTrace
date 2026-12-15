@@ -1,7 +1,8 @@
+import { Spinner } from "../chrome/Progress";
 import { ChoiceField } from "../chrome/ChoiceField";
 import { ListTree } from "lucide-react";
 import { FitButton } from "../chrome/FitText";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
 import { REG_NAMES } from "../lib/types";
@@ -77,7 +78,7 @@ export function ReferenceDialog({ id, origin, currentTid, currentStep, threads, 
 			</>}
 		</div>
 		<div ref={list} className="reference-results" aria-busy={!result && !error}>
-			{error ? <p role="alert">{error}</p> : !result ? <p role="status">Searching trace…</p>
+			{error ? <p role="alert">{error}</p> : !result ? <p role="status"><Spinner/>Searching trace…</p>
 				: result.page.hits.length ? result.page.hits.map((h, i) => <div key={i} className="reference-entry"><button className="reference-hit" onClick={() => onJump(result.tid, h.step)}>
 					<span className="text-accent">{h.kind}</span><span>#{h.step} · T{result.tid}</span><span>{h.instruction}</span>
 					<span className="reference-location">{h.pc} · {h.function}{h.access ? ` · ${h.access.address} · ${h.access.size} B · ${h.access.value ?? "?"} · ${h.access.confidence}` : " · derived"}</span>

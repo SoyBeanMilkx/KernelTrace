@@ -70,6 +70,32 @@ pub(super) fn build(index: &TraceIndex, q: &Query) -> Result<Cache> {
 			}
 			Ok(row)
 		}),
+		"dependencies" => {
+			let control = checked(q, obs.dependencies(&graph, cancelled))?;
+			let detail = if let Some(edge) = q.u("edge") {
+				let id = control.arms.iter().position(|a| a.edge as u64 == edge)
+					.ok_or_else(|| error("NOT_FOUND", "No observed control dependence for this edge"))?;
+				Some((id, control.members(&control.arms[id])))
+			} else {
+				None
+			};
+			let count = detail.as_ref().map_or(control.arms.len(), |(_, members)| members.len());
+			Cache::new(q, data, count, move |_, i| {
+				let (id, block) = detail.as_ref().map_or((i, None), |(arm, members)| (*arm, Some(members[i])));
+				let arm = &control.arms[id];
+				let edge = &obs.edges[arm.edge];
+				let from = graph.owner[edge.from];
+				let join = control.postdom[from] as usize;
+				Ok(json!({
+					"edge_id":arm.edge.to_string(), "block_id":block.map(|b|b.to_string()),
+					"from_block":from.to_string(), "to_block":graph.owner[edge.to].to_string(),
+					"kind":arm.kind, "hits":edge.hits.to_string(), "dependent_count":arm.count.to_string(),
+					"join_block":(join < graph.blocks.len()).then(||join.to_string()),
+					"first_step":edge.first_from.to_string(),
+					"block_step":block.map(|b|obs.sites[graph.blocks[b].entry].first.to_string())
+				}))
+			})
+		}
 		"loops" => Cache::new(q, data, graph.loops.len(), move |_, i| {
 			let item = &graph.loops[i];
 			let edge = &obs.edges[item.edge];

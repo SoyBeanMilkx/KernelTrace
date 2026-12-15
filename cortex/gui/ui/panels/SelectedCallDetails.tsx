@@ -1,21 +1,30 @@
+import { CornerDownRight, CornerUpLeft, MapPin, StepForward, type LucideIcon } from "lucide-react";
 import { Confidence } from "../chrome/Confidence";
 import { useNotebook } from "../analysis/Notebook";
 import { useContext, useEffect, useState } from "react";
 import { getCallAtStep } from "../lib/client";
-import { demoInspection } from "../lib/demoInspection";
+import { compactFunctionName } from "../lib/format";
 import { bodyStart, type CallNode } from "../lib/types";
 import { CallInstruction } from "../state/panelContexts";
 import { CallInspection } from "./CallInspection";
 
 interface Props {
-	fileId?: number;
+	fileId: number;
 	tid: number | null;
 	pinned: CallNode | null;
-	demoNodes?: CallNode[];
 	onJumpStep: (step: number, keepCall?: boolean) => void;
 }
 
-export function SelectedCallDetails({ fileId, tid, pinned, demoNodes, onJumpStep }: Props) {
+function CallJump({ label, icon: Icon, step, jump, keepCall, hint }: {
+	label: string; icon: LucideIcon; step: number; jump: Props["onJumpStep"]; keepCall?: boolean; hint?: string;
+}) {
+	return <md-filled-tonal-button aria-label={label} title={`${hint ?? label} · #${step}`} onClick={() => jump(step, keepCall)}>
+		<Icon size={15} aria-hidden="true" />
+		<span>{label}</span>
+	</md-filled-tonal-button>;
+}
+
+export function SelectedCallDetails({ fileId, tid, pinned, onJumpStep }: Props) {
 	const notebook = useNotebook();
 	const row = useContext(CallInstruction);
 	const [preview, setPreview] = useState<{ fileId: number; tid: number; step: number; node: CallNode | null }>();
@@ -23,32 +32,47 @@ export function SelectedCallDetails({ fileId, tid, pinned, demoNodes, onJumpStep
 	const step = row?.step;
 	const active = row?.call_id;
 	useEffect(() => {
-		if (!inspectRow || fileId === undefined || tid === null || step === undefined || active === undefined) return;
+		if (!inspectRow || tid === null || step === undefined || active === undefined) return;
 		let live = true;
 		getCallAtStep(fileId, tid, step, active).then(node => {
 			if (live) setPreview({ fileId, tid: tid, step, node });
 		}, () => { if (live) setPreview(undefined); });
 		return () => { live = false; };
 	}, [inspectRow, fileId, tid, step, active]);
-	const atStep = fileId === undefined ? demoNodes?.find(n => n.parent_id !== null && n.start_step === step)
-		: preview?.fileId === fileId && preview.tid === tid && preview.step === step ? preview.node : null;
+	const atStep = preview?.fileId === fileId && preview.tid === tid && preview.step === step ? preview.node : null;
 	const inspected = inspectRow && atStep ? atStep : pinned;
 	if (!inspected) return null;
+	const entry = bodyStart(inspected);
+	const last = inspected.return_step ?? inspected.end_step;
+	const hasReturn = inspected.return_step != null;
+	const name = notebook.name(inspected);
+	const hasBody = inspected.total_steps > 0;
 	return <section key={inspected.tid + "/" + inspected.id} className="call-inspector" aria-label="Selected call details">
 		<header>
-			<strong className={`font-mono-code ${inspected.is_external ? "text-external" : "text-ink"}`}>{notebook.name(inspected)}</strong>
-			<div className="mt-0.5 break-all font-mono-code text-muted">{inspected.module} · <Confidence level={inspected.body_confidence ?? "derived"} /> · {inspected.total_steps ? `#${bodyStart(inspected)}–#${inspected.end_step} · ${inspected.self_steps.toLocaleString()} self steps` : "Body not recorded"}</div>
+			<strong title={name} className={`block truncate font-mono-code ${inspected.is_external ? "text-external" : "text-ink"}`}>{compactFunctionName(name)}</strong>
+			<div className="call-meta font-mono-code text-muted">
+				<span className="truncate" title={inspected.module}>{inspected.module}</span>
+				{hasBody ? <Confidence level={inspected.body_confidence ?? "derived"} /> :
+					<button className="call-site-link" aria-label={`Call site #${inspected.start_step}`}
+						title="Go to call site · function body not recorded" onClick={() => onJumpStep(inspected.start_step)}>
+						<MapPin size={11} />#{inspected.start_step}
+					</button>}
+			</div>
+			{hasBody && <div className="flex flex-wrap gap-x-2 font-mono-code text-muted">
+				<span>#{entry}–<wbr />#{inspected.end_step}</span>
+				<span>{inspected.self_steps.toLocaleString()} self steps</span>
+			</div>}
 		</header>
 		<div className="inspector-body">
 			<CallInspection key={inspected.id} fileId={fileId} tid={inspected.tid} target={{ call: inspected.id }}
-				fallback={() => demoInspection(inspected)} />
+				onJumpStep={onJumpStep} />
 		</div>
-		<footer className="flex flex-wrap gap-1.5">
-			{inspected.parent_id !== null && <md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(inspected.start_step)}>Call site</md-filled-tonal-button>}
-			{inspected.total_steps > 0 && <>
-				<md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(bodyStart(inspected), inspected === pinned)}>Entry</md-filled-tonal-button>
-				<md-filled-tonal-button className="flex-1" onClick={() => onJumpStep(inspected.return_step ?? inspected.end_step, inspected === pinned && inspected.return_step != null)}>{inspected.return_step == null ? "Last record" : "Return"}</md-filled-tonal-button>
-			</>}
-		</footer>
+		{hasBody && <footer className="call-jumps">
+			{inspected.parent_id !== null && <CallJump label="Call site" icon={MapPin} step={inspected.start_step} jump={onJumpStep} />}
+			<CallJump label="Entry" icon={CornerDownRight} step={entry} jump={onJumpStep} keepCall={inspected === pinned} />
+			<CallJump label={hasReturn ? "Return" : "Last record"} icon={hasReturn ? CornerUpLeft : StepForward}
+				hint={hasReturn ? "Return instruction" : "Last recorded step in this call"}
+				step={last} jump={onJumpStep} keepCall={inspected === pinned && hasReturn} />
+		</footer>}
 	</section>;
 }

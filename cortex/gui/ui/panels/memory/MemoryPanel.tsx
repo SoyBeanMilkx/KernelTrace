@@ -1,3 +1,4 @@
+import { LoadingOverlay, Spinner } from "../../chrome/Progress";
 import { useConditionSearch } from "../../analysis/Workspace";
 import { FitButton, FitInput, FitLabel } from "../../chrome/FitText";
 import { useOpenReferences } from "../../references/ReferenceWorkspace";
@@ -13,7 +14,6 @@ import { ADDRESS_LIMIT, BYTES_PER_ROW, MAX_MEMORY_ROWS, MemorySnapshot, memoryPa
 import {
 	MemoryHighlight,
 	MemorySearchMode,
-	MemorySegment,
 	REG_NAMES,
 	TraceStep,
 } from "../../lib/types";
@@ -24,7 +24,7 @@ interface MemoryPanelProps {
 	image: boolean;
 	onExitImage: () => void;
 	snapshot: MemorySnapshot;
-	segments: MemorySegment[];
+	pending: boolean;
 	row: TraceStep | null;
 	baseAddr: bigint;
 	rows: number;
@@ -38,8 +38,7 @@ const QUICK_REGS = [31, 0, 1, 2, 29];
 
 export function MemoryPanel({
 	image, onExitImage,
-	snapshot,
-	segments,
+	snapshot, pending,
 	row,
 	baseAddr,
 	rows,
@@ -97,7 +96,7 @@ export function MemoryPanel({
 			style={{ fontSize: "var(--cortex-code-size)" }}
 			className="relative flex h-full w-full flex-col bg-panel"
 		>
-			<div className="panel-tools memory-tools flex-wrap justify-between text-xs">
+			<div className="panel-tools memory-tools flex-wrap justify-between text-ui">
 				<form onSubmit={handleSubmit} className="memory-query">
 					<div className="segments uppercase">
 						{(["addr", "hex", "text"] as const).map((m) => (
@@ -170,10 +169,10 @@ export function MemoryPanel({
 						<FitLabel>Regions</FitLabel>
 					</button>}
 
-					{tags.length === 1 && <button type="button" className="font-mono-code text-[10px] text-action"
+					{tags.length === 1 && <button type="button" className="font-mono-code text-caption text-action"
 						title={`Show recorded address ${hex64(observed(baseAddr))}`}
 						onClick={() => onFocusMemory(observed(baseAddr), 1, "cursor")}>TBI 0x{byteHex(tags[0])}</button>}
-					{!image && row && <span className="font-mono-code text-[10px] text-muted"
+					{!image && row && <span className="font-mono-code text-caption text-muted"
 						title="Last known bytes in this thread and recording segment, including the selected step">T{row.tid} · through #{row.step}</span>}
 					<md-icon-button
 						type="button"
@@ -192,7 +191,7 @@ export function MemoryPanel({
 				</div>
 			</div>
 
-			{tags.length > 1 && <div className="flex shrink-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-rule bg-subtle px-3 py-1 text-xs">
+			{tags.length > 1 && <div className="flex shrink-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-rule bg-subtle px-3 py-1 text-ui">
 				<span className="text-muted">Multiple address tags. Select a tag to view bytes</span>
 				{tags.map(tag => <button key={tag} className="font-mono-code text-action" type="button"
 					onClick={() => onFocusMemory((BigInt(tag) << 56n) | baseAddr, 1, "cursor")}>0x{byteHex(tag)}</button>)}
@@ -200,8 +199,8 @@ export function MemoryPanel({
 
 			{hasMatches && (
 				<div className="flex max-h-24 flex-col border-b border-rule bg-subtle">
-					<div className="flex flex-wrap items-center justify-between gap-x-2 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-						<span>{search.all ? (search.busy ? "Searching…" : "All ranges") : `This page · ${search.total?.toLocaleString()} matches`}</span>
+					<div className="flex flex-wrap items-center justify-between gap-x-2 px-3 py-1 section-label">
+						<span>{search.all ? (search.busy ? <><Spinner/>Searching…</> : "All ranges") : `This page · ${search.total?.toLocaleString()} matches`}</span>
 						{search.canScan && <button className="text-action" type="button" onClick={search.toggle}>
 							{search.busy ? "Stop" : search.all ? "This page" : "All ranges"}
 						</button>}
@@ -218,7 +217,7 @@ export function MemoryPanel({
 							Clear
 						</button>
 					</div>
-					<div className="flex flex-wrap gap-1 overflow-y-auto px-2.5 pb-1.5 font-mono-code text-[10.5px]">
+					<div className="flex flex-wrap gap-1 overflow-y-auto px-2.5 pb-1.5 font-mono-code text-caption">
 						{hits.length === 0 ? (
 							<span className="text-dim">{search.busy ? "Scanning known bytes…" : search.all ? "No further matches" : "No matches on this page"}</span>
 						) : (
@@ -250,9 +249,9 @@ export function MemoryPanel({
 					highlight={highlight}
 				/>
 
+				{pending && <LoadingOverlay label="Reading memory…"/>}
 				<SurfacePresence>{!image && showRegions && (
 					<MemoryRegions
-						segments={segments}
 						regionBases={snapshot.regionBases}
 						onSelect={(addr) => {
 							onFocusMemory(addr, 1, "cursor");

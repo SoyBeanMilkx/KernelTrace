@@ -1,5 +1,6 @@
 use super::{Edge, Observations, Site};
-use crate::arm64::flow::{FlowKind, classify_flow, sign_extend};
+use crate::arm64::branch::conditional_target;
+use crate::arm64::flow::{FlowKind, classify_flow};
 use crate::error::{CortexError, Result};
 
 pub struct Block {
@@ -25,15 +26,8 @@ pub struct Graph {
 }
 
 impl Site {
-	fn conditional_target(&self) -> Option<u64> {
-		let bits = match self.insn & 0x7e00_0000 {
-			0x3600_0000 => 14,
-			0x3400_0000 => 19,
-			_ if self.insn >> 24 == 0x54 => 19,
-			_ => return None,
-		};
-		let delta = sign_extend(u64::from(self.insn >> 5) & ((1 << bits) - 1), bits);
-		Some(self.pc.wrapping_add_signed(delta * 4))
+	pub(super) fn conditional_target(&self) -> Option<u64> {
+		conditional_target(self.pc, self.insn)
 	}
 }
 
@@ -62,7 +56,7 @@ impl Edge {
 }
 
 impl Observations {
-	pub fn graph(&self, cancelled: impl Fn() -> bool) -> Result<Graph> {
+	pub(super) fn partition(&self) -> (Vec<usize>, Vec<Block>) {
 		let mut next = vec![None; self.sites.len()];
 		let mut entry = vec![true; self.sites.len()];
 		for e in &self.edges {
@@ -88,12 +82,17 @@ impl Observations {
 			}
 			blocks.push(Block { entry: start, exit, site_count, in_degree: 0, out_degree: 0 });
 		}
+		(owner, blocks)
+	}
+
+	pub fn graph(&self, cancelled: impl Fn() -> bool) -> Result<Graph> {
+		let (owner, mut blocks) = self.partition();
 		let root = blocks.len();
 		let mut pred = vec![Vec::new(); root + 1];
 		let mut succ = vec![Vec::new(); root + 1];
 		let mut incoming = vec![0; root];
 		for e in &self.edges {
-			if next[e.from] == Some(e.to) {
+			if blocks[owner[e.from]].exit != e.from {
 				continue;
 			}
 			let (from, to) = (owner[e.from], owner[e.to]);
@@ -113,7 +112,7 @@ impl Observations {
 		let mut graph = Graph { owner, blocks, loops: Vec::new(), predecessors: pred };
 		let mut seen = vec![0; root];
 		for (edge, e) in self.edges.iter().enumerate() {
-			if next[e.from] == Some(e.to) {
+			if graph.blocks[graph.owner[e.from]].exit != e.from {
 				continue;
 			}
 			let (latch, header) = (graph.owner[e.from], graph.owner[e.to]);
@@ -173,12 +172,12 @@ fn postorder(root: usize, succ: &[Vec<usize>]) -> Vec<usize> {
 	order
 }
 
-fn dominators(
+pub(super) fn immediate_dominators(
 	root: usize,
 	succ: &[Vec<usize>],
 	pred: &[Vec<usize>],
 	cancelled: &impl Fn() -> bool,
-) -> Result<Vec<(usize, usize)>> {
+) -> Result<(Vec<usize>, Vec<usize>)> {
 	let order = postorder(root, succ);
 	let mut rank = vec![0; succ.len()];
 	let mut dom = vec![usize::MAX; succ.len()];
@@ -216,6 +215,16 @@ fn dominators(
 			}
 		}
 	}
+	Ok((order, dom))
+}
+
+fn dominators(
+	root: usize,
+	succ: &[Vec<usize>],
+	pred: &[Vec<usize>],
+	cancelled: &impl Fn() -> bool,
+) -> Result<Vec<(usize, usize)>> {
+	let (order, dom) = immediate_dominators(root, succ, pred, cancelled)?;
 	let mut tree = vec![Vec::new(); succ.len()];
 	for &id in &order[1..] {
 		tree[dom[id]].push(id);

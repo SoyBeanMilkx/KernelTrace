@@ -1,19 +1,23 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { useEffect, useRef, useState } from "react";
 
 export type Seed = { kind: "register"; register: number; width: number } | { kind: "memory"; address: string; length: number };
 export interface Start { tid: number; step: number; seed: Seed; forward: boolean; after: boolean }
 export interface TaintNode {
-	step: number; pc: string; instruction: string; function: string;
+	step: number; pc: string; instruction: string; function: string; call_id: number; group_step: number;
 	edges: { from: string; to: string; relation?: string; via: (number | null)[] }[];
 }
-interface Stop { step: number | null; reason: string }
-interface Batch { nodes: TaintNode[]; scanned: number; stop: Stop | null }
+export interface Stop {
+	step: number | null; reason: string; code: string; complete: boolean; missing_evidence: string | null;
+}
+export interface Counts { nodes: number; edges: number; groups: number; min_step: number | null; max_step: number | null }
+interface Batch { nodes: TaintNode[]; scanned: number; stop: Stop | null; summary: Counts }
 interface Runner { job: Promise<number>; live: boolean; busy: boolean; paused: boolean; released: boolean }
 
 export function useTaintScan(id: number, request: Start) {
 	const [pages, setPages] = useState<TaintNode[][]>([]);
 	const [scanned, setScanned] = useState(0);
+	const [summary, setSummary] = useState<Counts>({ nodes: 0, edges: 0, groups: 0, min_step: null, max_step: null });
 	const [busy, setBusy] = useState(true);
 	const [stop, setStop] = useState<Stop | null>(null);
 	const [error, setError] = useState("");
@@ -37,6 +41,7 @@ export function useTaintScan(id: number, request: Start) {
 				const batch = await invoke<Batch>("advance_taint", { id, job });
 				if (!run.live) return;
 				setScanned(n => n + batch.scanned);
+				setSummary(batch.summary);
 				if (batch.stop) { setStop(batch.stop); release(run); }
 				if (batch.nodes.length) {
 					setPages(previous => [...previous, batch.nodes]);
@@ -63,7 +68,7 @@ export function useTaintScan(id: number, request: Start) {
 		};
 	}, [id, request]);
 
-	return { pages, page, setPage, scanned, busy, stop, error,
+	return { pages, page, setPage, scanned, summary, busy, stop, error,
 		pause: () => { if (current.current) current.current.paused = true; },
 		more: () => { if (current.current && !error && !stop) void load(current.current); },
 	};

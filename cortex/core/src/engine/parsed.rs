@@ -5,7 +5,9 @@ use smallvec::SmallVec;
 use std::sync::Mutex;
 
 use super::build::Record;
+use super::vector_page::VectorPage;
 use super::callgraph::StepCallMeta;
+use super::filter_columns::Builder;
 use super::index::{TRACE_PAGE_SIZE, TraceIndex, Workspace};
 use super::replay::decode_svc;
 use crate::arm64::{Disasm, reg_name};
@@ -19,6 +21,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct ParsedRow {
 	#[serde(skip)]
 	pub pc: u64,
+	#[serde(skip)]
+	pub vectors: Option<std::sync::Arc<crate::format::vectors::VectorState>>,
 	#[serde(skip)]
 	pub insn: u32,
 	#[serde(skip)]
@@ -50,12 +54,14 @@ impl Workspace {
 		};
 		let mut regs = [0; KTRACE_REG_COUNT];
 		Ok(records
-			.read(&self.backing, &self.assembly)?
+			.read_block(&self.backing, &self.assembly, registers)?
 			.into_iter()
 			.enumerate()
 			.map(|(i, mut row)| {
 				let step = (block * TRACE_PAGE_SIZE + i) as u64;
-				if row.target.is_some() && let Some(label) = self.calls.jni_label(tid, step) {
+				if let Some(target) = &row.target
+					&& let Some(label) = self.calls.jni_display(tid, step)
+						.or_else(|| self.calls.restored.get(target).map(String::as_str)) {
 					row.target = Some(label.to_owned());
 				}
 				let op = assembly.then(|| &self.assembly[&row.insn]);
@@ -106,6 +112,7 @@ impl ParsedRow {
 			call_target: self.target,
 			call_is_external: self.external,
 			regs: before,
+			vectors: self.vectors,
 			deltas,
 			mem: self.mem,
 			svc: self.svc,
@@ -117,6 +124,8 @@ impl ParsedRow {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Block {
+	#[serde(skip)]
+	pub search: super::filter_cache::Slot,
 	#[serde(skip)]
 	pub(super) legacy_memory: bool,
 	pub(super) offset: u64,
@@ -134,6 +143,11 @@ struct Columns {
 	call_deltas: Vec<i32>,
 }
 
+pub(super) enum Observation {
+	Boundary(u32),
+	Access(MemAccess),
+}
+
 #[derive(Default)]
 pub(super) struct Encoder {
 	columns: Columns,
@@ -144,7 +158,7 @@ pub(super) struct Encoder {
 	raw: Vec<u8>,
 	pub count: usize,
 	pub touched: FxHashMap<u64, u16>,
-	pub observations: Vec<(u16, Option<MemAccess>)>,
+	pub observations: Vec<(u16, Observation)>,
 	categories: [Vec<u64>; 4],
 }
 
@@ -173,7 +187,7 @@ pub(super) fn touch(touched: &mut FxHashMap<u64, u16>, access: &MemAccess) {
 }
 
 impl Encoder {
-	pub fn push(&mut self, input: EncodeInput<'_>) -> Result<()> {
+	pub fn push(&mut self, input: EncodeInput<'_>, search: Option<&mut Builder>) -> Result<()> {
 		let EncodeInput {
 			step,
 			pre,
@@ -197,6 +211,7 @@ impl Encoder {
 		let mut mem = snaps;
 		mem.extend(decode_mem_accesses(step.pc, step.insn, pre, post));
 		let mut row = ParsedRow {
+			vectors: None,
 			pc: step.pc,
 			insn: step.insn,
 			timestamp: step.timestamp,
@@ -212,11 +227,14 @@ impl Encoder {
 			mem,
 			svc: decode_svc(classify_flow(step.pc, step.insn), pre, post),
 		};
+		if let Some(search) = search {
+			search.push(&row);
+		}
 		if step.segment_start {
-			self.observations.push((self.count as u16, None));
+			self.observations.push((self.count as u16, Observation::Boundary(step.invocation)));
 		}
 		for access in &row.mem {
-			self.observations.push((self.count as u16, Some(access.clone())));
+			self.observations.push((self.count as u16, Observation::Access(access.clone())));
 			touch(&mut self.touched, access);
 		}
 		for (bits, matched) in self.categories.iter_mut().zip([
@@ -255,12 +273,14 @@ impl Encoder {
 		Ok(())
 	}
 
-	pub fn finish(mut self) -> Result<(Block, Vec<u8>, FxHashMap<u64, u16>)> {
+	pub fn finish(mut self, vectors: VectorPage) -> Result<(Block, Vec<u8>, FxHashMap<u64, u16>)> {
 		bincode::DefaultOptions::new()
 			.serialize_into(&mut self.raw, &self.columns)
 			.map_err(|e| CortexError::InvalidFormat(e.to_string()))?;
+		vectors.write(&mut self.raw)?;
 		let compressed = lz4_flex::block::compress(&self.raw);
 		let block = Block {
+			search: Default::default(),
 			legacy_memory: false,
 			offset: 0,
 			size: compressed.len(),
@@ -292,6 +312,15 @@ impl Block {
 		backing: &Mutex<Backing>,
 		assembly: &FxHashMap<u32, Disasm>,
 	) -> Result<Vec<ParsedRow>> {
+		self.read_block(backing, assembly, false)
+	}
+
+	fn read_block(
+		&self,
+		backing: &Mutex<Backing>,
+		assembly: &FxHashMap<u32, Disasm>,
+		registers: bool,
+	) -> Result<Vec<ParsedRow>> {
 		let mut compressed = vec![0; self.size];
 		backing
 			.lock()
@@ -305,7 +334,8 @@ impl Block {
 		let mut rows = (0..self.count)
 			.map(|_| options.deserialize_from(&mut input).map_err(invalid))
 			.collect::<Result<Vec<ParsedRow>>>()?;
-		let columns: Columns = options.deserialize(input).map_err(invalid)?;
+		let columns: Columns = options.deserialize_from(&mut input).map_err(invalid)?;
+		VectorPage::read(input, &mut rows, registers)?;
 		if [
 			columns.pc_deltas.len(),
 			columns.time_deltas.len(),

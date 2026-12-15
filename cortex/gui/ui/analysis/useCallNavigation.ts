@@ -10,12 +10,12 @@ export function useCallNavigation(store: ReturnType<typeof useTraceStore>) {
 	if (!workspace || !row) return undefined;
 	return async (mode: Motion) => {
 		const token = ++request.current;
-		const file = workspace.file, tid = row.tid, nodes = workspace.callGraphsByTid[tid]?.nodes;
+		const file = workspace.file, tid = row.tid;
 		try {
 			const step = await callDestination(row, mode, {
-				row: async s => s < 0 || s >= stepCount ? undefined : file ? (await getKtrSteps(file.id, tid, s, 1))[0] : workspace.stepsByTid[tid]?.[s],
-				frame: async id => file ? (await getKtrCalls(file.id, tid, id, 1))[0] : nodes?.find(n => n.id === id),
-				callee: async r => file ? getCallAtStep(file.id, tid, r.step, r.call_id) : nodes?.find(n => n.parent_id === r.call_id && n.start_step === r.step),
+				row: async s => s < 0 || s >= stepCount ? undefined : (await getKtrSteps(file.id, tid, s, 1))[0],
+				frame: async id => (await getKtrCalls(file.id, tid, id, 1))[0],
+				callee: async r => getCallAtStep(file.id, tid, r.step, r.call_id),
 			});
 			if (token !== request.current) return;
 			if (step !== null) jumpToStep(step);

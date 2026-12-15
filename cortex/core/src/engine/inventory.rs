@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Invocation {
 	pub id: u32,
 	pub first: u64,
@@ -37,13 +37,21 @@ impl TraceIndex {
 	}
 
 	pub fn invocations(&self, tid: u32, cancelled: impl Fn() -> bool) -> Result<Vec<Invocation>> {
+		self.invocation_list(tid, true, cancelled)
+	}
+
+	pub fn invocation_spans(&self, tid: u32) -> Result<Vec<Invocation>> {
+		self.invocation_list(tid, false, || false)
+	}
+
+	fn invocation_list(&self, tid: u32, merge: bool, cancelled: impl Fn() -> bool) -> Result<Vec<Invocation>> {
 		let data = self.workspace()?;
 		let thread = data.threads.get(&tid)
 			.ok_or_else(|| CortexError::InvalidArg("Unknown thread".into()))?;
 		let mut nodes = data.calls.nodes(tid);
 		let mut segments = thread.segments.as_slice();
 		let mut by_id = FxHashMap::default();
-		let mut rows = Vec::new();
+		let mut rows: Vec<Invocation> = Vec::new();
 		let mut start = 0;
 		while let Some(root) = nodes.first() {
 			if cancelled() {
@@ -59,10 +67,17 @@ impl TraceIndex {
 			} else {
 				1
 			};
-			let i = *by_id.entry(root.invocation_id).or_insert_with(|| {
-				rows.push(Invocation { id: root.invocation_id, first: start, ..Invocation::default() });
+			let id = root.invocation_id;
+			let i = if merge {
+				*by_id.entry(id).or_insert(rows.len())
+			} else if rows.last().is_some_and(|row| row.id == id) {
 				rows.len() - 1
-			});
+			} else {
+				rows.len()
+			};
+			if i == rows.len() {
+				rows.push(Invocation { id, first: start, ..Invocation::default() });
+			}
 			let entry = &mut rows[i];
 			entry.last = root.end_step;
 			entry.steps += end - start;

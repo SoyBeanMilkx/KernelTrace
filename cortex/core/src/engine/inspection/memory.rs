@@ -22,6 +22,15 @@ impl<'a> Memory<'a> {
 		}
 	}
 
+	pub fn file(&self, fd: i32) -> Result<Option<super::FileOrigin>> {
+		let Some(open) = self.index.file_origin(self.tid, self.step, fd)? else { return Ok(None) };
+		let entry = Self::at(self.index, self.tid, open.step, self.invocation);
+		let bytes = entry.bytes(open.path, 512)?;
+		let end = bytes.iter().take_while(|b| b.is_some_and(|v| v != 0)).count();
+		let path = (end > 0 && bytes.get(end) == Some(&Some(0))).then(|| decode_string(&bytes, false));
+		Ok(Some(super::FileOrigin { step: open.step, path }))
+	}
+
 	fn recent_writes(&self) -> Result<&[Write]> {
 		if let Some(writes) = self.writes.get() {
 			return Ok(writes);
@@ -59,6 +68,21 @@ impl<'a> Memory<'a> {
 			}
 		}
 		Ok(bytes.into_iter().map(|v| v.0).collect())
+	}
+
+	pub fn complete_utf(&self, address: u64) -> Option<String> {
+		if address == 0 {
+			return None;
+		}
+		let mut text = Vec::new();
+		for byte in self.bytes(address, 512).ok()? {
+			match byte? {
+				0 if text.is_empty() => return None,
+				0 => return Some(cesu8::from_java_cesu8(&text).ok()?.into_owned()),
+				b => text.push(b),
+			}
+		}
+		None
 	}
 
 	pub fn string(&self, address: u64, modified_utf: bool) -> Result<String> {

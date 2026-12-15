@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "./invoke";
+import type { MemoryByte } from "./types";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { createDemoWorkspace } from "./demo";
-import { AccessKind, Confidence, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
+import { AccessKind, Confidence, Inspection, InspectionTarget, CallLocation, CallNode, CallSort, FilterKind, IndexStatus, Invocation, LoadedWorkspace, TraceSessionInfo, TraceStep, StringSource, TraceString } from "./types";
 
 interface WorkspacePayload {
 	archiveVersion?: number;
@@ -13,10 +13,6 @@ export function isTauriRuntime(): boolean {
 	return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export function loadDemoWorkspace(): LoadedWorkspace {
-	return createDemoWorkspace();
-}
-
 export async function chooseTracePath() {
 	const path = await open({
 		multiple: false,
@@ -25,13 +21,21 @@ export async function chooseTracePath() {
 	return typeof path === "string" ? path : null;
 }
 
+export function chooseSymbolLibraries() {
+	return open({
+		multiple: true,
+		title: "Select shared libraries matching the recorded modules",
+		filters: [{ name: "Shared libraries", extensions: ["so"] }],
+	});
+}
+
 export function chooseIndexDirectory() {
 	return open({ directory: true, multiple: false, title: "选择存放临时索引的文件夹" });
 }
 
-export async function openTraceFile(path: string, tempDir?: string, compareTo?: number): Promise<LoadedWorkspace> {
-	const { session, ...file } = await invoke<WorkspacePayload>("open_ktr_workspace", { path, tempDir, compareTo });
-	return { session, file, stepsByTid: {}, callGraphsByTid: {}, memorySegments: [] };
+export async function openTraceFile(path: string, tempDir?: string, compareTo?: number, symbolLibraries?: string[]): Promise<LoadedWorkspace> {
+	const { session, ...file } = await invoke<WorkspacePayload>("open_ktr_workspace", { path, tempDir, compareTo, symbolLibraries });
+	return { session, file };
 }
 
 export async function chooseAnalysisPath(source: string) {
@@ -55,6 +59,10 @@ export function getKtrSteps(id: number, tid: number, start: number, count: numbe
 	return invoke<TraceStep[]>("get_ktr_steps", { id, tid, start, count, query });
 }
 
+export function getInvocations(id: number, tid: number) {
+	return invoke<Invocation[]>("get_ktr_invocations", { id, tid });
+}
+
 export function getKtrCalls(id: number, tid: number, start: number, count: number, stride = 1, foldLibraries = false) {
 	return invoke<CallNode[]>("get_ktr_calls", { id, tid, start, count, stride, foldLibraries });
 }
@@ -63,14 +71,16 @@ export function getFoldedCallPosition(id: number, tid: number, callId?: number) 
 	return invoke<{ count: number; location: CallLocation | null }>("get_folded_call_position", { id, tid, callId });
 }
 
-export function searchKtrCalls(id: number, tid: number, query: string, foldLibraries: boolean, start: number, count: number, callId?: number, sort: CallSort = "call", range?: [number, number]) {
+export function searchKtrCalls(id: number, tid: number, query: string, foldLibraries: boolean, start: number, count: number, callId?: number, sort: CallSort = "call", range?: [number, number], stride = 1) {
 	return invoke<{ count: number; location: CallLocation | null; rows: CallNode[] }>("search_ktr_calls", {
-		id, request: { tid, query, foldLibraries, start, count, callId, sort, range },
+		id, request: { tid, query, foldLibraries, start, count, callId, sort, range, stride },
 	});
 }
 
-export function filterKtrSteps(id: number, tid: number, token: number, kind: FilterKind, text: string, start: number, end: number, call: number | null) {
-	return invoke<number>("filter_ktr_steps", { id, token, request: { tid, kind, text, start, end, call } });
+export function filterKtrSteps(id: number, tid: number, token: number, kind: FilterKind, text: string, start: number, end: number, call: number | null,
+	onProgress: (scanned: number, total: number, count: number) => void) {
+	const progress = new Channel<[number, number, number]>(values => onProgress(...values));
+	return invoke<number>("filter_ktr_steps", { id, token, progress, request: { tid, kind, text, start, end, call } });
 }
 
 export function filteredPosition(id: number, token: number, step: number) {
@@ -81,8 +91,8 @@ export function cancelFilter(token: number) {
 	return invoke("cancel_ktr_filter", { token });
 }
 
-export function getTraceStrings(id: number, source: StringSource, query: string, start: number, count: number) {
-	return invoke<{ total: number; rows: TraceString[]; available: boolean }>("get_trace_strings", { id, source, query, start, count });
+export function getTraceStrings(id: number, source: StringSource, query: string, start: number, count: number, scope?: [number, [number, number] | null], call?: number) {
+	return invoke<{ total: number; rows: TraceString[]; available: boolean }>("get_trace_strings", { id, source, query, start, count, scope, call });
 }
 
 export async function chooseSoImage(id: number, moduleName: string) {
@@ -102,7 +112,8 @@ interface HistoryByte {
 	value: number | null;
 	kind: AccessKind;
 	confidence: Confidence;
-	effect: boolean;
+	evidence: NonNullable<MemoryByte["evidence"]>;
+	validity: NonNullable<MemoryByte["validity"]>;
 	reason: string | null;
 	stale_since: number | null;
 }

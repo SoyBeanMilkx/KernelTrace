@@ -33,8 +33,8 @@ const views = ["Calls", "Callers", "Callees"] as const;
 
 export function Invocations({ visible }: { visible: boolean }) {
 	const { target, reveal, allThreads } = useReports();
-	const { selectedCall, range } = useCallPanels();
-	const node = target ?? selectedCall;
+	const { selectedCall, range, invocation, activeTid } = useCallPanels();
+	const node = invocation && target?.tid !== activeTid ? selectedCall : target ?? selectedCall;
 	if (!node)
 		return (
 			<div className="cfg-empty graph-paper">

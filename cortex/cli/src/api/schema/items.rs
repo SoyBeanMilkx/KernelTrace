@@ -26,12 +26,18 @@ fn field(cmd: &str, view: &str, key: &str) -> Value {
 		("check", _, "expected" | "actual") => return nullable(ty("string")),
 		("check", _, "kind") => return choice(spec::ISSUES),
 		("info", "maps", "start" | "end") => return ty("A"),
+		("info", "symbols", "display_name") => return ty("string"),
 		("info", "symbols", "size") => return nullable(ty("U")),
 		("info", "symbols", "source") => return choice("embedded attached symbol_source"),
 		("info", "symbols", "name")
 		| ("info", "maps", "path")
 		| ("notes", _, "name" | "note")
 		| ("strings", _, "text") => return json!({"anyOf":[ty("string"),ty("Slice")]}),
+		("strings", "summary", "first_seen" | "last_seen") => return nullable(object(json!({
+			"tid":ty("N"), "invocation_id":ty("N"), "step":ty("U"), "string_id":ty("U")
+		}))),
+		("memory", _, "evidence") => return choice("access modeled lifetime conflicting none"),
+		("memory", _, "validity") => return choice("known stale boundary unknown"),
 		("memory", _, "source" | "stale_since") => return nullable(ty("Loc")),
 		("memory", _, "observed_address") => return nullable(ty("A")),
 		("memory", _, "access_index" | "stale_call_id") => return nullable(ty("N")),
@@ -50,7 +56,14 @@ fn field(cmd: &str, view: &str, key: &str) -> Value {
 		("decode", "steps", "kind") => return choice("instruction control unknown"),
 		("decode", "steps", "call_id") => return nullable(ty("N")),
 		("decode", "steps", "raw_index" | "byte_offset") => return nullable(ty("U")),
-		("decode", "raw", "kind") => return choice("instruction control snapshot unknown"),
+		("decode", "raw", "kind") => return choice("instruction control snapshot vector unknown"),
+		("references", _, "kind") => return choice("Definition Use"),
+		("taint", _, "kind") => return choice("node group"),
+		("taint", _, "edges") => return list(object(json!({
+			"from":ty("string"),"to":ty("string"),"relation":nullable(ty("string")),"via":list(nullable(ty("U")))
+		}))),
+		("cfg", "dependencies", "block_id" | "join_block" | "block_step") => return nullable(ty("U")),
+		("cfg", "dependencies", "kind") => return choice("taken fall-through indirect"),
 		("cfg", "edges", "kind") => return choice("fallthrough branch call return resume unknown"),
 		("stats", "pc", "key") => return object(json!({"pc":ty("A"),"insn":ty("W")})),
 		("stats", "thread", "key") => return ty("N"),
@@ -70,7 +83,7 @@ fn field(cmd: &str, view: &str, key: &str) -> Value {
 		"insn_raw" => ty("W"),
 		"insn" => nullable(ty("W")),
 		"bytes_base64" | "record_base64" => ty("Bytes"),
-		"source" | "name" | "kind" | "status" | "message" | "perms" => ty("string"),
+		"instruction" | "function" | "source" | "name" | "kind" | "status" | "message" | "perms" => ty("string"),
 		"module" | "alias" | "original_name" | "mnemonic" | "operands" | "symbol" | "reason" => nullable(ty("string")),
 		"severity" => choice("info warning error"),
 		"clock_status" => ty("Clock"),
@@ -90,6 +103,7 @@ fn field(cmd: &str, view: &str, key: &str) -> Value {
 		"after_status" => choice("known partial unknown"),
 		"snapshot" => nullable(object(json!({"address":ty("A"),"byte_len":ty("U")}))),
 		"regs_before" => dictionary(nullable(ty("A"))),
+		"vectors_before" => nullable(dictionary(nullable(json!({"type":"string","pattern":"^0x[0-9a-f]{32}$"})))),
 		"unavailable" => dictionary(ty("string")),
 		"deltas" => nullable(list(object(json!({
 			"name":ty("string"),"before":nullable(ty("A")),"after":nullable(ty("A")),"confidence":ty("Confidence")

@@ -5,6 +5,28 @@ use crate::model::{Accounting, Capture, Integrity, Subset, TrailerMetaInfo};
 const STATUS: u32 = 1;
 const ACCOUNTING: u32 = 2;
 const PARTIAL: u32 = 16;
+const SNAP_READ_ERROR: u32 = 1 << 5;
+const SNAP_READ_STATS: u32 = 1 << 6;
+const VEC_MISSING: u32 = 1 << 7;
+const VEC_STATS: u32 = 1 << 8;
+const NO_VEC: u32 = 1 << 8;
+
+impl crate::model::TraceSessionInfo {
+	pub fn vector_coverage(&self) -> &'static str {
+		let cfg = self.meta.as_ref().map(|m| m.cfg_flags)
+			.or_else(|| self.capture.subset.as_ref()?.cfg_flags);
+		if self.capture.result_flags.unwrap_or(0) & VEC_MISSING != 0 || self.capture.vec_missing.unwrap_or(0) > 0 {
+			"partial"
+		} else if cfg.is_some_and(|flags| flags & NO_VEC != 0) {
+			"disabled"
+		} else if self.capture.vec_missing == Some(0) && self.capture.integrity == Integrity::Complete
+			&& self.meta.as_ref().is_some_and(|m| m.total_steps != 0) {
+			"no_reported_gaps"
+		} else {
+			"unknown"
+		}
+	}
+}
 
 impl KtrTrailer {
 	pub(super) fn parse_meta(&mut self, bytes: &[u8], body: u64) -> Result<()> {
@@ -27,6 +49,16 @@ impl KtrTrailer {
 			let flags = read_u32_le(bytes, 100);
 			let written = read_u64_le(bytes, 64);
 			capture.result_flags = Some(flags);
+			if flags & VEC_STATS != 0 {
+				if bytes.len() < 112 {
+					return Err(CortexError::InvalidFormat("Truncated Q/V statistics".into()));
+				}
+				capture.vec_missing = Some(read_u64_le(bytes, 104));
+			}
+			partial |= flags & VEC_MISSING != 0 || capture.vec_missing.unwrap_or(0) != 0;
+			if flags & (SNAP_READ_ERROR | SNAP_READ_STATS) != 0 {
+				capture.snap_read_errors = Some(read_u32_le(bytes, 44));
+			}
 			capture.written_bytes = Some(written);
 			partial |= flags & PARTIAL != 0 || written != body;
 			if flags & STATUS != 0 {

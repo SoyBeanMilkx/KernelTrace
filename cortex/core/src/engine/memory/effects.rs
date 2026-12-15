@@ -1,45 +1,37 @@
-use super::MemoryCell;
-use crate::engine::index::{Thread, TraceIndex};
+use super::{MemoryCell, address};
+use super::descriptors::Descriptors;
+use super::lifetime::Boundary;
+use crate::engine::index::TraceIndex;
 use crate::error::Result;
 use crate::model::{AccessKind, CallNode};
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
 const MAX_COPY_DEPTH: u8 = 4;
-const MAP_ANONYMOUS: u64 = 0x20;
+pub(in crate::engine) const MAP_ANONYMOUS: u64 = 0x20;
 
 #[derive(Clone, Copy)]
-enum EffectKind {
+pub(super) enum EffectKind {
+	Invalidate(Boundary),
+	Zeroed,
 	Fill(u8),
 	Copy { src: u64 },
 	Unknown,
 }
 
 #[derive(Clone, Copy)]
-struct MemEffect {
-	call: u32,
-	step: u64,
-	dst: u64,
-	len: u64,
-	kind: EffectKind,
+pub(super) struct MemEffect {
+	pub(super) call: u32,
+	pub(super) step: u64,
+	pub(super) dst: u64,
+	pub(super) len: u64,
+	pub(super) kind: EffectKind,
 }
 
+#[derive(Default)]
 pub(crate) struct EffectIndex {
-	effects: Vec<MemEffect>,
-}
-
-impl Thread {
-	pub(super) fn effects(&self, calls: &[CallNode]) -> &EffectIndex {
-		self.effects.get_or_init(|| {
-			let mut effects: Vec<_> = calls.iter().filter_map(|call| {
-				let effect = extract_effect(call)?;
-				let next = self.segments.partition_point(|&start| start <= call.start_step);
-				(effect.step < self.segments.get(next).copied().unwrap_or(self.count)).then_some(effect)
-			}).collect();
-			effects.sort_unstable_by_key(|e| (e.step, e.call));
-			EffectIndex { effects }
-		})
-	}
+	pub(super) effects: Vec<MemEffect>,
+	pub(super) files: Descriptors,
 }
 
 impl EffectIndex {
@@ -51,19 +43,51 @@ impl EffectIndex {
 
 	pub(super) fn next_page(&self, steps: Range<u64>, cursor: u64) -> Option<u64> {
 		self.between(steps).iter()
-			.filter(|e| !matches!(e.kind, EffectKind::Unknown) && cursor < e.dst + e.len)
+			.filter(|e| !matches!(e.kind, EffectKind::Invalidate(_) | EffectKind::Unknown) && cursor < e.dst + e.len)
 			.map(|e| cursor.max(e.dst / super::WINDOW * super::WINDOW))
 			.min()
 	}
 
-	pub(super) fn collect_tags(&self, steps: Range<u64>, range: &Range<u64>, tags: &mut [bool; 256]) {
-		for eff in self.between(steps) {
-			let dst_start = super::address::untag(eff.dst);
-			let dst_end = dst_start.saturating_add(eff.len);
-			if dst_start < range.end && dst_end > range.start {
-				tags[super::address::tag(eff.dst) as usize] = true;
+	pub(super) fn tag_ranges(
+		&self,
+		steps: Range<u64>,
+		range: Range<u64>,
+		tags: &mut [bool; 256],
+	) -> Vec<(Range<u64>, u64)> {
+		let mut pending = BTreeMap::from([(range.start, range.end)]);
+		let mut ranges = Vec::new();
+		for eff in self.between(steps.clone()).iter().rev() {
+			let base = address::untag(eff.dst);
+			let end = base.saturating_add(eff.len);
+			if base >= range.end || end <= range.start {
+				continue;
+			}
+			while let Some((&lo, &hi)) = pending.range(..end).next_back() {
+				if hi <= base {
+					break;
+				}
+				tags[address::tag(eff.dst) as usize] = true;
+				if tags[0] {
+					return Vec::new();
+				}
+				if !matches!(eff.kind, EffectKind::Invalidate(_) | EffectKind::Zeroed) {
+					break;
+				}
+				pending.remove(&lo);
+				ranges.push((lo.max(base)..hi.min(end), eff.step));
+				if lo < base {
+					pending.insert(lo, base);
+				}
+				if end < hi {
+					pending.insert(end, hi);
+				}
+			}
+			if pending.is_empty() {
+				break;
 			}
 		}
+		ranges.extend(pending.into_iter().map(|(lo, hi)| (lo..hi, steps.start)));
+		ranges
 	}
 }
 
@@ -72,7 +96,7 @@ pub fn external_write(call: &CallNode) -> Option<Range<u64>> {
 	Some(e.dst..e.dst + e.len)
 }
 
-fn normalize_symbol(call: &CallNode) -> Option<&str> {
+pub(super) fn normalize_symbol(call: &CallNode) -> Option<&str> {
 	let label = call.name.rsplit('!').next()?;
 	if label.contains("+0x") {
 		return None;
@@ -89,7 +113,7 @@ fn normalize_symbol(call: &CallNode) -> Option<&str> {
 	Some(name)
 }
 
-fn extract_effect(call: &CallNode) -> Option<MemEffect> {
+pub(super) fn extract_effect(call: &CallNode) -> Option<MemEffect> {
 	if !call.is_external {
 		return None;
 	}
@@ -104,7 +128,7 @@ fn extract_effect(call: &CallNode) -> Option<MemEffect> {
 		"bzero" | "explicit_bzero" => (a, b, EffectKind::Fill(0)),
 		"calloc" => (returned, a.checked_mul(b)?, EffectKind::Fill(0)),
 		"mmap" | "mmap64" => {
-			if (d & MAP_ANONYMOUS) == 0 || returned == u64::MAX {
+			if (d & MAP_ANONYMOUS) == 0 || (-4095..0).contains(&(returned as i64)) {
 				return None;
 			}
 			(returned, b, EffectKind::Fill(0))
@@ -142,8 +166,13 @@ impl EffectIndex {
 		let base = *window.start();
 		let mut pending = Vec::new();
 		for eff in self.between(steps).iter().rev() {
-			let start = base.max(eff.dst);
-			let end = (*window.end()).min(eff.dst + eff.len - 1);
+			let dst = if matches!(eff.kind, EffectKind::Invalidate(_) | EffectKind::Zeroed) {
+				address::with_tag(eff.dst, address::tag(base))
+			} else {
+				eff.dst
+			};
+			let start = base.max(dst);
+			let end = (*window.end()).min(dst.saturating_add(eff.len - 1));
 			if start > end {
 				continue;
 			}
@@ -156,11 +185,20 @@ impl EffectIndex {
 				}
 			};
 			match eff.kind {
-				EffectKind::Fill(byte) => {
-					for addr in lo..=hi {
-						fill(addr, byte);
+				EffectKind::Invalidate(boundary) => {
+					for address in lo..=hi {
+						if cells.get(&address).is_none_or(|c| c.step < eff.step) {
+							cells.insert(address, MemoryCell {
+								value: None,
+								confidence: crate::model::Confidence::Unknown,
+								boundary: Some(boundary),
+								..MemoryCell::inferred(base, address, 0, eff.step, AccessKind::Write)
+							});
+						}
 					}
 				}
+				EffectKind::Zeroed => (lo..=hi).for_each(|addr| fill(addr, 0)),
+				EffectKind::Fill(byte) => (lo..=hi).for_each(|addr| fill(addr, byte)),
 				EffectKind::Copy { src } if depth < MAX_COPY_DEPTH => {
 					let size = (hi - lo + 1) as usize;
 					let source = index.memory_at_depth(tid, eff.step - 1, src + (lo - eff.dst), size, depth + 1, false)?;

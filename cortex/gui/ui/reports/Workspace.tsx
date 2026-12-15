@@ -1,5 +1,5 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Channel, invoke } from "../lib/invoke";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getKtrCalls } from "../lib/client";
 import type { CallNode, PanelId } from "../lib/types";
 import type { useTraceStore } from "../state/trace";
@@ -29,7 +29,8 @@ function useWorkspace(store: Store, reveal: Reveal) {
 	const [candidate, setCandidate] = useState<CallNode>();
 	const [tabs, setTabs] = useState<ResultTab[]>([]);
 	const [tab, setTab] = useState<ResultTab>();
-	const [checked, setChecked] = useState<Record<number, boolean>>({});
+	const [scanned, setScanned] = useState<Record<number, boolean>>({});
+	const checked = useMemo(() => ({ ...store.clocks, ...scanned }), [store.clocks, scanned]);
 	const [scan, setScan] = useState<{ tid: number; fraction: number }>();
 	const active = useRef(0);
 	const version = useRef(0);
@@ -53,7 +54,7 @@ function useWorkspace(store: Store, reveal: Reveal) {
 		update(0);
 		try {
 			const usable = await invoke<boolean>("scan_recording", { id, tid, token, progress: new Channel<number>(update) });
-			if (token === active.current) setChecked((v) => ({ ...v, [tid]: usable }));
+			if (token === active.current) setScanned((v) => ({ ...v, [tid]: usable }));
 		} catch (e) {
 			if (token === active.current) setStatusMessage(String(e));
 		} finally {

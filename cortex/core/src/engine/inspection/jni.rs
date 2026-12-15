@@ -1,220 +1,222 @@
 use super::prototype::{Kind, Prototype, proto};
 
-// Prototypes follow the Android NDK JNI interface. The receiver occupies x0.
 pub(super) fn signature(name: &str) -> Option<Prototype> {
 	Some(match name {
 		"GetVersion" => proto!(Int; ),
-		"DefineClass" => proto!(Pointer; name: Utf, loader: Pointer, buf: Pointer, bufLen: Int),
-		"FindClass" => proto!(Pointer; name: Utf),
-		"FromReflectedMethod" => proto!(Pointer; method: Pointer),
-		"FromReflectedField" => proto!(Pointer; field: Pointer),
-		"ToReflectedMethod" => proto!(Pointer; class: Pointer, methodID: Pointer, isStatic: Bool),
-		"GetSuperclass" | "AllocObject" => proto!(Pointer; class: Pointer),
-		"IsAssignableFrom" => proto!(Bool; clazz1: Pointer, clazz2: Pointer),
-		"ToReflectedField" => proto!(Pointer; class: Pointer, fieldID: Pointer, isStatic: Bool),
-		"Throw" | "MonitorEnter" | "MonitorExit" => proto!(Status; obj: Pointer),
-		"ThrowNew" => proto!(Status; class: Pointer, message: Utf),
-		"ExceptionOccurred" => proto!(Pointer; ),
+		"DefineClass" => proto!(JClass; name: Utf, loader: JObject, buf: Pointer, bufLen: JSize),
+		"FindClass" => proto!(JClass; name: Utf),
+		"FromReflectedMethod" => proto!(JMethodId; method: JObject),
+		"FromReflectedField" => proto!(JFieldId; field: JObject),
+		"ToReflectedMethod" => proto!(JObject; class: JClass, methodID: JMethodId, isStatic: Bool),
+		"GetSuperclass" => proto!(JClass; class: JClass),
+		"AllocObject" => proto!(JObject; class: JClass),
+		"IsAssignableFrom" => proto!(Bool; clazz1: JClass, clazz2: JClass),
+		"ToReflectedField" => proto!(JObject; class: JClass, fieldID: JFieldId, isStatic: Bool),
+		"Throw" => proto!(Status; obj: JThrowable),
+		"MonitorEnter" | "MonitorExit" => proto!(Status; obj: JObject),
+		"ThrowNew" => proto!(Status; class: JClass, message: Utf),
+		"ExceptionOccurred" => proto!(JThrowable; ),
 		"ExceptionDescribe" | "ExceptionClear" => proto!(Void; ),
 		"FatalError" => proto!(Void; msg: Utf),
 		"PushLocalFrame" | "EnsureLocalCapacity" => proto!(Status; capacity: Int),
-		"PopLocalFrame" => proto!(Pointer; result: Pointer),
-		"NewGlobalRef" | "GetObjectClass" | "NewWeakGlobalRef" => proto!(Pointer; obj: Pointer),
-		"DeleteGlobalRef" => proto!(Void; globalRef: Pointer),
-		"DeleteLocalRef" => proto!(Void; localRef: Pointer),
-		"IsSameObject" => proto!(Bool; ref1: Pointer, ref2: Pointer),
-		"NewLocalRef" => proto!(Pointer; ref: Pointer),
+		"PopLocalFrame" => proto!(JObject; result: JObject),
+		"GetObjectClass" => proto!(JClass; obj: JObject),
+		"NewWeakGlobalRef" => proto!(JWeak; obj: JObject),
+		"NewGlobalRef" => proto!(JObject; obj: JObject),
+		"DeleteGlobalRef" => proto!(Void; globalRef: JObject),
+		"DeleteLocalRef" => proto!(Void; localRef: JObject),
+		"IsSameObject" => proto!(Bool; ref1: JObject, ref2: JObject),
+		"NewLocalRef" => proto!(JObject; ref: JObject),
 		"NewObject" | "CallStaticObjectMethod" => {
-			proto!(Pointer; class: Pointer, methodID: Pointer; true)
+			proto!(JObject; class: JClass, methodID: JMethodId; true)
 		}
 		"NewObjectV" | "NewObjectA" | "CallStaticObjectMethodV" | "CallStaticObjectMethodA" => {
-			proto!(Pointer; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(JObject; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"IsInstanceOf" => proto!(Bool; obj: Pointer, class: Pointer),
-		"GetMethodID" | "GetFieldID" | "GetStaticMethodID" | "GetStaticFieldID" => {
-			proto!(Pointer; class: Pointer, name: Utf, signature: Utf)
-		}
-		"CallObjectMethod" => proto!(Pointer; obj: Pointer, methodID: Pointer; true),
+		"IsInstanceOf" => proto!(Bool; obj: JObject, class: JClass),
+		"GetMethodID" | "GetStaticMethodID" => proto!(JMethodId; class: JClass, name: Utf, signature: Utf),
+		"GetFieldID" | "GetStaticFieldID" => proto!(JFieldId; class: JClass, name: Utf, signature: Utf),
+		"CallObjectMethod" => proto!(JObject; obj: JObject, methodID: JMethodId; true),
 		"CallObjectMethodV" | "CallObjectMethodA" => {
-			proto!(Pointer; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(JObject; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallBooleanMethod" => proto!(Bool; obj: Pointer, methodID: Pointer; true),
+		"CallBooleanMethod" => proto!(Bool; obj: JObject, methodID: JMethodId; true),
 		"CallBooleanMethodV" | "CallBooleanMethodA" => {
-			proto!(Bool; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Bool; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallByteMethod" => proto!(I8; obj: Pointer, methodID: Pointer; true),
+		"CallByteMethod" => proto!(I8; obj: JObject, methodID: JMethodId; true),
 		"CallByteMethodV" | "CallByteMethodA" => {
-			proto!(I8; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(I8; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallCharMethod" => proto!(U16; obj: Pointer, methodID: Pointer; true),
+		"CallCharMethod" => proto!(U16; obj: JObject, methodID: JMethodId; true),
 		"CallCharMethodV" | "CallCharMethodA" => {
-			proto!(U16; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(U16; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallShortMethod" => proto!(I16; obj: Pointer, methodID: Pointer; true),
+		"CallShortMethod" => proto!(I16; obj: JObject, methodID: JMethodId; true),
 		"CallShortMethodV" | "CallShortMethodA" => {
-			proto!(I16; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(I16; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallIntMethod" => proto!(Int; obj: Pointer, methodID: Pointer; true),
+		"CallIntMethod" => proto!(Int; obj: JObject, methodID: JMethodId; true),
 		"CallIntMethodV" | "CallIntMethodA" => {
-			proto!(Int; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Int; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallLongMethod" => proto!(Long; obj: Pointer, methodID: Pointer; true),
+		"CallLongMethod" => proto!(Long; obj: JObject, methodID: JMethodId; true),
 		"CallLongMethodV" | "CallLongMethodA" => {
-			proto!(Long; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Long; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallFloatMethod" | "CallDoubleMethod" => proto!(Fp; obj: Pointer, methodID: Pointer; true),
+		"CallFloatMethod" | "CallDoubleMethod" => proto!(Fp; obj: JObject, methodID: JMethodId; true),
 		"CallFloatMethodV" | "CallFloatMethodA" | "CallDoubleMethodV" | "CallDoubleMethodA" => {
-			proto!(Fp; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Fp; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
-		"CallVoidMethod" => proto!(Void; obj: Pointer, methodID: Pointer; true),
+		"CallVoidMethod" => proto!(Void; obj: JObject, methodID: JMethodId; true),
 		"CallVoidMethodV" | "CallVoidMethodA" => {
-			proto!(Void; obj: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Void; obj: JObject, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualObjectMethod" => {
-			proto!(Pointer; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(JObject; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualObjectMethodV" | "CallNonvirtualObjectMethodA" => {
-			proto!(Pointer; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(JObject; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualBooleanMethod" => {
-			proto!(Bool; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(Bool; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualBooleanMethodV" | "CallNonvirtualBooleanMethodA" => {
-			proto!(Bool; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Bool; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualByteMethod" => {
-			proto!(I8; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(I8; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualByteMethodV" | "CallNonvirtualByteMethodA" => {
-			proto!(I8; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(I8; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualCharMethod" => {
-			proto!(U16; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(U16; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualCharMethodV" | "CallNonvirtualCharMethodA" => {
-			proto!(U16; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(U16; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualShortMethod" => {
-			proto!(I16; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(I16; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualShortMethodV" | "CallNonvirtualShortMethodA" => {
-			proto!(I16; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(I16; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualIntMethod" => {
-			proto!(Int; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(Int; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualIntMethodV" | "CallNonvirtualIntMethodA" => {
-			proto!(Int; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Int; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualLongMethod" => {
-			proto!(Long; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(Long; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualLongMethodV" | "CallNonvirtualLongMethodA" => {
-			proto!(Long; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Long; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualFloatMethod" | "CallNonvirtualDoubleMethod" => {
-			proto!(Fp; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(Fp; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualFloatMethodV"
 		| "CallNonvirtualFloatMethodA"
 		| "CallNonvirtualDoubleMethodV"
 		| "CallNonvirtualDoubleMethodA" => {
-			proto!(Fp; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Fp; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallNonvirtualVoidMethod" => {
-			proto!(Void; obj: Pointer, class: Pointer, methodID: Pointer; true)
+			proto!(Void; obj: JObject, class: JClass, methodID: JMethodId; true)
 		}
 		"CallNonvirtualVoidMethodV" | "CallNonvirtualVoidMethodA" => {
-			proto!(Void; obj: Pointer, class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Void; obj: JObject, class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"GetObjectField" => proto!(Pointer; obj: Pointer, fieldID: Pointer),
-		"GetBooleanField" => proto!(Bool; obj: Pointer, fieldID: Pointer),
-		"GetByteField" => proto!(I8; obj: Pointer, fieldID: Pointer),
-		"GetCharField" => proto!(U16; obj: Pointer, fieldID: Pointer),
-		"GetShortField" => proto!(I16; obj: Pointer, fieldID: Pointer),
-		"GetIntField" => proto!(Int; obj: Pointer, fieldID: Pointer),
-		"GetLongField" => proto!(Long; obj: Pointer, fieldID: Pointer),
-		"GetFloatField" | "GetDoubleField" => proto!(Fp; obj: Pointer, fieldID: Pointer),
-		"SetObjectField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: Pointer),
-		"SetBooleanField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: Bool),
-		"SetByteField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: I8),
-		"SetCharField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: U16),
-		"SetShortField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: I16),
-		"SetIntField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: Int),
-		"SetLongField" => proto!(Void; obj: Pointer, fieldID: Pointer, value: Long),
+		"GetObjectField" => proto!(JObject; obj: JObject, fieldID: JFieldId),
+		"GetBooleanField" => proto!(Bool; obj: JObject, fieldID: JFieldId),
+		"GetByteField" => proto!(I8; obj: JObject, fieldID: JFieldId),
+		"GetCharField" => proto!(U16; obj: JObject, fieldID: JFieldId),
+		"GetShortField" => proto!(I16; obj: JObject, fieldID: JFieldId),
+		"GetIntField" => proto!(Int; obj: JObject, fieldID: JFieldId),
+		"GetLongField" => proto!(Long; obj: JObject, fieldID: JFieldId),
+		"GetFloatField" | "GetDoubleField" => proto!(Fp; obj: JObject, fieldID: JFieldId),
+		"SetObjectField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: JObject),
+		"SetBooleanField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: Bool),
+		"SetByteField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: I8),
+		"SetCharField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: U16),
+		"SetShortField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: I16),
+		"SetIntField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: Int),
+		"SetLongField" => proto!(Void; obj: JObject, fieldID: JFieldId, value: Long),
 		"SetFloatField" | "SetDoubleField" => {
-			proto!(Void; obj: Pointer, fieldID: Pointer, value: Fp)
+			proto!(Void; obj: JObject, fieldID: JFieldId, value: Fp)
 		}
-		"CallStaticBooleanMethod" => proto!(Bool; class: Pointer, methodID: Pointer; true),
+		"CallStaticBooleanMethod" => proto!(Bool; class: JClass, methodID: JMethodId; true),
 		"CallStaticBooleanMethodV" | "CallStaticBooleanMethodA" => {
-			proto!(Bool; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Bool; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"CallStaticByteMethod" => proto!(I8; class: Pointer, methodID: Pointer; true),
+		"CallStaticByteMethod" => proto!(I8; class: JClass, methodID: JMethodId; true),
 		"CallStaticByteMethodV" | "CallStaticByteMethodA" => {
-			proto!(I8; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(I8; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"CallStaticCharMethod" => proto!(U16; class: Pointer, methodID: Pointer; true),
+		"CallStaticCharMethod" => proto!(U16; class: JClass, methodID: JMethodId; true),
 		"CallStaticCharMethodV" | "CallStaticCharMethodA" => {
-			proto!(U16; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(U16; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"CallStaticShortMethod" => proto!(I16; class: Pointer, methodID: Pointer; true),
+		"CallStaticShortMethod" => proto!(I16; class: JClass, methodID: JMethodId; true),
 		"CallStaticShortMethodV" | "CallStaticShortMethodA" => {
-			proto!(I16; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(I16; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"CallStaticIntMethod" => proto!(Int; class: Pointer, methodID: Pointer; true),
+		"CallStaticIntMethod" => proto!(Int; class: JClass, methodID: JMethodId; true),
 		"CallStaticIntMethodV" | "CallStaticIntMethodA" => {
-			proto!(Int; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Int; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"CallStaticLongMethod" => proto!(Long; class: Pointer, methodID: Pointer; true),
+		"CallStaticLongMethod" => proto!(Long; class: JClass, methodID: JMethodId; true),
 		"CallStaticLongMethodV" | "CallStaticLongMethodA" => {
-			proto!(Long; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Long; class: JClass, methodID: JMethodId, args: Pointer)
 		}
 		"CallStaticFloatMethod" | "CallStaticDoubleMethod" => {
-			proto!(Fp; class: Pointer, methodID: Pointer; true)
+			proto!(Fp; class: JClass, methodID: JMethodId; true)
 		}
 		"CallStaticFloatMethodV"
 		| "CallStaticFloatMethodA"
 		| "CallStaticDoubleMethodV"
-		| "CallStaticDoubleMethodA" => proto!(Fp; class: Pointer, methodID: Pointer, args: Pointer),
-		"CallStaticVoidMethod" => proto!(Void; class: Pointer, methodID: Pointer; true),
+		| "CallStaticDoubleMethodA" => proto!(Fp; class: JClass, methodID: JMethodId, args: Pointer),
+		"CallStaticVoidMethod" => proto!(Void; class: JClass, methodID: JMethodId; true),
 		"CallStaticVoidMethodV" | "CallStaticVoidMethodA" => {
-			proto!(Void; class: Pointer, methodID: Pointer, args: Pointer)
+			proto!(Void; class: JClass, methodID: JMethodId, args: Pointer)
 		}
-		"GetStaticObjectField" => proto!(Pointer; class: Pointer, fieldID: Pointer),
-		"GetStaticBooleanField" => proto!(Bool; class: Pointer, fieldID: Pointer),
-		"GetStaticByteField" => proto!(I8; class: Pointer, fieldID: Pointer),
-		"GetStaticCharField" => proto!(U16; class: Pointer, fieldID: Pointer),
-		"GetStaticShortField" => proto!(I16; class: Pointer, fieldID: Pointer),
-		"GetStaticIntField" => proto!(Int; class: Pointer, fieldID: Pointer),
-		"GetStaticLongField" => proto!(Long; class: Pointer, fieldID: Pointer),
+		"GetStaticObjectField" => proto!(JObject; class: JClass, fieldID: JFieldId),
+		"GetStaticBooleanField" => proto!(Bool; class: JClass, fieldID: JFieldId),
+		"GetStaticByteField" => proto!(I8; class: JClass, fieldID: JFieldId),
+		"GetStaticCharField" => proto!(U16; class: JClass, fieldID: JFieldId),
+		"GetStaticShortField" => proto!(I16; class: JClass, fieldID: JFieldId),
+		"GetStaticIntField" => proto!(Int; class: JClass, fieldID: JFieldId),
+		"GetStaticLongField" => proto!(Long; class: JClass, fieldID: JFieldId),
 		"GetStaticFloatField" | "GetStaticDoubleField" => {
-			proto!(Fp; class: Pointer, fieldID: Pointer)
+			proto!(Fp; class: JClass, fieldID: JFieldId)
 		}
-		"SetStaticObjectField" => proto!(Void; class: Pointer, fieldID: Pointer, value: Pointer),
-		"SetStaticBooleanField" => proto!(Void; class: Pointer, fieldID: Pointer, value: Bool),
-		"SetStaticByteField" => proto!(Void; class: Pointer, fieldID: Pointer, value: I8),
-		"SetStaticCharField" => proto!(Void; class: Pointer, fieldID: Pointer, value: U16),
-		"SetStaticShortField" => proto!(Void; class: Pointer, fieldID: Pointer, value: I16),
-		"SetStaticIntField" => proto!(Void; class: Pointer, fieldID: Pointer, value: Int),
-		"SetStaticLongField" => proto!(Void; class: Pointer, fieldID: Pointer, value: Long),
+		"SetStaticObjectField" => proto!(Void; class: JClass, fieldID: JFieldId, value: JObject),
+		"SetStaticBooleanField" => proto!(Void; class: JClass, fieldID: JFieldId, value: Bool),
+		"SetStaticByteField" => proto!(Void; class: JClass, fieldID: JFieldId, value: I8),
+		"SetStaticCharField" => proto!(Void; class: JClass, fieldID: JFieldId, value: U16),
+		"SetStaticShortField" => proto!(Void; class: JClass, fieldID: JFieldId, value: I16),
+		"SetStaticIntField" => proto!(Void; class: JClass, fieldID: JFieldId, value: Int),
+		"SetStaticLongField" => proto!(Void; class: JClass, fieldID: JFieldId, value: Long),
 		"SetStaticFloatField" | "SetStaticDoubleField" => {
-			proto!(Void; class: Pointer, fieldID: Pointer, value: Fp)
+			proto!(Void; class: JClass, fieldID: JFieldId, value: Fp)
 		}
-		"NewString" => proto!(Pointer; unicodeChars: Pointer, len: Int),
-		"GetStringLength" | "GetStringUTFLength" => proto!(Int; string: Pointer),
-		"GetStringChars" | "GetStringCritical" => proto!(Pointer; string: Pointer, isCopy: Pointer),
-		"ReleaseStringChars" => proto!(Void; string: Pointer, chars: Pointer),
-		"NewStringUTF" => proto!(Pointer; bytes: Utf),
-		"GetStringUTFChars" => proto!(Utf; string: Pointer, isCopy: Pointer),
-		"ReleaseStringUTFChars" => proto!(Void; string: Pointer, utf: Utf),
-		"GetArrayLength" => proto!(Int; array: Pointer),
+		"NewString" => proto!(JString; unicodeChars: Pointer, len: JSize),
+		"GetStringLength" | "GetStringUTFLength" => proto!(JSize; string: JString),
+		"GetStringChars" | "GetStringCritical" => proto!(Pointer; string: JString, isCopy: Pointer),
+		"ReleaseStringChars" => proto!(Void; string: JString, chars: Pointer),
+		"NewStringUTF" => proto!(JString; bytes: Utf),
+		"GetStringUTFChars" => proto!(Utf; string: JString, isCopy: Pointer),
+		"ReleaseStringUTFChars" => proto!(Void; string: JString, utf: Utf),
+		"GetArrayLength" => proto!(JSize; array: JArray),
 		"NewObjectArray" => {
-			proto!(Pointer; length: Int, elementClass: Pointer, initialElement: Pointer)
+			proto!(JObjectArray; length: JSize, elementClass: JClass, initialElement: JObject)
 		}
-		"GetObjectArrayElement" => proto!(Pointer; array: Pointer, index: Int),
-		"SetObjectArrayElement" => proto!(Void; array: Pointer, index: Int, value: Pointer),
+		"GetObjectArrayElement" => proto!(JObject; array: JObjectArray, index: JSize),
+		"SetObjectArrayElement" => proto!(Void; array: JObjectArray, index: JSize, value: JObject),
 		"NewBooleanArray" | "NewByteArray" | "NewCharArray" | "NewShortArray" | "NewIntArray"
-		| "NewLongArray" | "NewFloatArray" | "NewDoubleArray" => proto!(Pointer; length: Int),
+		| "NewLongArray" | "NewFloatArray" | "NewDoubleArray" => proto!(JArray; length: JSize),
 		"GetBooleanArrayElements"
 		| "GetByteArrayElements"
 		| "GetCharArrayElements"
@@ -223,7 +225,7 @@ pub(super) fn signature(name: &str) -> Option<Prototype> {
 		| "GetLongArrayElements"
 		| "GetFloatArrayElements"
 		| "GetDoubleArrayElements"
-		| "GetPrimitiveArrayCritical" => proto!(Pointer; array: Pointer, isCopy: Pointer),
+		| "GetPrimitiveArrayCritical" => proto!(Pointer; array: JArray, isCopy: Pointer),
 		"ReleaseBooleanArrayElements"
 		| "ReleaseByteArrayElements"
 		| "ReleaseCharArrayElements"
@@ -231,7 +233,7 @@ pub(super) fn signature(name: &str) -> Option<Prototype> {
 		| "ReleaseIntArrayElements"
 		| "ReleaseLongArrayElements"
 		| "ReleaseFloatArrayElements"
-		| "ReleaseDoubleArrayElements" => proto!(Void; array: Pointer, elems: Pointer, mode: Int),
+		| "ReleaseDoubleArrayElements" => proto!(Void; array: JArray, elems: Pointer, mode: Int),
 		"GetBooleanArrayRegion"
 		| "GetByteArrayRegion"
 		| "GetCharArrayRegion"
@@ -247,24 +249,24 @@ pub(super) fn signature(name: &str) -> Option<Prototype> {
 		| "SetIntArrayRegion"
 		| "SetLongArrayRegion"
 		| "SetFloatArrayRegion"
-		| "SetDoubleArrayRegion" => proto!(Void; array: Pointer, start: Int, len: Int, buf: Pointer),
-		"RegisterNatives" => proto!(Status; class: Pointer, methods: Pointer, count: Int),
-		"UnregisterNatives" => proto!(Status; class: Pointer),
+		| "SetDoubleArrayRegion" => proto!(Void; array: JArray, start: JSize, len: JSize, buf: Pointer),
+		"RegisterNatives" => proto!(Status; class: JClass, methods: Pointer, count: Int),
+		"UnregisterNatives" => proto!(Status; class: JClass),
 		"GetJavaVM" => proto!(Status; vm: Pointer),
 		"GetStringRegion" => {
-			proto!(Void; str: Pointer, start: Int, len: Int, buf: Pointer)
+			proto!(Void; str: JString, start: JSize, len: JSize, buf: Pointer)
 		}
 		"GetStringUTFRegion" => {
-			proto!(Void; str: Pointer, start: Int, len: Int, buf: OutUtf)
+			proto!(Void; str: JString, start: JSize, len: JSize, buf: OutUtf)
 		}
-		"ReleasePrimitiveArrayCritical" => proto!(Void; array: Pointer, carray: Pointer, mode: Int),
-		"ReleaseStringCritical" => proto!(Void; string: Pointer, carray: Pointer),
-		"DeleteWeakGlobalRef" => proto!(Void; obj: Pointer),
+		"ReleasePrimitiveArrayCritical" => proto!(Void; array: JArray, carray: Pointer, mode: Int),
+		"ReleaseStringCritical" => proto!(Void; string: JString, carray: Pointer),
+		"DeleteWeakGlobalRef" => proto!(Void; obj: JWeak),
 		"ExceptionCheck" => proto!(Bool; ),
-		"NewDirectByteBuffer" => proto!(Pointer; address: Pointer, capacity: Long),
-		"GetDirectBufferAddress" => proto!(Pointer; buf: Pointer),
-		"GetDirectBufferCapacity" => proto!(Long; buf: Pointer),
-		"GetObjectRefType" => proto!(Int; obj: Pointer),
+		"NewDirectByteBuffer" => proto!(JObject; address: Pointer, capacity: Long),
+		"GetDirectBufferAddress" => proto!(Pointer; buf: JObject),
+		"GetDirectBufferCapacity" => proto!(Long; buf: JObject),
+		"GetObjectRefType" => proto!(Int; obj: JObject),
 		"DestroyJavaVM" | "DetachCurrentThread" => proto!(Status; ),
 		"AttachCurrentThread" | "AttachCurrentThreadAsDaemon" => {
 			proto!(Status; envOut: Pointer, thr_args: Pointer)

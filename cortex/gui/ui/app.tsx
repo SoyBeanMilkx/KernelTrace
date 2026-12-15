@@ -1,3 +1,4 @@
+import { ActivityBar } from "./chrome/Progress";
 import { ReportsWorkspace } from "./reports/Workspace";
 import { ContextMenus } from "./chrome/ContextMenu";
 import { useCallNavigation } from "./analysis/useCallNavigation";
@@ -10,6 +11,7 @@ import { FolderOpen } from "lucide-react";
 import { LoadError, LoadProgress } from "./chrome/LoadProgress";
 import { MenuBar } from "./chrome/MenuBar";
 import { MetaModal } from "./chrome/MetaModal";
+import { SaveAnalysisDialog } from "./chrome/SaveAnalysisDialog";
 import { SettingsModal } from "./chrome/SettingsModal";
 import { clearStoredLayout, INITIAL_OPEN_PANELS } from "./lib/layout";
 import { PanelId } from "./lib/types";
@@ -57,13 +59,14 @@ export function App() {
 
 	return (
 		<OpenSlice.Provider value={openSlice}><div className="flex h-screen w-screen flex-col overflow-hidden bg-workspace text-ink">
-			<ContextMenus key={workspace?.file?.id ?? "demo"}><ReportsWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}><ReferenceWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}>
+			<ActivityBar/>
+			<ContextMenus key={file?.id}><ReportsWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}><ReferenceWorkspace store={store} reveal={id => workbenchRef.current?.revealPanel(id)}>
 			<MenuBar
 				onCallStep={callStep ? mode => { void callStep(mode); workbenchRef.current?.revealPanel("trace"); } : undefined}
 				session={workspace?.session}
 				openPanels={openPanels}
 				onOpenFile={() => void store.handleOpenFile()}
-				onLoadDemo={store.handleLoadDemo}
+				onOpenWithSymbols={() => void store.handleOpenFile(false, true)}
 				canSaveAnalysis={store.canSaveAnalysis}
 				canCompare={!!file && store.workspaceReady}
 				onCompare={openDiff}
@@ -78,8 +81,8 @@ export function App() {
 				onTogglePanel={(id) => workbenchRef.current?.togglePanel(id)}
 				onFloatActive={() => workbenchRef.current?.floatActivePanel()}
 				onResetLayout={() => workbenchRef.current?.resetLayout()}
-				onJumpEntry={() => store.traceView.jumpToStep(0)}
-				onJumpEnd={() => store.traceView.jumpToStep(store.traceView.stepCount - 1)}
+				onJumpEntry={() => store.traceView.jumpToStep(store.calls.invocation?.first ?? 0)}
+				onJumpEnd={() => store.traceView.jumpToStep(store.calls.invocation?.last ?? store.traceView.stepCount - 1)}
 				onClearScope={() => store.calls.selectCall(null)}
 				onFocusSp={handleFocusSp}
 				onShowSettings={() => store.setShowSettingsModal(true)}
@@ -103,12 +106,12 @@ export function App() {
 					<md-filled-button className="welcome-open mt-6" onClick={() => void store.handleOpenFile()}>
 						<FolderOpen slot="icon" aria-hidden="true" />打开文件
 					</md-filled-button>
-					<kbd className="mt-3 font-mono-code text-xs text-muted">{navigator.platform.startsWith("Mac") ? "⌘ O" : "Ctrl + O"}</kbd>
+					<kbd className="mt-3 font-mono-code text-ui text-muted">{navigator.platform.startsWith("Mac") ? "⌘ O" : "Ctrl + O"}</kbd>
 				</div>
 			</main>}
 			</ReferenceWorkspace></ReportsWorkspace></ContextMenus>
 
-			{(workspace || store.statusMessage) && <footer className="status-line flex h-6 shrink-0 items-center justify-between gap-3 px-4 text-[11px] text-muted">
+			{(workspace || store.statusMessage) && <footer className="status-line flex h-6 shrink-0 items-center justify-between gap-3 px-4 text-caption text-muted">
 				<span className="truncate font-mono-code">
 					{store.statusMessage ?? workspace?.session.path}
 				</span>
@@ -120,7 +123,7 @@ export function App() {
 
 			{store.loadError ? <LoadError {...store.loadError} close={store.dismissLoadError}
 				openFile={() => void store.handleOpenFile()} changeDirectory={() => void store.handleOpenFile(true)} />
-				: store.loadProgress && <LoadProgress {...store.loadProgress} name={workspace?.session.path.split(/[\\/]/).pop() ?? ""} cancel={store.cancelLoad} />}
+				: store.loadProgress && <LoadProgress {...store.loadProgress} cancel={store.cancelLoad} />}
 
 			{workspace && store.showMetaModal && (
 				<MetaModal archiveVersion={file?.archiveVersion}
@@ -152,6 +155,7 @@ export function App() {
 			{slice && file && slice.id === file.id && <SliceDialog id={file.id} start={slice.start}
 				steps={workspace.session.threads.find(t => t.tid === slice.start.tid)?.step_count ?? 0}
 				onSaved={store.setStatusMessage} onClose={() => setSlice(null)}/>}
+			<SaveAnalysisDialog {...store.archiveDialog} />
 		</div></OpenSlice.Provider>
 	);
 }

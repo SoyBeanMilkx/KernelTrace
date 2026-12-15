@@ -16,12 +16,15 @@ enum Interface {
 }
 
 impl Interface {
-	fn method(self, slot: usize) -> Option<&'static str> {
-		let slots: &[&str] = match self {
+	fn slots(self) -> &'static [&'static str] {
+		match self {
 			Self::Vm => &slots::VM,
 			Self::Env => &slots::ENV,
-		};
-		slots.get(slot).copied().filter(|name| !name.is_empty())
+		}
+	}
+
+	fn method(self, slot: usize) -> Option<&'static str> {
+		self.slots().get(slot).copied().filter(|name| !name.is_empty())
 	}
 
 	fn prefix(self) -> &'static str {
@@ -34,6 +37,25 @@ impl Interface {
 
 fn art(module: &str) -> bool {
 	matches!(module, "libart.so" | "libartd.so")
+}
+
+pub(super) fn method_from_symbol(module: &str, symbol: &str) -> Option<(&'static str, &'static str)> {
+	let (owner, method) = symbol.rsplit_once("::")?;
+	let interface = match owner {
+		"JNIEnv" => Interface::Env,
+		"JavaVM" => Interface::Vm,
+		_ if !art(module) => return None,
+		"art::JNI<false>" | "art::JNI<true>" | "art::CheckJNI"
+		| "art::(anonymous namespace)::CheckJNI" => Interface::Env,
+		"art::JII" | "art::CheckJII" | "art::(anonymous namespace)::CheckJII" => Interface::Vm,
+		_ => return None,
+	};
+	let receiver = match interface {
+		Interface::Env => "env",
+		Interface::Vm => "vm",
+	};
+	let name = interface.slots().iter().copied().find(|s| !s.is_empty() && *s == method)?;
+	Some((receiver, name))
 }
 
 fn entry_interface(

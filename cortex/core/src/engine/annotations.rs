@@ -123,7 +123,8 @@ impl TraceIndex {
 			.update_document(DOCUMENT, |text| {
 				let mut book = decode(text)?;
 				if revision != book.revision {
-					return Err(io::Error::other(
+					return Err(io::Error::new(
+						io::ErrorKind::WouldBlock,
 						"Annotations changed. Reopen the editor to load the latest changes.",
 					));
 				}

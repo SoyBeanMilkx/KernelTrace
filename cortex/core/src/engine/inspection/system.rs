@@ -1,7 +1,12 @@
 use super::prototype::{Kind, Prototype, proto};
 
-fn common(name: &str) -> Option<Prototype> {
+pub(super) fn common(name: &str) -> Option<Prototype> {
 	Some(match name {
+		"creat" | "creat64" => proto!(Fd; path: CString, mode: Mode),
+		"dup" => proto!(Fd; fd: Fd),
+		"dup2" => proto!(Fd; fd: Fd, newFd: Int),
+		"dup3" => proto!(Fd; fd: Fd, newFd: Int, flags: Raw),
+		"close_range" => proto!(Int; first: UInt, last: UInt, flags: Raw),
 		"read" | "write" => proto!(Long; fd: Fd, buf: Pointer, count: Size),
 		"pread64" | "pwrite64" => proto!(Long; fd: Fd, buf: Pointer, count: Size, offset: Long),
 		"readv" | "writev" => proto!(Long; fd: Fd, iov: Pointer, count: Int),
@@ -10,6 +15,7 @@ fn common(name: &str) -> Option<Prototype> {
 		"mmap" | "mmap64" => {
 			proto!(Pointer; addr: Pointer, length: Size, prot: Protection, flags: Raw, fd: Fd, offset: Long)
 		}
+		"mremap" => proto!(Pointer; addr: Pointer, oldSize: Size, newSize: Size, flags: Raw),
 		"munmap" => proto!(Int; addr: Pointer, length: Size),
 		"mprotect" => proto!(Int; addr: Pointer, length: Size, prot: Protection),
 		"madvise" => proto!(Int; addr: Pointer, length: Size, advice: Int),
@@ -81,78 +87,7 @@ pub(super) fn library(module: &str, name: &str, args: &[u64]) -> Option<Prototyp
 		("liblog.so", "__android_log_write") => {
 			Some(proto!(Int; priority: Int, tag: CString, text: CString))
 		}
-		("libc.so", _) => libc(name, args),
+		("libc.so", _) => super::libc::signature(name, args),
 		_ => None,
 	}
-}
-
-fn libc(name: &str, args: &[u64]) -> Option<Prototype> {
-	let name = name
-		.strip_prefix("__")
-		.and_then(|s| s.strip_suffix("_aarch64"))
-		.unwrap_or(name);
-	let with_mode = |i| {
-		args.get(i)
-			.is_some_and(|&f| f & 0x40 != 0 || f & 0x404000 == 0x404000)
-	};
-	Some(match name {
-		"open" | "open64" if with_mode(1) => {
-			proto!(Fd; path: CString, flags: OpenFlags, mode: Mode)
-		}
-		"open" | "open64" | "__open_2" => proto!(Fd; path: CString, flags: OpenFlags),
-		"openat" | "openat64" if with_mode(2) => {
-			proto!(Fd; dirfd: DirFd, path: CString, flags: OpenFlags, mode: Mode)
-		}
-		"openat" | "openat64" | "__openat_2" => {
-			proto!(Fd; dirfd: DirFd, path: CString, flags: OpenFlags)
-		}
-		"fopen" | "fopen64" => proto!(Pointer; path: CString, mode: CString),
-		"fclose" | "fileno" | "feof" | "ferror" => proto!(Int; stream: Pointer),
-		"fgets" => proto!(Pointer; buf: OutCString, size: Int, stream: Pointer),
-		"fread" | "fwrite" => proto!(Size; buf: Pointer, size: Size, count: Size, stream: Pointer),
-		"fseek" => proto!(Int; stream: Pointer, offset: Long, whence: Int),
-		"ftell" => proto!(Long; stream: Pointer),
-		"__vsprintf_chk" => {
-			proto!(Int; buf: OutCString, flags: Int, capacity: Size, format: CString, args: Pointer)
-		}
-		"__vsnprintf_chk" => {
-			proto!(Int; buf: OutCString, size: Size, flags: Int, capacity: Size, format: CString, args: Pointer)
-		}
-		"__memcpy_chk" | "__memmove_chk" => {
-			proto!(Pointer; dest: Pointer, src: Pointer, size: Size, capacity: Size)
-		}
-		"__memset_chk" => proto!(Pointer; dest: Pointer, byte: Int, size: Size, capacity: Size),
-		"sscanf" => proto!(Int; input: CString, format: CString; true),
-		"sprintf" => proto!(Int; buf: OutCString, format: CString; true),
-		"snprintf" => proto!(Int; buf: OutCString, size: Size, format: CString; true),
-		"strcmp" | "strcasecmp" => proto!(Int; left: CString, right: CString),
-		"strstr" | "strcasestr" => proto!(Pointer; haystack: CString, needle: CString),
-		"strchr" | "strrchr" => proto!(Pointer; string: CString, character: Int),
-		"strlen" => proto!(Size; string: CString),
-		"strdup" | "getenv" => proto!(CString; string: CString),
-		"strcpy" | "strcat" => proto!(Pointer; dest: OutCString, src: CString),
-		"strtol" => proto!(Long; string: CString, end: Pointer, base: Int),
-		"memcpy" | "memmove" => proto!(Pointer; dest: Pointer, src: Pointer, size: Size),
-		"memset" => proto!(Pointer; dest: Pointer, byte: Int, size: Size),
-		"memcmp" | "strncmp" | "strncasecmp" => {
-			proto!(Int; left: Pointer, right: Pointer, size: Size)
-		}
-		"malloc" => proto!(Pointer; size: Size),
-		"calloc" => proto!(Pointer; count: Size, size: Size),
-		"realloc" => proto!(Pointer; ptr: Pointer, size: Size),
-		"free" => proto!(Void; ptr: Pointer),
-		"__system_property_get" => proto!(Int; name: CString, value: OutCString),
-		"__system_property_find" => proto!(Pointer; name: CString),
-		"getpagesize" => proto!(Int;),
-		"access" => proto!(Int; path: CString, mode: Raw),
-		"stat" | "lstat" => proto!(Int; path: CString, stat: Pointer),
-		"readlink" => proto!(Long; path: CString, buf: OutSizedStr, size: Size),
-		"realpath" => proto!(CString; path: CString, resolved: OutCString),
-		"pthread_create" => {
-			proto!(Int; thread: Pointer, attr: Pointer, start: Pointer, arg: Pointer)
-		}
-		"pthread_join" => proto!(Int; thread: Raw, result: Pointer),
-		"pthread_mutex_lock" | "pthread_mutex_unlock" => proto!(Int; mutex: Pointer),
-		_ => return common(name),
-	})
 }

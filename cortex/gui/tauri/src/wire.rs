@@ -22,12 +22,20 @@ pub struct Session {
 	file_bytes: u64,
 	ranges: Vec<AddressRange>,
 	threads: Vec<model::ThreadSummary>,
-	is_demo: bool,
 	meta: Option<model::TrailerMetaInfo>,
 	map_count: u32,
 	sym_libs: Vec<model::SymbolLibInfo>,
 	loaded_steps: u64,
-	capture: model::Capture,
+	capture: Capture,
+}
+
+#[derive(Serialize)]
+struct Capture {
+	#[serde(flatten)]
+	data: model::Capture,
+	snap_read_errors: Option<u32>,
+	vec_missing: Option<String>,
+	vector_coverage: &'static str,
 }
 
 #[derive(Serialize)]
@@ -38,6 +46,7 @@ struct AddressRange {
 
 impl From<model::TraceSessionInfo> for Session {
 	fn from(s: model::TraceSessionInfo) -> Self {
+		let vector_coverage = s.vector_coverage();
 		Self {
 			path: s.path,
 			version: s.version,
@@ -56,12 +65,16 @@ impl From<model::TraceSessionInfo> for Session {
 				})
 				.collect(),
 			threads: s.threads,
-			is_demo: s.is_demo,
 			meta: s.meta,
 			map_count: s.map_count,
 			sym_libs: s.sym_libs,
 			loaded_steps: s.loaded_steps,
-			capture: s.capture,
+			capture: Capture {
+				snap_read_errors: s.capture.snap_read_errors,
+				vec_missing: s.capture.vec_missing.map(|count| count.to_string()),
+				vector_coverage,
+				data: s.capture,
+			},
 		}
 	}
 }
@@ -82,6 +95,8 @@ pub struct Step {
 	depth: u16,
 	call_id: u32,
 	regs: Vec<Hex>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	vectors_before: Option<Vec<Option<String>>>,
 	deltas: Vec<Delta>,
 	mem: Vec<Access>,
 	svc: Option<Syscall>,
@@ -131,6 +146,7 @@ impl From<model::TraceStep> for Step {
 			depth: s.depth,
 			call_id: s.call_id,
 			regs: s.regs.into_iter().map(Hex).collect(),
+			vectors_before: s.vectors.as_ref().map(|v| v.values().collect()),
 			deltas: s
 				.deltas
 				.into_iter()
@@ -240,7 +256,8 @@ pub struct Byte {
 	step: u64,
 	kind: model::AccessKind,
 	confidence: model::Confidence,
-	effect: bool,
+	evidence: &'static str,
+	validity: &'static str,
 	reason: Option<&'static str>,
 	stale_since: Option<u64>,
 }
@@ -249,13 +266,14 @@ impl From<MemoryCell> for Byte {
 	fn from(c: MemoryCell) -> Self {
 		Self {
 			offset: c.offset,
-			effect: c.access_index.is_none(),
+			evidence: c.evidence(),
+			validity: c.validity(),
 			reason: c.reason(),
 			stale_since: c.stale.map(|(step, _)| step),
 			value: c.value,
 			step: c.step,
 			kind: c.kind,
-			confidence: c.confidence,
+			confidence: c.reported_confidence(),
 		}
 	}
 }

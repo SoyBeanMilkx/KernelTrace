@@ -19,6 +19,10 @@ use crate::model::{MapRegionInfo, TraceSessionInfo};
 
 const MAGIC: &[u8; 8] = b"CORTATR5";
 const MEMORY_RULES: (u32, u32, u32) = (u32::MAX, u32::MAX, 3);
+const SNAP_READ_ERRORS: (u32, u32, u32) = (u32::MAX, u32::MAX, 5);
+const VEC_MISSING: (u32, u32, u32) = (u32::MAX, u32::MAX, 6);
+const ORIGIN: (u32, u32, u32) = (u32::MAX, u32::MAX, 7);
+type Parts = (Source, TraceSessionInfo, Vec<MapRegionInfo>, FlowStore);
 const FOOTER_LEN: i64 = 24;
 
 fn invalid(message: &'static str) -> io::Error {
@@ -115,9 +119,22 @@ impl Read for Directory {
 }
 
 impl Archive {
-	pub fn open(path: &Path) -> io::Result<(Source, TraceSessionInfo, Vec<MapRegionInfo>, FlowStore)> {
-		let mut file = File::open(path)?;
-		let (mut flows, base_end) = FlowStore::open(path, &file)?;
+	pub fn open(path: &Path) -> io::Result<Parts> {
+		let file = File::open(path)?;
+		let (flows, end) = FlowStore::open(path, &file)?;
+		Self::read(path, file, flows, end)
+	}
+
+	pub fn cached(path: &Path, origin: &[u8]) -> io::Result<Option<Parts>> {
+		let file = File::open(path)?;
+		let (mut flows, end) = FlowStore::open(path, &file)?;
+		if flows.entry(ORIGIN)?.as_deref() != Some(origin) {
+			return Ok(None);
+		}
+		Self::read(path, file, flows, end).map(Some)
+	}
+
+	fn read(path: &Path, mut file: File, mut flows: FlowStore, base_end: u64) -> io::Result<Parts> {
 		let end = base_end
 			.checked_sub(FOOTER_LEN as u64)
 			.ok_or_else(|| invalid("invalid ATR footer"))?;
@@ -146,6 +163,14 @@ impl Archive {
 			.map_err(decode_error)?;
 		if reader.read(&mut [0])? != 0 {
 			return Err(invalid("unexpected ATR header data"));
+		}
+		if let Some(bytes) = flows.entry(VEC_MISSING)? {
+			let count = bytes.try_into().map_err(|_| invalid("invalid Q/V missing count"))?;
+			session.capture.vec_missing = Some(u64::from_le_bytes(count));
+		}
+		if let Some(bytes) = flows.entry(SNAP_READ_ERRORS)? {
+			let count = bytes.try_into().map_err(|_| invalid("invalid snapshot read error count"))?;
+			session.capture.snap_read_errors = Some(u32::from_le_bytes(count));
 		}
 		session.path = path.to_string_lossy().into_owned();
 		Ok((
@@ -187,14 +212,7 @@ impl Archive {
 			.with_limit(limit);
 		let (mut threads, calls, assembly): (BTreeMap<u32, Thread>, CallGraphBuilder, rustc_hash::FxHashMap<u32, crate::arm64::Disasm>) =
 			options.deserialize_from(&mut decoder).map_err(decode_error)?;
-		let strings: Vec<TraceString> = options.deserialize_from(&mut decoder).map_err(decode_error)?;
-		if strings.iter().any(|row| {
-			threads
-				.get(&row.tid)
-				.is_none_or(|t| row.step >= t.count || row.history.last_step >= t.count)
-		}) {
-			return Err(invalid("invalid ATR string location"));
-		}
+		let mut strings: Vec<TraceString> = options.deserialize_from(&mut decoder).map_err(decode_error)?;
 		let image = StaticImage {
 			read_only: options.deserialize_from(&mut decoder).map_err(decode_error)?,
 			writable: options.deserialize_from(&mut decoder).map_err(decode_error)?,
@@ -203,6 +221,29 @@ impl Archive {
 		{
 			return Err(invalid("invalid ATR index"));
 		}
+		for row in &mut strings {
+			let thread = threads.get_mut(&row.tid).ok_or_else(|| invalid("invalid ATR string thread"))?;
+			if row.step > row.history.last_step || row.history.last_step >= thread.count {
+				return Err(invalid("invalid ATR string location"));
+			}
+			let nodes = calls.nodes(row.tid);
+			let invocation_at = |step| {
+				let index = nodes.partition_point(|n| n.start_step <= step);
+				nodes[..index].last().map(|n| n.invocation_id)
+					.ok_or_else(|| invalid("missing ATR string invocation"))
+			};
+			row.invocation_id = invocation_at(row.step)?;
+			if !thread.rebuild_strings && row.step < row.history.last_step {
+				let i = thread.segments.partition_point(|&s| s <= row.step);
+				for &s in thread.segments[i..].iter().take_while(|&&s| s <= row.history.last_step) {
+					if invocation_at(s)? != row.invocation_id {
+						thread.rebuild_strings = true;
+						break;
+					}
+				}
+			}
+		}
+		super::strings::sort(&mut strings);
 		if self.legacy_memory && assembly.keys().any(|&op| crate::arm64::mem::is_simd_memory(op)) {
 			for thread in threads.values_mut() {
 				for block in &mut thread.blocks {
@@ -211,7 +252,9 @@ impl Archive {
 			}
 		}
 		Ok(Workspace {
+			timings: None,
 			legacy_strings: Default::default(),
+			string_rebuild: Default::default(),
 			threads,
 			calls,
 			assembly,
@@ -226,7 +269,7 @@ fn rebuild_legacy(
 	path: &Path,
 	reader: impl Read,
 	flows: FlowStore,
-) -> io::Result<(Source, TraceSessionInfo, Vec<MapRegionInfo>, FlowStore)> {
+) -> io::Result<Parts> {
 	let (original, version, pid, module, base, entry, steps, size): (
 		String,
 		u32,
@@ -342,7 +385,7 @@ pub(super) fn save(
 				&workspace.threads,
 				&workspace.calls,
 				&workspace.assembly,
-				&workspace.strings,
+				workspace.observations(|| cancelled.load(Ordering::Relaxed)).map_err(io::Error::other)?,
 			),
 		)
 		.map_err(io::Error::other)?;
@@ -351,8 +394,19 @@ pub(super) fn save(
 		bincode::serialize_into(&mut writer, &so.image.writable).map_err(io::Error::other)?;
 		writer.flush()?;
 		attachments = archive_symbols::pack(source, so.replacement.as_ref(), cancelled)?;
-		if matches!(source, Source::Ktr(_)) {
+		if let Source::Atr(_) = source && !attachments.is_empty() {
+			attachments.insert(ORIGIN, Vec::new());
+		}
+		if let Source::Ktr(ktr) = source {
+			let plain = ktr.main_so.is_none() && ktr.supplements.is_empty() && so.replacement.is_none();
+			attachments.insert(ORIGIN, ktr.origin.clone().filter(|_| plain).unwrap_or_default());
 			attachments.insert(MEMORY_RULES, b"simd1".to_vec());
+			if let Some(count) = session.capture.vec_missing {
+				attachments.insert(VEC_MISSING, count.to_le_bytes().to_vec());
+			}
+			if let Some(count) = session.capture.snap_read_errors {
+				attachments.insert(SNAP_READ_ERRORS, count.to_le_bytes().to_vec());
+			}
 		}
 	}
 	encoder.finish().map_err(io::Error::other)?.flush()?;

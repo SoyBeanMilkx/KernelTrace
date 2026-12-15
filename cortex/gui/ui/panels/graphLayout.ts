@@ -1,6 +1,6 @@
 import { callDepth, callParent, type CallNode } from "../lib/types";
 
-export const CARD_WIDTH = 218;
+export const CARD_WIDTH = 232;
 export const CARD_HEIGHT = 46;
 export const ROW = 60;
 export const CARD_TOP = (ROW - CARD_HEIGHT) / 2;

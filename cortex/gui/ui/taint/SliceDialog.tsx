@@ -1,17 +1,18 @@
+import { Spinner } from "../chrome/Progress";
 import { FileOutput } from "lucide-react";
 import { ChoiceField } from "../chrome/ChoiceField";
 import { FitInput } from "../chrome/FitText";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "../lib/invoke";
 import { save } from "@tauri-apps/plugin-dialog";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { DialogHeader, SurfaceDialog } from "../chrome/SurfaceDialog";
 import { REG_NAMES } from "../lib/types";
-import type { Seed, Start } from "./useTaintScan";
+import type { Counts, Seed, Start, Stop } from "./useTaintScan";
 
 export const OpenSlice = createContext<((start: Start) => void) | null>(null);
 export const useOpenSlice = () => useContext(OpenSlice);
 interface Progress { scanned: number; nodes: number }
-interface Summary extends Progress { stop: { step: number | null; reason: string } }
+interface Summary extends Progress { stop: Stop; dependencies: Counts }
 const directions = [{ value: false, label: "Backward" }, { value: true, label: "Forward" }];
 const criteria = [{ value: "register", label: "Register" }, { value: "memory", label: "Memory" }] as const;
 const moments = [{ value: false, label: "Before step" }, { value: true, label: "After step" }];
@@ -62,7 +63,7 @@ export function SliceDialog({ id, start, steps, onClose, onSaved }: {
 				request: { tid: start.tid, step: origin, forward, after, seed }, progress: channel });
 			if (token.current !== job) return;
 			token.current = null;
-			onSaved(`Exported ${result.nodes.toLocaleString()} slice nodes · ${result.stop.reason} · ${path}`);
+			onSaved(`Exported ${result.nodes.toLocaleString()} nodes · ${result.dependencies.edges.toLocaleString()} edges · ${result.stop.complete ? "Complete" : "Interrupted"} · ${result.stop.reason} · ${path}`);
 			onClose();
 		} catch (e) {
 			if (token.current === job) setError(String(e));
@@ -88,7 +89,7 @@ export function SliceDialog({ id, start, steps, onClose, onSaved }: {
 			</fieldset>
 			<p className="text-muted">Exports the recorded value dependencies and their linked steps up to the scan boundary.</p>
 			{error && <p role="alert" className="text-error">{error}</p>}
-			{progress && <p role="status">{progress.scanned.toLocaleString()} scanned · {progress.nodes.toLocaleString()} slice nodes</p>}
+			{progress && <p role="status"><Spinner/>{progress.scanned.toLocaleString()} scanned · {progress.nodes.toLocaleString()} slice nodes</p>}
 			<footer><md-text-button type="button" onClick={onClose}>Cancel</md-text-button>
 				<button className="slice-export" type="submit" disabled={!!progress}>Export JSON…</button></footer>
 		</form>

@@ -2,6 +2,11 @@ use super::*;
 
 fn sample(cmd: &str) -> (Value, Value, Value) {
 	match cmd {
+		"session" => (
+			json!({"view":"prepare"}),
+			json!({"state":"ready","backend":"ktr","archive_cache":"off","pid":1,"peak_rss_bytes":null}),
+			json!([]),
+		),
 		"info" => (
 			json!({"view":"threads","fields":["step_count"]}),
 			json!({"unit":"threads"}),
@@ -11,6 +16,17 @@ fn sample(cmd: &str) -> (Value, Value, Value) {
 			json!({"tid":7,"fields":["pc"]}),
 			json!({"unit":"step"}),
 			json!([{"tid":7,"step":"0","pc":hex(4096)}]),
+		),
+		"references" => (
+			json!({"tid":7,"step":"0","reg":"X0"}),
+			json!({"unit":"references","stop":analysis::stop(None,"Reached the start of this thread.")}),
+			json!([]),
+		),
+		"taint" => (
+			json!({"tid":7,"view":"forward","step":"0","reg":"X0"}),
+			json!({"unit":"nodes","stop":analysis::stop(None,"End of thread"),
+				"summary":{"nodes":"0","edges":"0","groups":"0","min_step":null,"max_step":null,"status":"interrupted"}}),
+			json!([]),
 		),
 		"search" => (
 			json!({"tid":7,"event":["call"]}),
@@ -22,16 +38,17 @@ fn sample(cmd: &str) -> (Value, Value, Value) {
 			json!({"unit":"span","view":"trace","address_space":"va","start":hex(32),"length":"1","segment_id":"0","at":"after","encoding":"base64","address_match":"none","candidate_tags":[]}),
 			json!([{"address":hex(32),"byte_len":"1","bytes_base64":null,"known":false,"source":null,
 				"access_index":null,"kind":"unknown","confidence":"unknown","reason":"not_recorded",
-				"stale":false,"stale_since":null,"stale_call_id":null,"stale_function":null,"observed_address":null}]),
+				"stale":false,"stale_since":null,"stale_call_id":null,"stale_function":null,"observed_address":null,
+				"validity":"unknown","evidence":"none"}]),
 		),
 		"calls" => (
-			json!({"tid":7,"fields":["self_steps","args"]}),
+			json!({"tid":7,"sort_by":"self_steps","min_steps":"1","fields":["self_steps","args"]}),
 			json!({"unit":"call"}),
 			json!([{"tid":7,"call_id":0,"self_steps":"1","args":([0,1,2,3,4,5,6,7].map(hex))}]),
 		),
 		"strings" => (
-			json!({}),
-			json!({"unit":"string","view":"dynamic","encoding":"utf-8","granularity":"history"}),
+			json!({"view":"summary","tid":7,"call":0,"scope":"self"}),
+			json!({"unit":"string","view":"summary","encoding":"utf-8","granularity":"text"}),
 			json!([]),
 		),
 		"cfg" => (
@@ -74,7 +91,7 @@ fn sample(cmd: &str) -> (Value, Value, Value) {
 			json!({"out_dir":"pieces"}),
 			json!({
 				"out_dir":"pieces","manifest_path":"pieces/manifest.jsonl","file_count":"1","read_records":"1",
-				"non_snapshot_records":"1","snapshots":"0","limited":false,"source_integrity":"unknown","verified":true,"committed":true
+				"non_snapshot_records":"1","vector_records":"0","snapshots":"0","limited":false,"source_integrity":"unknown","verified":true,"committed":true
 			}),
 			json!([]),
 		),

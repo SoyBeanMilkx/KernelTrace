@@ -207,6 +207,7 @@ fn pack(text: &str) -> io::Result<Vec<u8>> {
 #[derive(Default)]
 pub(super) struct FlowStore {
 	pub(super) version: Option<u8>,
+	pub(super) archived: bool,
 	saved: Option<Saved>,
 	scratch: Option<File>,
 	staged: Entries,
@@ -235,6 +236,7 @@ impl FlowStore {
 		Ok((
 			Self {
 				saved: Some(saved),
+				archived: true,
 				..Self::default()
 			},
 			base,
@@ -287,6 +289,7 @@ impl FlowStore {
 		let offset = file.seek(SeekFrom::End(0))?;
 		file.write_all(&bytes)?;
 		self.staged.insert(key, (offset, bytes.len() as u32));
+		self.archived = false;
 		failure.map_or(Ok(()), Err)
 	}
 
@@ -374,6 +377,7 @@ impl FlowStore {
 		std::fs::rename(&source, path).inspect_err(|_| {
 			let _ = std::fs::remove_file(&source);
 		})?;
+		self.archived = true;
 		if replace {
 			self.saved = Some(Saved {
 				path: path.to_owned(),

@@ -1,7 +1,18 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
 	Raw,
+	Thread,
 	Pointer,
+	JObject,
+	JClass,
+	JString,
+	JArray,
+	JObjectArray,
+	JThrowable,
+	JWeak,
+	JMethodId,
+	JFieldId,
+	JSize,
 	CString,
 	Utf,
 	OutCString,
@@ -26,6 +37,59 @@ pub(super) enum Kind {
 	Status,
 }
 
+impl Kind {
+	pub fn handle(self) -> Option<Self> {
+		use Kind::*;
+		match self {
+			JObject | JClass | JString | JArray | JObjectArray | JThrowable | JWeak => Some(JObject),
+			JMethodId | JFieldId => Some(self),
+			_ => None,
+		}
+	}
+
+	pub fn type_name(self) -> Option<&'static str> {
+		use Kind::*;
+		Some(match self {
+			Raw => return None,
+			Thread => "pthread_t",
+			Pointer => "Pointer",
+			JObject => "jobject",
+			JClass => "jclass",
+			JString => "jstring",
+			JArray => "jarray",
+			JObjectArray => "jobjectArray",
+			JThrowable => "jthrowable",
+			JWeak => "jweak",
+			JMethodId => "jmethodID",
+			JFieldId => "jfieldID",
+			JSize => "jsize",
+			CString => "C string",
+			Utf => "Modified UTF-8 string",
+			OutCString => "Output C string",
+			OutUtf => "Output modified UTF-8 string",
+			OutSizedStr => "Output buffer",
+			Bool => "jboolean",
+			I8 => "int8_t",
+			I16 => "int16_t",
+			U16 => "uint16_t",
+			Int => "int",
+			UInt => "unsigned int",
+			Long => "int64_t",
+			Size => "size_t",
+			Fp => "Floating point",
+			Void => "void",
+			Fd => "File descriptor",
+			DirFd => "Directory file descriptor",
+			OpenFlags => "Open flags",
+			Protection => "Memory protection flags",
+			Mode => "mode_t",
+			Version => "JNI version",
+			Status => "JNI status",
+		})
+	}
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Prototype {
 	pub args: &'static [(&'static str, Kind)],
 	pub result: Kind,
@@ -43,10 +107,12 @@ pub(super) use proto;
 pub(super) fn scalar(kind: Kind, v: u64) -> String {
 	use Kind::*;
 	match kind {
-		Pointer | CString | Utf | OutCString | OutUtf | OutSizedStr if v == 0 => "NULL".into(),
-		Raw | Pointer | CString | Utf | OutCString | OutUtf | OutSizedStr => format!("{v:#x}"),
+		JObject | JClass | JString | JArray | JObjectArray | JThrowable | JWeak | JMethodId | JFieldId
+		| Pointer | CString | Utf | OutCString | OutUtf | OutSizedStr if v == 0 => "NULL".into(),
+		Raw | Thread | JObject | JClass | JString | JArray | JObjectArray | JThrowable | JWeak | JMethodId
+		| JFieldId | Pointer | CString | Utf | OutCString | OutUtf | OutSizedStr => format!("{v:#x}"),
 		Bool => (v as u8 != 0).to_string(),
-		Int | Fd | DirFd => {
+		JSize | Int | Fd | DirFd => {
 			if kind == DirFd && v as i32 == -100 {
 				"AT_FDCWD".into()
 			} else {

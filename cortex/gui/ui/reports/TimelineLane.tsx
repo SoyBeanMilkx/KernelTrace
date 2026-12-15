@@ -36,7 +36,7 @@ export function TimelineLane({
 	visible: boolean;
 }) {
 	const { selectRange, jump } = useReports();
-	const { range: selection, setActiveTid } = useCallPanels();
+	const { selection, setActiveTid } = useCallPanels();
 	const { selectedStep } = useInstruction(active);
 	const { marks } = useNotebook();
 	const { data, error } = useReport<Series>({ kind: "timeline", tid, range, time, bins: 360 }, visible);
@@ -89,7 +89,7 @@ export function TimelineLane({
 			<button className="text-action" onClick={() => setActiveTid(tid)}>
 				T{tid}
 			</button>
-			<span className="timeline-info">{summary}</span>
+			<span className="timeline-info" title={summary}>{summary}</span>
 			<div className="timeline-labels">
 				<span>Calls</span>
 				<span>Memory</span>

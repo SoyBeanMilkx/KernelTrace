@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { chooseAnalysisPath, chooseIndexDirectory, chooseTracePath, closeKtrFile, isTauriRuntime, loadDemoWorkspace, openTraceFile, saveAnalysis } from "../lib/client";
+import { chooseIndexDirectory, chooseSymbolLibraries, chooseTracePath, closeKtrFile, isTauriRuntime, openTraceFile } from "../lib/client";
 import { type LoadedWorkspace, type LoadPhase } from "../lib/types";
+import { useArchive } from "./useArchive";
 import { useIndexStatus } from "./fileIndex";
 
 export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | null) => void, report: (message: string | null) => void) {
 	const [primary, setPrimary] = useState<LoadedWorkspace | null>(null);
 	const [alternate, setAlternate] = useState<LoadedWorkspace | null>(null);
 	const source = alternate ?? primary;
-	const saveRequest = useRef(false);
-	const [saving, setSaving] = useState(false);
+	const archive = useArchive(report);
+	const libraries = useRef<string[]>([]);
+	const [loadingSymbols, setLoadingSymbols] = useState("");
 	const openRequest = useRef<{ cancelled: boolean } | null>(null);
 
 	const [openError, setOpenError] = useState<{ path: string; message: string } | null>(null);
@@ -31,9 +33,11 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 	}, [source, index]);
 	const fileReady = Boolean(index?.done && !index.error);
 	const phase: LoadPhase = index?.phase ?? (/\.atr$/i.test(path) ? "restoring" : "parsing");
-	const loadProgress = source?.file && !index?.done
-		? { phase, read: index?.indexed_bytes ?? 0, total: source.session.file_bytes }
-		: null;
+	const loadProgress = loadingSymbols
+		? { phase: "symbols" as const, name: loadingSymbols, read: 0, total: 0 }
+		: source?.file && !index?.done
+			? { phase, name: path.split(/[\\/]/).pop() ?? "", read: index?.indexed_bytes ?? 0, total: source.session.file_bytes }
+			: null;
 
 	const showWorkspace = useCallback((loaded: LoadedWorkspace | null) => {
 		setOpenError(null);
@@ -42,12 +46,12 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 		resetSelection(loaded);
 	}, [resetSelection]);
 
-	const handleOpenFile = useCallback(async (changeDirectory = false) => {
+	const handleOpenFile = useCallback(async (changeDirectory = false, withSymbols = false) => {
 		if (!isTauriRuntime()) {
 			report("请在 Tauri 桌面窗口中打开 .ktr 或 .atr 文件");
 			return;
 		}
-		if (openRequest.current || saveRequest.current) {
+		if (openRequest.current || archive.busy()) {
 			return;
 		}
 		const request = { cancelled: false };
@@ -63,8 +67,17 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 				nextPath = await chooseTracePath() ?? "";
 			}
 			if (!nextPath || request.cancelled) return;
-			report("正在打开 trace 文件…");
-			const loaded = await openTraceFile(nextPath, tempDir);
+			if (!changeDirectory) {
+				const selected = withSymbols ? await chooseSymbolLibraries() : [];
+				if (!selected || request.cancelled) return;
+				libraries.current = selected;
+			}
+			if (libraries.current.length) {
+				setOpenError(null);
+				setLoadingSymbols(libraries.current.map(file => file.split(/[\\/]/).pop()).join(", "));
+			}
+			report(libraries.current.length ? "正在加载 SO 符号…" : "正在打开 trace 文件…");
+			const loaded = await openTraceFile(nextPath, tempDir, undefined, libraries.current);
 			if (request.cancelled) {
 				if (loaded.file) await closeKtrFile(loaded.file.id);
 			} else {
@@ -77,44 +90,33 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 				report(String(err));
 			}
 		} finally {
+			setLoadingSymbols("");
 			openRequest.current = null;
 		}
-	}, [showWorkspace, path, openError, report]);
+	}, [showWorkspace, path, openError, report, archive.busy]);
 
-	const canSaveAnalysis = Boolean(file && index?.done && !index.error && !saving);
-	const handleSaveAnalysis = useCallback(async () => {
-		if (!canSaveAnalysis || !file || saveRequest.current || openRequest.current) return;
-		saveRequest.current = true;
-		setSaving(true);
-		try {
-			const destination = await chooseAnalysisPath(path);
-			if (!destination) return;
-			report(`正在保存 ${destination}`);
-			await saveAnalysis(file.id, destination);
-			report(`已保存 ${destination}`);
-		} catch (err) {
-			report(String(err));
-		} finally {
-			saveRequest.current = false;
-			setSaving(false);
+	const canSaveAnalysis = !!file && fileReady && !archive.dialog.target;
+	function handleSaveAnalysis() {
+		if (canSaveAnalysis && !openRequest.current && !archive.busy()) {
+			void archive.save({ id: file.id, path });
 		}
-	}, [canSaveAnalysis, file, path, report]);
+	}
 
-	const leaveFile = (next: LoadedWorkspace | null) => {
-		if (saveRequest.current) return;
+	const cancelLoad = () => {
+		if (archive.busy()) return;
 		if (openRequest.current) {
 			openRequest.current.cancelled = true;
 		}
 		if (primary?.file) {
 			void closeKtrFile(primary.file.id).catch((err) => report(String(err)));
 		}
-		showWorkspace(next);
+		showWorkspace(null);
 		report(null);
 	};
 
 	const loadError = openError ?? (index?.error ? { path, message: index.error } : null);
 	const dismissLoadError = () => {
-		if (index?.error) leaveFile(null);
+		if (index?.error) cancelLoad();
 		else {
 			setOpenError(null);
 			report(null);
@@ -136,8 +138,8 @@ export function useWorkspaceFiles(resetSelection: (workspace: LoadedWorkspace | 
 				resetSelection(loaded);
 			}
 		},
-		workspace, workspaceReady: !!workspace && (!file || fileReady), loadProgress,
-		loadError, dismissLoadError, handleOpenFile, handleSaveAnalysis, canSaveAnalysis,
-		handleLoadDemo: () => leaveFile(loadDemoWorkspace()), cancelLoad: () => leaveFile(null),
+		workspace, workspaceReady: fileReady, clocks: index?.clocks, loadProgress,
+		loadError, dismissLoadError, handleOpenFile, handleSaveAnalysis, canSaveAnalysis, archiveDialog: archive.dialog,
+		cancelLoad,
 	};
 }

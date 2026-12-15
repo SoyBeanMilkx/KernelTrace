@@ -1,4 +1,4 @@
-use super::{Request, Scan, Stop};
+use super::{Counts, Request, Scan, Stop};
 use crate::engine::index::TraceIndex;
 use crate::error::{CortexError, Result};
 use serde::Serialize;
@@ -19,6 +19,7 @@ pub struct Summary {
 	#[serde(flatten)]
 	pub progress: Progress,
 	pub stop: Stop,
+	pub dependencies: Counts,
 }
 
 impl TraceIndex {
@@ -27,8 +28,20 @@ impl TraceIndex {
 		path: &Path,
 		request: Request,
 		cancelled: impl Fn() -> bool,
-		mut report: impl FnMut(Progress),
+		report: impl FnMut(Progress),
 	) -> Result<Summary> {
+		let (temp, summary) = self.stage_slice(path, request, cancelled, report)?;
+		temp.persist(path).map_err(|e| e.error)?;
+		Ok(summary)
+	}
+
+	pub fn stage_slice(
+		&self,
+		path: &Path,
+		request: Request,
+		cancelled: impl Fn() -> bool,
+		mut report: impl FnMut(Progress),
+	) -> Result<(NamedTempFile, Summary)> {
 		if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
 			return Err(CortexError::InvalidArg(
 				"Choose a .json file for the slice".into(),
@@ -69,7 +82,7 @@ impl TraceIndex {
 		let mut writer = BufWriter::new(temp.as_file_mut());
 		write!(writer, "{{\"header\":{header},\"nodes\":[")?;
 		let mut progress = Progress { scanned: 0, nodes: 0 };
-		let stop = loop {
+		let (stop, dependencies) = loop {
 			check()?;
 			let batch = scan.advance(self)?;
 			progress.scanned += batch.scanned;
@@ -82,10 +95,10 @@ impl TraceIndex {
 			}
 			report(progress);
 			if let Some(stop) = batch.stop {
-				break stop;
+				break (stop, batch.summary);
 			}
 		};
-		let summary = Summary { progress, stop };
+		let summary = Summary { progress, stop, dependencies };
 		writer.write_all(b"],\"summary\":")?;
 		serde_json::to_writer(&mut writer, &summary).map_err(std::io::Error::from)?;
 		writer.write_all(b"}\n")?;
@@ -93,7 +106,6 @@ impl TraceIndex {
 		drop(writer);
 		temp.as_file().sync_all()?;
 		check()?;
-		temp.persist(path).map_err(|e| e.error)?;
-		Ok(summary)
+		Ok((temp, summary))
 	}
 }

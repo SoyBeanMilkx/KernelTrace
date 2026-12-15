@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CortexError, Result};
 use crate::format::elf::MainSoSymbols;
-use crate::format::ksym::KsymTable;
+use crate::format::ksym::{KsymTable, SymbolStore};
 use crate::format::maps::ProcMaps;
 use crate::format::{
 	KT_TLV_MAPS, KT_TLV_META, KT_TLV_SUBSET, KT_TLV_SYMS, KTRACE_FILE_MAGIC, KTRACE_FILE_VERSION_V1,
 	KTRACE_FILE_VERSION_V2, KTRACE_HEADER_SIZE, KTRACE_MAX_RANGES, KTRACE_RECORD_HDR_SIZE,
-	KTRACE_REG_COUNT, KTRACE_TLV_HDR_SIZE, KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC,
-	KTRACE_TRAILER_VERSION, KtrHeader, KtrTrailer, KtrTrailerFooter, RawRecord, read_cstr,
+	KTRACE_REC_VEC_HI, KTRACE_REC_VEC_REGS, KTRACE_REG_COUNT, KTRACE_TLV_HDR_SIZE,
+	KTRACE_TRAILER_FOOTER_SIZE, KTRACE_TRAILER_MAGIC, KTRACE_TRAILER_VERSION,
+	KtrHeader, KtrTrailer, KtrTrailerFooter, RawRecord, read_cstr,
 	read_i32_le, read_u16_le, read_u32_le, read_u64_le,
 };
 use crate::model::{ResolvedAddr, SymbolLibInfo, TraceSessionInfo, VaRange};
@@ -27,13 +28,19 @@ pub struct KtrFile {
 	pub footer: Option<KtrTrailerFooter>,
 	pub trailer: KtrTrailer,
 	pub main_so: Option<MainSoSymbols>,
+	pub(crate) supplements: SymbolStore,
+	pub(crate) origin: Option<Vec<u8>>,
 }
 
 impl KtrFile {
 	pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
 		let path_buf = path.as_ref().to_path_buf();
 		let mut file = File::open(&path_buf)?;
-		let file_bytes = file.metadata()?.len();
+		let meta = file.metadata()?;
+		let file_bytes = meta.len();
+		let origin = path_buf.canonicalize().ok().zip(meta.modified().ok()).and_then(|(path, modified)| {
+			bincode::serialize(&(path, file_bytes, modified, meta.created().ok())).ok()
+		});
 		if file_bytes < KTRACE_HEADER_SIZE as u64 {
 			return Err(CortexError::InvalidFormat(
 				"file smaller than ktr header".into(),
@@ -73,7 +80,24 @@ impl KtrFile {
 			footer,
 			trailer,
 			main_so: None,
+			supplements: SymbolStore::default(),
+			origin,
 		})
+	}
+
+	pub fn attach_so(&mut self, path: &Path) -> Result<()> {
+		let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+		if self.header.module_name.rsplit('/').next() == Some(name) {
+			return self.attach_main_so(path);
+		}
+		let table = MainSoSymbols::load_file(path, name)?.functions
+			.ok_or_else(|| CortexError::InvalidArg(format!("No functions in {name}")))?;
+		table.validate_attachment(
+			self.trailer.maps.entries().iter().map(|m| m.path.as_str()),
+			self.trailer.symbols.get(name), self.supplements.get(name), false,
+		)?;
+		self.supplements.insert(table);
+		Ok(())
 	}
 
 	pub fn attach_main_so<P: AsRef<Path>>(&mut self, so_path: P) -> Result<()> {
@@ -125,7 +149,7 @@ impl KtrFile {
 		let mut file = File::open(&self.path)?;
 		file.seek(SeekFrom::Start(offset))?;
 		Ok(RecordStream {
-			reader: BufReader::with_capacity(capacity, file),
+			reader: BufReader::with_capacity(capacity, RecordFile { file, elapsed: Default::default() }),
 			pos: offset,
 			end: self.records_end,
 		})
@@ -173,7 +197,9 @@ impl KtrFile {
 			} else {
 				entry.basename.clone()
 			};
-			if let Some(hit) = self.trailer.symbols.lookup(&mod_name, rel) {
+			if let Some(hit) = self.supplements.get(&mod_name)
+				.or_else(|| self.trailer.symbols.get(&mod_name))
+				.and_then(|t| t.lookup(rel)) {
 				return ResolvedAddr {
 					va,
 					module: mod_name,
@@ -204,8 +230,22 @@ impl KtrFile {
 	}
 }
 
+struct RecordFile {
+	file: File,
+	elapsed: std::time::Duration,
+}
+
+impl Read for RecordFile {
+	fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+		let start = std::time::Instant::now();
+		let result = self.file.read(buf);
+		self.elapsed += start.elapsed();
+		result
+	}
+}
+
 pub struct RecordStream {
-	reader: BufReader<File>,
+	reader: BufReader<RecordFile>,
 	pos: u64,
 	end: u64,
 }
@@ -248,8 +288,7 @@ impl RecordStream {
 		}
 		let buf = self.reader.fill_buf()?;
 		if buf.len() >= KTRACE_RECORD_HDR_SIZE {
-			let mask = read_u64_le(buf, 0x10);
-			let size = record_size_at(mask, self.pos)?;
+			let (mask, size) = record_layout(buf, self.pos)?;
 			if size as u64 > remaining {
 				return Err(truncated());
 			}
@@ -263,8 +302,7 @@ impl RecordStream {
 		let mut bytes = [0; KTRACE_RECORD_HDR_SIZE + KTRACE_REG_COUNT * 8];
 		self.reader
 			.read_exact(&mut bytes[..KTRACE_RECORD_HDR_SIZE])?;
-		let mask = read_u64_le(&bytes, 0x10);
-		let size = record_size_at(mask, self.pos)?;
+		let (mask, size) = record_layout(&bytes, self.pos)?;
 		if size as u64 > remaining {
 			return Err(truncated());
 		}
@@ -274,19 +312,31 @@ impl RecordStream {
 		Ok(Some(decode(&bytes[..size], mask)))
 	}
 
+	pub(crate) fn read_time(&self) -> std::time::Duration {
+		self.reader.get_ref().elapsed
+	}
+
 	pub fn position(&self) -> u64 {
 		self.pos
 	}
 }
 
-fn record_size_at(mask: u64, pos: u64) -> Result<usize> {
+fn record_layout(bytes: &[u8], pos: u64) -> Result<(u64, usize)> {
+	let flags = read_u16_le(bytes, 0x22);
+	let mask = read_u64_le(bytes, 0x10);
+	if flags & (KTRACE_REC_VEC_REGS | KTRACE_REC_VEC_HI) != 0
+		&& (flags & KTRACE_REC_VEC_REGS == 0
+			|| flags & !(KTRACE_REC_VEC_REGS | KTRACE_REC_VEC_HI | super::KTRACE_REC_FULL_REGS) != 0
+			|| mask > u32::MAX as u64 || read_u32_le(bytes, 0x1c) > u16::MAX as u32) {
+		return Err(CortexError::InvalidFormat(format!("Invalid Q/V header at byte {pos}")));
+	}
 	let count = mask.count_ones() as usize;
 	if count > KTRACE_REG_COUNT {
 		return Err(CortexError::InvalidFormat(format!(
 			"corrupt reg_mask=0x{mask:016x} at offset {pos}"
 		)));
 	}
-	Ok(KTRACE_RECORD_HDR_SIZE + count * 8)
+	Ok((mask, KTRACE_RECORD_HDR_SIZE + count * 8))
 }
 
 fn parse_header(buf: &[u8; KTRACE_HEADER_SIZE]) -> Result<KtrHeader> {

@@ -52,11 +52,44 @@ pub(super) fn watch<T>(
 	deadline: Option<Instant>,
 	run: impl FnOnce() -> cortex_core::Result<T>,
 ) -> Result<T> {
+	watch_with(index, deadline, || {}, run)
+}
+
+pub(super) fn watch_load(index: &TraceIndex, deadline: Option<Instant>, progress: Option<&Value>) -> Result<()> {
+	let start = Instant::now();
+	let ktr = index.ktr();
+	let report = |state: &str| {
+		if let Some(id) = progress {
+			let bytes = if state == "started" { 0 } else { index.indexed_bytes() };
+			let _ = writeln!(io::stderr(), "{}", json!({
+				"event":"progress","id":id,"phase":if ktr.is_some() { "parse" } else { "restore" },
+				"state":state,"elapsed_ms":start.elapsed().as_millis(),
+				"bytes":ktr.map(|_|bytes.to_string()),"total_bytes":ktr.map(|f|f.file_bytes.to_string())
+			}));
+		}
+	};
+	report("started");
+	let result = watch_with(index, deadline, || report("loading"), || index.prepare());
+	report(if result.is_ok() { "ready" } else { "stopped" });
+	result
+}
+
+fn watch_with<T>(
+	index: &TraceIndex,
+	deadline: Option<Instant>,
+	mut tick: impl FnMut() + Send,
+	run: impl FnOnce() -> cortex_core::Result<T>,
+) -> Result<T> {
 	check(deadline)?;
 	let result = std::thread::scope(|scope| {
 		let (done, stopped) = mpsc::channel::<()>();
 		scope.spawn(move || {
+			let mut report = Instant::now();
 			while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(20)) {
+				if report.elapsed() >= Duration::from_millis(500) {
+					tick();
+					report = Instant::now();
+				}
 				if check(deadline).is_err() {
 					index.cancel();
 					break;

@@ -6,6 +6,8 @@ use crate::model::{AccessKind, Confidence, MemAccess};
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TraceString {
 	pub tid: u32,
+	#[serde(skip)]
+	pub invocation_id: u32,
 	pub step: u64,
 	pub address: u64,
 	pub text: Box<str>,
@@ -13,33 +15,49 @@ pub struct TraceString {
 }
 
 #[derive(Default)]
-pub(super) struct StringFilter(std::sync::Mutex<(String, Vec<usize>)>);
+pub(super) struct StringFilter(std::sync::Mutex<Matches>);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct StringScope {
+	pub tid: u32,
+	pub range: [u64; 2],
+	pub call: Option<u32>,
+}
+
+#[derive(Default)]
+struct Matches {
+	query: String,
+	scope: Option<StringScope>,
+	indices: Vec<usize>,
+}
 
 impl StringFilter {
 	pub fn page<'a, T>(
 		&self,
 		rows: &'a [T],
+		scope: Option<StringScope>,
 		query: &str,
 		start: usize,
 		count: usize,
-		text: impl Fn(&T) -> &str,
+		mut matches: impl FnMut(&T) -> bool,
 	) -> (usize, Vec<&'a T>) {
-		if query.is_empty() {
+		if query.is_empty() && scope.is_none_or(|s| s.call.is_none()) {
 			return (rows.len(), rows.iter().skip(start).take(count).collect());
 		}
 		let mut filter = self.0.lock().unwrap();
-		if filter.0 != query {
-			filter.1 = rows
+		if filter.query != query || filter.scope != scope {
+			filter.indices = rows
 				.iter()
 				.enumerate()
-				.filter_map(|(i, row)| text(row).contains(query).then_some(i))
+				.filter_map(|(i, row)| matches(row).then_some(i))
 				.collect();
-			filter.0 = query.to_owned();
+			filter.query = query.to_owned();
+			filter.scope = scope;
 		}
 		(
-			filter.1.len(),
+			filter.indices.len(),
 			filter
-				.1
+				.indices
 				.iter()
 				.skip(start)
 				.take(count)
@@ -65,10 +83,13 @@ pub struct History {
 	pub confidence: Confidence,
 }
 
+type StringKey = ((u32, u64), u64, Box<str>);
+
 #[derive(Default)]
 pub(super) struct Collector {
 	pages: FxHashMap<u64, Box<Page>>,
-	found: FxHashMap<(u64, Box<str>), (u64, History)>,
+	invocation: (u32, u64),
+	found: FxHashMap<StringKey, (u64, History)>,
 	scratch: Vec<u8>,
 }
 
@@ -125,7 +146,7 @@ impl Collector {
 			} else {
 				Confidence::Derived
 			};
-			let (_, history) = self.found.entry((at, text.into())).or_insert((
+			let (_, history) = self.found.entry((self.invocation, at, text.into())).or_insert((
 				latest,
 				History {
 					occurrences: 1,
@@ -204,8 +225,11 @@ impl Collector {
 		}
 	}
 
-	pub fn boundary(&mut self, step: u64) {
+	pub fn boundary(&mut self, step: u64, invocation: u32) {
 		self.flush(Some(step));
+		if self.invocation.0 != invocation {
+			self.invocation = (invocation, step);
+		}
 		self.pages.clear();
 	}
 
@@ -232,7 +256,8 @@ impl Collector {
 		out.extend(
 			self.found
 				.into_iter()
-				.map(|((address, text), (step, history))| TraceString {
+				.map(|(((invocation_id, _), address, text), (step, history))| TraceString {
+					invocation_id,
 					history,
 					tid,
 					step,
@@ -245,6 +270,7 @@ impl Collector {
 
 pub(super) fn sort(rows: &mut [TraceString]) {
 	rows.sort_unstable_by(|a, b| {
-		(a.tid, a.address, a.step, &a.text).cmp(&(b.tid, b.address, b.step, &b.text))
+		(a.tid, a.step, a.address, &a.text)
+			.cmp(&(b.tid, b.step, b.address, &b.text))
 	});
 }

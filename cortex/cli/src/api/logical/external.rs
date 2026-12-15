@@ -37,7 +37,7 @@ impl Boundaries {
 				}
 				let Some(step) = call.end_step.checked_add(1) else { continue };
 				if (range.start..range.end).contains(&step)
-					&& !segments.get(segments.partition_point(|&s| s <= call.start_step)).is_some_and(|&s| s <= step) {
+					&& segments.get(segments.partition_point(|&s| s <= call.start_step)).is_none_or(|&s| s > step) {
 					self.hits.entry((range.tid, step)).or_default().push(call.id);
 				}
 			}

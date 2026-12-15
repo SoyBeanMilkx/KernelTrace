@@ -1,3 +1,4 @@
+import { Spinner } from "../chrome/Progress";
 import { useState } from "react";
 import { useControlFlowCache } from "../controlFlow/workspace";
 import { useCallPanels, useSessionPanel } from "../state/panelContexts";
@@ -29,7 +30,7 @@ function Blocks({ at }: { at: Location }) {
 			title={includeChildren ? "Full call with callees" : "Full call, self only"}
 			onClick={() => void count()}
 		>
-			{busy ? "…" : value === undefined ? "Count" : fmt(value)}
+			{busy ? <><Spinner/>Counting…</> : value === undefined ? "Count" : fmt(value)}
 		</button>
 	);
 }

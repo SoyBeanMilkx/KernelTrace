@@ -50,7 +50,7 @@ where
 
 	{
 		let mut on_ordered = |rec: RawRecord| -> Result<bool> {
-			if let Some(rs) = replay.push(rec) {
+			if let Some(rs) = replay.push(rec)? {
 				let meta = callgraph.on_step(ktr, &rs);
 				if !on_replayed(rs, meta)? {
 					return Ok(false);
@@ -173,9 +173,9 @@ pub fn split_invocations<P: AsRef<Path>>(
 	let mut limited = false;
 
 	while stream.next_record(&mut raw)? {
-		let is_snap = (raw.flags & KTRACE_REC_MEM_SNAP) != 0;
+		let auxiliary = raw.flags & (KTRACE_REC_MEM_SNAP | crate::format::KTRACE_REC_VEC_REGS) != 0;
 		let key = (raw.tid, raw.invocation_id);
-		if !is_snap && max_steps.is_some_and(|limit| total >= limit) {
+		if !auxiliary && max_steps.is_some_and(|limit| total >= limit) {
 			limited = true;
 			break;
 		}
@@ -190,7 +190,7 @@ pub fn split_invocations<P: AsRef<Path>>(
 			}
 		};
 		writer.write_record(&raw)?;
-		total += u64::from(!is_snap);
+		total += u64::from(!auxiliary);
 	}
 
 	let mut results = Vec::with_capacity(writers.len());
@@ -243,6 +243,7 @@ fn to_trace_step(ktr: &KtrFile, rs: ReplayedStep, meta: StepCallMeta) -> TraceSt
 		depth: meta.depth,
 		call_id: meta.call_id,
 		regs: rs.pre_regs.to_vec(),
+		vectors: rs.vectors,
 		deltas: rs.deltas,
 		mem: rs.mem,
 		svc: rs.svc,

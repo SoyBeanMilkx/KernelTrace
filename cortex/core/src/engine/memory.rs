@@ -8,6 +8,8 @@ pub use effects::external_write;
 
 pub mod address;
 pub(crate) mod effects;
+mod lifetime;
+mod descriptors;
 
 #[derive(Serialize)]
 pub struct MemoryCell {
@@ -23,6 +25,8 @@ pub struct MemoryCell {
 	pub stale: Option<(u64, u32)>,
 	#[serde(skip)]
 	pub conflicting: bool,
+	#[serde(skip)]
+	boundary: Option<lifetime::Boundary>,
 }
 
 impl MemoryCell {
@@ -37,6 +41,41 @@ impl MemoryCell {
 			access_index: None,
 			stale: None,
 			conflicting: false,
+			boundary: None,
+		}
+	}
+
+	pub fn evidence(&self) -> &'static str {
+		if self.boundary.is_some() {
+			"lifetime"
+		} else if self.conflicting {
+			"conflicting"
+		} else if self.access_index.is_some() {
+			"access"
+		} else {
+			"modeled"
+		}
+	}
+
+	pub fn validity(&self) -> &'static str {
+		if self.stale.is_some() {
+			"stale"
+		} else if self.boundary.is_some() {
+			"boundary"
+		} else if self.value.is_none() {
+			"unknown"
+		} else {
+			"known"
+		}
+	}
+
+	pub fn reported_confidence(&self) -> Confidence {
+		if self.value.is_none() {
+			Confidence::Unknown
+		} else if self.stale.is_some() {
+			Confidence::Inferred
+		} else {
+			self.confidence
 		}
 	}
 
@@ -45,7 +84,9 @@ impl MemoryCell {
 	}
 
 	pub fn reason(&self) -> Option<&'static str> {
-		if self.conflicting {
+		if let Some(boundary) = self.boundary {
+			Some(boundary.reason())
+		} else if self.conflicting {
 			Some("conflicting")
 		} else {
 			self.value.is_none().then_some(if self.kind == AccessKind::Write { "unknown_write" } else { "not_recorded" })
@@ -95,7 +136,7 @@ impl TraceIndex {
 			let recorded = pages.get(pages.partition_point(|&page| page < cursor / WINDOW))
 				.map(|p| cursor.max(p * WINDOW));
 			let start = thread.segment_start(step);
-			let inferred = thread.effects(data.calls.nodes(tid)).next_page(start..step + 1, cursor);
+			let inferred = thread.effects(data, tid)?.next_page(start..step + 1, cursor);
 			return Ok(recorded.into_iter().chain(inferred).min());
 		}
 		let image = data.so.read().unwrap();
@@ -209,6 +250,7 @@ impl TraceIndex {
 								access_index: Some(access_index),
 								stale: None,
 								conflicting: false,
+								boundary: None,
 								confidence: if here != step && m.value.is_some() {
 									Confidence::Inferred
 								} else {
@@ -278,7 +320,7 @@ impl TraceIndex {
 				}
 			}
 		}
-		thread.effects(data.calls.nodes(tid)).apply(self, tid, start..step + 1, base..=last, &mut cells, depth)?;
+		thread.effects(data, tid)?.apply(self, tid, start..step + 1, base..=last, &mut cells, depth)?;
 		Ok(cells.into_values().collect())
 	}
 }

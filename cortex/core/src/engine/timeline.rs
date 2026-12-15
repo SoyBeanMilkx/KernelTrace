@@ -229,7 +229,7 @@ impl Clock {
 		self.ends.push(self.previous);
 	}
 
-	fn usable(&self) -> bool {
+	pub(super) fn usable(&self) -> bool {
 		self.reversed.is_empty()
 			&& self.missing == 0
 			&& self.ends.last().is_some_and(|&t| t > self.first)

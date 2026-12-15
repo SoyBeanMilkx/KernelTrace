@@ -4,6 +4,9 @@ mod flow;
 mod instruction;
 mod library;
 mod memory;
+mod report;
+
+pub use report::{Counts, STOP_CODES, Stop};
 
 use super::index::{TRACE_PAGE_SIZE, TraceIndex};
 use super::parsed::ParsedRow;
@@ -48,11 +51,13 @@ pub struct Scan {
 	library_return: Option<u64>,
 	live: Frontier,
 	stop: Option<Stop>,
+	report: report::Report,
 }
 
 #[derive(Serialize)]
 pub struct Node {
 	pub step: u64,
+	pub group_step: u64,
 	pub pc: String,
 	pub instruction: String,
 	pub call_id: u32,
@@ -60,14 +65,9 @@ pub struct Node {
 	pub edges: Vec<flow::Edge>,
 }
 
-#[derive(Clone, Serialize)]
-pub struct Stop {
-	pub step: Option<u64>,
-	pub reason: &'static str,
-}
-
 #[derive(Serialize)]
 pub struct Batch {
+	pub summary: Counts,
 	pub nodes: Vec<Node>,
 	pub scanned: u64,
 	pub stop: Option<Stop>,
@@ -133,10 +133,10 @@ impl Scan {
 		let gap = anchor.flags & GAP;
 		let library_return = (!forward && !after && gap == KTRACE_REC_EXT_RETURN).then_some(step);
 		let stop = if anchor.flags & END_MARKER != 0 {
-			Some(Stop { step: Some(step), reason: "Origin is a recording end marker" })
+			Some(Stop::new(Some(step), "Origin is a recording end marker"))
 		} else {
 			(!forward && !after && gap != 0 && library_return.is_none())
-				.then_some(Stop { step: Some(step), reason: "Recording gap before origin" })
+				.then_some(Stop::new(Some(step), "Recording gap before origin"))
 		};
 		Ok(Self {
 			tid,
@@ -147,6 +147,7 @@ impl Scan {
 			library_return,
 			live,
 			stop,
+			report: report::Report::default(),
 		})
 	}
 
@@ -181,7 +182,7 @@ impl Scan {
 		let edges = if let Some(call) = library {
 			let (transfers, boundary) = call.transfers(before, &self.live, self.forward)?;
 			if let Some(reason) = boundary {
-				self.stop = Some(Stop { step: Some(step), reason });
+				self.stop = Some(Stop::new(Some(step), reason));
 				return Ok(self.live.apply(step, &transfers, self.forward));
 			}
 			if self.forward {
@@ -196,7 +197,7 @@ impl Scan {
 					FlowKind::Svc(_) => (8, "System call number"),
 					_ => return Err(reason),
 				};
-				self.stop = Some(Stop { step: Some(step), reason });
+				self.stop = Some(Stop::new(Some(step), reason));
 				return Ok(self.live.apply(
 					step,
 					&[Transfer::sink(smallvec![Span::reg(reg, 8)], label)],
@@ -224,7 +225,7 @@ impl Scan {
 		} else {
 			None
 		};
-		self.stop = end.map(|reason| Stop { step: Some(step), reason });
+		self.stop = end.map(|reason| Stop::new(Some(step), reason));
 		Ok(edges)
 	}
 
@@ -239,14 +240,8 @@ impl Scan {
 		let mut scanned = 0;
 		while self.stop.is_none() && scanned < STEP_BUDGET && nodes.len() < NODE_BUDGET {
 			let Some(start) = self.next.filter(|&s| s < thread.count) else {
-				self.stop = Some(Stop {
-					step: None,
-					reason: if self.forward {
-						"End of thread"
-					} else {
-						"Remaining sources predate this thread’s recording"
-					},
-				});
+				let reason = if self.forward { "End of thread" } else { "Remaining sources predate this thread’s recording" };
+				self.stop = Some(Stop::new(None, reason));
 				break;
 			};
 			let block = start as usize / TRACE_PAGE_SIZE;
@@ -273,13 +268,14 @@ impl Scan {
 				let edges = match self.process(step, row, op, before, &mut decoder, library.as_ref()) {
 					Ok(edges) => edges,
 					Err(reason) => {
-						self.stop = Some(Stop { step: Some(step), reason });
+						self.stop = Some(Stop::new(Some(step), reason));
 						break;
 					}
 				};
 				if !edges.is_empty() {
 					nodes.push(Node {
 						step,
+						group_step: step,
 						call_id: row.call,
 						pc: format!("{:#x}", row.pc),
 						instruction: format!("{} {}", op.mnemonic, op.operands).trim_end().into(),
@@ -298,6 +294,9 @@ impl Scan {
 				}
 			}
 		}
-		Ok(Batch { nodes, scanned, stop: self.stop.clone() })
+		for node in &mut nodes {
+			self.report.record(node);
+		}
+		Ok(Batch { nodes, scanned, stop: self.stop.clone(), summary: self.report.counts })
 	}
 }

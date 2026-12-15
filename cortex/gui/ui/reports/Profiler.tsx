@@ -172,14 +172,14 @@ export function Profiler({ visible }: { visible: boolean }) {
 										<>
 											<td title={group === "function" ? [r.module, r.name, r.address].join(" · ") : r.name}>
 												<div className="report-name">
-													<input
-														type="checkbox"
+													<md-checkbox
+														touch-target="none"
 														aria-label={"Select " + (r.name || r.address)}
 														checked={selected.has(r)}
-														onChange={() => {
+														onInput={e => {
 															const next = new Set(picked);
-															if (next.has(r)) next.delete(r);
-															else next.add(r);
+															if (e.currentTarget.checked) next.add(r);
+															else next.delete(r);
 															setSelected(next);
 														}}
 													/>

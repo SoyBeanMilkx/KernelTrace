@@ -45,7 +45,9 @@ pub(super) fn result(cmd: &str) -> Result<Value> {
 	for &(name, _, _) in COMMANDS {
 		if name == cmd && name != "batch" || cmd == "batch" && batch_allowed(name) {
 			for view in views(name)? {
-				variants.push(success(name, view)?);
+				if cmd != "batch" || !spec::writes(name, view) {
+					variants.push(success(name, view)?);
+				}
 			}
 		}
 	}

@@ -74,14 +74,12 @@ fn metrics(index: &TraceIndex, q: &Query, data: Value, scope: Scope, group: &str
 		"module" => Group::Module,
 		_ => Group::Thread,
 	};
+	let work = query::Workload::new(q, "self_steps");
 	let mut rows = checked(q, index.profile(scope, group))?.rows;
-	rows.sort_unstable_by(|a, b| {
-		b.own.cmp(&a.own).then_with(|| match group {
-			Group::Function => a.target_va.cmp(&b.target_va),
-			Group::Module => a.module.cmp(&b.module),
-			Group::Thread => a.first.tid.cmp(&b.first.tid),
-		})
-	});
+	rows.retain(|r| work.keep(r.total, r.own));
+	if q.s("sort_by") == Some("total_steps") || q.s("direction") == Some("asc") {
+		rows.sort_unstable_by_key(|r| (work.rank(r.total, r.own), r.first.tid, r.first.id));
+	}
 	Ok(Cache::new(q, data, rows.len(), move |_, i| {
 		let r = &rows[i];
 		let key = match group {
@@ -135,8 +133,9 @@ fn instructions(index: &TraceIndex, q: &Query, data: Value, scope: Scope, mnemon
 fn target(index: &TraceIndex, q: &Query, mut data: Value, scope: Scope, group: &str) -> Result<Cache> {
 	let target = q.u("target").ok_or_else(|| invalid("This group requires --target"))?;
 	let instances = group == "instances";
-	let summary =
-		checked(q, index.target_profile(scope, target, instances, 0, if instances { usize::MAX } else { 0 }))?;
+	let reorder = q.s("sort_by") == Some("self_steps") || q.s("direction") == Some("asc");
+	let mut summary =
+		checked(q, index.target_profile(scope, target, instances && !reorder, 0, if instances { usize::MAX } else { 0 }))?;
 	if !instances {
 		let rows = if group == "callers" { summary.callers } else { summary.callees };
 		return Ok(Cache::new(q, data, rows.len(), move |index, i| {
@@ -158,6 +157,11 @@ fn target(index: &TraceIndex, q: &Query, mut data: Value, scope: Scope, group: &
 			})
 			.collect(),
 	);
+	let work = query::Workload::new(q, "total_steps");
+	summary.rows.retain(|r| work.keep(r.total, r.own));
+	if reorder {
+		summary.rows.sort_unstable_by_key(|r| (work.rank(r.total, r.own), r.at.tid, r.at.id));
+	}
 	let threshold = summary.outlier_above;
 	data["eligible_count"] = json!(summary.eligible_count.to_string());
 	data["outlier_above"] = json!(threshold.map(|v| v.to_string()));

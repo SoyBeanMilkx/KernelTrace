@@ -1,5 +1,6 @@
 use super::*;
 mod labels;
+mod reuse;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use cortex_core::format::KTRACE_FILE_MAGIC;
@@ -46,11 +47,13 @@ pub(super) struct Context {
 	pub symbol_source: Option<PathBuf>,
 	symbol_map: Option<PathBuf>,
 	pub physical: OnceCell<physical::Mapping>,
+	pub taint: RefCell<Option<analysis::TaintScan>>,
 	pub analysis_cache: RefCell<Option<analysis::Cache>>,
+	pub ranked_calls: Selection<(u32, u32)>,
+	pub summaries: Selection<catalog::Summary>,
 	pub inventory: OnceCell<cortex_core::engine::inventory::Inventory>,
 	pub directory: OnceCell<Option<accelerator::Directory>>,
 	pub candidates: RefCell<Option<accelerator::Candidates>>,
-	pub strings: OnceCell<Vec<usize>>,
 	pub steps: RefCell<Option<logical::Block>>,
 	pub boundaries: RefCell<logical::Boundaries>,
 	pub memory_address: RefCell<Option<(String, cortex_core::engine::memory::address::Resolution)>>,
@@ -63,7 +66,11 @@ pub(super) struct Context {
 	reader: OnceCell<TraceIndex>,
 	attached: OnceCell<Vec<MainSoSymbols>>,
 	bases: OnceCell<HashMap<String, u64>>,
-	built: Cell<bool>,
+	pub built: Cell<bool>,
+	pub reuse: Cell<&'static str>,
+	cached_atr: OnceCell<(Stamp, TraceIndex)>,
+	pub load_time: Cell<std::time::Duration>,
+	pub progress: RefCell<Option<Value>>,
 }
 
 pub(super) fn cached<T>(cell: &OnceCell<T>, init: impl FnOnce() -> Result<T>) -> Result<&T> {
@@ -72,6 +79,23 @@ pub(super) fn cached<T>(cell: &OnceCell<T>, init: impl FnOnce() -> Result<T>) ->
 	}
 	let value = init()?;
 	Ok(cell.get_or_init(|| value))
+}
+
+#[derive(Default)]
+pub(super) struct Selection<T>(RefCell<Option<(String, Vec<T>)>>);
+
+impl<T> Selection<T> {
+	pub fn rows(&self, q: &Query, build: impl FnOnce() -> Result<Vec<T>>) -> Result<std::cell::Ref<'_, [T]>> {
+		let mut cache = self.0.borrow_mut();
+		if cache.as_ref().is_none_or(|(key, _)| *key != q.key) {
+			*cache = None;
+			let rows = build()?;
+			q.check()?;
+			*cache = Some((q.key.clone(), rows));
+		}
+		drop(cache);
+		Ok(std::cell::Ref::map(self.0.borrow(), |v| v.as_ref().unwrap().1.as_slice()))
+	}
 }
 
 impl Context {
@@ -101,14 +125,20 @@ impl Context {
 			origin: OnceCell::new(),
 			physical: OnceCell::new(),
 			analysis_cache: RefCell::new(None),
+			ranked_calls: Selection::default(),
+			summaries: Selection::default(),
+			taint: RefCell::new(None),
 			inventory: OnceCell::new(),
 			directory: OnceCell::new(),
 			candidates: RefCell::new(None),
-			strings: OnceCell::new(),
 			reader: OnceCell::new(),
 			attached: OnceCell::new(),
 			bases: OnceCell::new(),
 			built: Cell::new(false),
+			reuse: Cell::new("off"),
+			cached_atr: OnceCell::new(),
+			load_time: Cell::default(),
+			progress: RefCell::default(),
 			steps: RefCell::new(None),
 			memory_address: RefCell::new(None),
 			boundaries: RefCell::default(),
@@ -118,7 +148,8 @@ impl Context {
 
 	pub fn check(&self) -> Result<()> {
 		let inputs = std::iter::once(&self.path).chain(&self.so).chain(&self.symbol_source).chain(&self.symbol_map).zip(&self.stamps);
-		for (path, old) in inputs.chain(self.origin.get().map(|s| (&s.path, s))) {
+		let archive = self.cached_atr.get().map(|(s, _)| (&s.path, s));
+		for (path, old) in inputs.chain(self.origin.get().map(|s| (&s.path, s))).chain(archive) {
 			if !Stamp::read(path).is_ok_and(|new| &new == old) {
 				return Err(error("SOURCE_CHANGED", "Input changed since opening").details(json!({"path":old.path})));
 			}
@@ -213,8 +244,12 @@ impl Context {
 	}
 
 	pub fn symbol_count(&self) -> Result<Option<usize>> {
-		let embedded = self.reader()?.embedded_symbols();
-		let saved = embedded.map_or(0, |s| s.tables().map(|t| t.len()).sum::<usize>());
+		let index = self.reader()?;
+		let embedded = index.embedded_symbols();
+		let supplements = index.supplemental_symbols();
+		let saved = embedded.into_iter().flat_map(|s| s.tables()).filter(|t| supplements.get(&t.so_name).is_none())
+			.chain(supplements.tables().filter(|t| self.main_image(&t.so_name).is_none()))
+			.map(|t| t.len()).sum::<usize>();
 		let extra = self.symbol_images()?.map(|(image, _)| {
 			image.plt_stubs.len() + image.functions.as_ref().map_or(0, |t| t.len())
 		}).sum::<usize>();
@@ -256,7 +291,7 @@ impl Context {
 
 	fn open_reader(&self) -> Result<&TraceIndex> {
 		cached(&self.reader, || {
-			if self.is_ktr() {
+			let mut index = if self.is_ktr() {
 				if self.symbol_source.is_some() {
 					return Err(invalid("--symbol-source requires an ATR v5 input"));
 				}
@@ -264,7 +299,7 @@ impl Context {
 				if let Some(i) = self.main_image(&file.header.module_name) {
 					file.main_so = Some(self.images()?[i].clone());
 				}
-				Ok(TraceIndex::new(file))
+				TraceIndex::new(file)
 			} else {
 				let mut index = TraceIndex::open_atr(&self.path).map_err(|e| {
 					let msg = e.to_string();
@@ -287,8 +322,19 @@ impl Context {
 				if let Some(ktr) = index.ktr() {
 					let _ = self.origin.set(Stamp::read(&ktr.path)?);
 				}
-				Ok(index)
+				index
+			};
+			for (path, image) in self.so.iter().zip(self.images()?) {
+				let name = module_name(path);
+				if name != basename(&index.session_info().module_name)
+					&& let Some(table) = &image.functions
+					&& (index.embedded_symbols().is_some_and(|s| s.get(&name).is_some())
+						|| index.map_regions().iter().any(|m| basename(&m.path) == name)) {
+					index.attach_module_symbols(table.clone())
+						.map_err(|e| error("SOURCE_MISMATCH", e).details(json!({"path":path})))?;
+				}
 			}
+			Ok(index)
 		})
 	}
 
@@ -301,9 +347,16 @@ impl Context {
 	}
 
 	pub fn index(&self) -> Result<&TraceIndex> {
+		if let Some((_, index)) = self.cached_atr.get() {
+			return Ok(index);
+		}
 		let index = self.reader()?;
 		if !self.built.get() {
-			cancel::watch(index, self.deadline.get(), || index.prepare())?;
+			if self.reuse.get() == "pending" && self.try_archive()? {
+				self.built.set(true);
+				return Ok(&self.cached_atr.get().unwrap().1);
+			}
+			self.prepare(index)?;
 			if !self.is_ktr() && let Some(i) = self.main_image(&index.session_info().module_name) {
 				index.attach_so_image(&self.so[i])?;
 			}
@@ -338,8 +391,10 @@ impl Context {
 		};
 		let name = basename(&location.module);
 		if location.symbol.is_none()
-			&& let Some(store) = reader.embedded_symbols()
-			&& let Some(table) = store.get(&location.module).or_else(|| store.get(name))
+			&& let Some(table) = reader.supplemental_symbols().get(name).or_else(|| {
+				let store = reader.embedded_symbols()?;
+				store.get(&location.module).or_else(|| store.get(name))
+			})
 			&& let Some(hit) = table.lookup(location.module_offset) {
 			location.symbol = Some(hit.name.to_owned());
 			location.symbol_offset = hit.in_sym_offset;

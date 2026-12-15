@@ -99,14 +99,24 @@ impl TraceIndex {
 
 impl Workspace {
 	pub(super) fn observations(&self, stop: impl Fn() -> bool) -> Result<&[TraceString]> {
-		if !self.threads.values().any(Thread::legacy) {
+		if !self.threads.values().any(|t| t.legacy() || t.rebuild_strings) {
 			return Ok(&self.strings);
 		}
 		if let Some(rows) = self.legacy_strings.get() {
 			return Ok(rows);
 		}
-		let mut strings = Vec::new();
+		let _guard = self.string_rebuild.lock().unwrap();
+		if let Some(rows) = self.legacy_strings.get() {
+			return Ok(rows);
+		}
+		let mut strings: Vec<_> = self.strings.iter().filter(|s| {
+			let thread = &self.threads[&s.tid];
+			!thread.legacy() && !thread.rebuild_strings
+		}).cloned().collect();
 		for (&tid, thread) in &self.threads {
+			if !thread.legacy() && !thread.rebuild_strings {
+				continue;
+			}
 			let mut collector = Collector::default();
 			let mut boundaries = thread.segments.iter().copied().peekable();
 			for (id, block) in thread.blocks.iter().enumerate() {
@@ -116,7 +126,7 @@ impl Workspace {
 				for (i, row) in block.read(&self.backing, &self.assembly)?.into_iter().enumerate() {
 					let step = (id * TRACE_PAGE_SIZE + i) as u64;
 					if boundaries.next_if_eq(&step).is_some() {
-						collector.boundary(step);
+						collector.boundary(step, row.invocation);
 					}
 					for access in row.mem {
 						collector.observe(step, &access);

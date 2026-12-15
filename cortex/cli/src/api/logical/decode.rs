@@ -72,6 +72,15 @@ fn detail(ctx: &Context, q: &Query, step: &Step, item: &mut Value) -> Result<()>
 		item["regs_before"] =
 			row.regs.iter().enumerate().map(|(i, &value)| (reg_name(i).to_owned(), json!(hex(value)))).collect();
 	}
+	if q.wants("vectors_before") {
+		if let Some(vectors) = &row.vectors {
+			item["vectors_before"] = vectors.values().enumerate()
+				.map(|(i, value)| (format!("V{i}"), json!(value))).collect();
+		} else {
+			item["vectors_before"] = Value::Null;
+			reasons["vectors_before"] = json!("not_recorded");
+		}
+	}
 	if q.wants("after_status") {
 		item["after_status"] = json!(if step.after { "known" } else { "unknown" });
 	}
@@ -187,7 +196,7 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let full = q.args["fields"].as_array().map_or(q.s("detail") == Some("full"), |keys| {
 		keys.iter().filter_map(Value::as_str).any(|k| !spec::in_set(COMPACT, k) && !spec::in_set(q.shape.keys, k))
 	});
-	let regs = full && (q.wants("regs_before") || q.wants("deltas"));
+	let regs = full && (q.wants("regs_before") || q.wants("vectors_before") || q.wants("deltas"));
 	let mut selected = Selection::new(ctx, q, ranges, regs, q.wants("mnemonic") || q.wants("operands"))?;
 	scope(&mut page, q, &selected.ranges);
 	if selected.inv.is_none() && selected.owner.is_none() {

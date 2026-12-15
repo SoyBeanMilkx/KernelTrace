@@ -59,13 +59,15 @@ interface Props {
 function Access({ item, size, inspect }: { item: MemAccess; size?: number; inspect: Props["inspect"] }) {
 	const addr = BigInt(item.addr);
 	return <SelectableAction onClick={() => inspect?.(addr, size ?? 0)}
-		className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 rounded bg-tone px-2 py-1 text-left transition hover:bg-hover">
-		<span className="break-all text-body">
-			<strong>{item.kind} · {(size ?? item.size).toLocaleString()} B</strong>{" "}
-			{hexCompact(item.addr)}{size && " – " + hexCompact(addr + BigInt(size) - 1n)}
+		className="min-w-0 flex-1 rounded-lg bg-tone px-2 py-1 text-left transition hover:bg-hover">
+		<span className="flex flex-wrap items-center justify-between gap-x-2 font-sans text-caption">
+			<span className="font-medium text-accent capitalize">{item.kind} · {(size ?? item.size).toLocaleString()} B</span>
+			<Confidence level={item.confidence} />
 		</span>
-		<Confidence level={item.confidence} />
-		{!size && <span className="text-ink">{item.value === null ? "?" : hexCompact(item.value)}</span>}
+		<span className="flex flex-wrap justify-between gap-x-2 wrap-anywhere">
+			<span className="text-body">{hexCompact(item.addr)}{size && " – " + hexCompact(addr + BigInt(size) - 1n)}</span>
+			{!size && <span className="text-ink">{item.value === null ? "?" : hexCompact(item.value)}</span>}
+		</span>
 	</SelectableAction>;
 }
 
@@ -74,7 +76,7 @@ export function StepAccesses({ memory, inspect }: Props) {
 	const [offset, setOffset] = useState(0);
 	const [expanded, setExpanded] = useState<number | null>(null);
 	const [detail, setDetail] = useState(0);
-	return <div className="space-y-0.5 font-mono-code">
+	return <div className="space-y-0.5 font-mono-code text-code">
 		<Pager offset={offset} count={ranges.length} go={next => { setOffset(next); setExpanded(null); }} />
 		{ranges.slice(offset, offset + PAGE).map(({ first, start, size, count }) => {
 			const open = expanded === start;

@@ -85,7 +85,7 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 		} => {
 			let mut ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
 			if let Some(so) = main_so {
-				ktr.attach_main_so(&so).map_err(|e| e.to_string())?;
+				ktr.attach_so(&so).map_err(|e| e.to_string())?;
 			}
 			let opts = DecodeOptions {
 				tid,
@@ -119,7 +119,7 @@ fn run(cmd: Command, prog: &str) -> Result<(), String> {
 		} => {
 			let mut ktr = KtrFile::open(&input).map_err(|e| e.to_string())?;
 			if let Some(so) = main_so {
-				ktr.attach_main_so(&so).map_err(|e| e.to_string())?;
+				ktr.attach_so(&so).map_err(|e| e.to_string())?;
 			}
 			let opts = DecodeOptions {
 				tid,

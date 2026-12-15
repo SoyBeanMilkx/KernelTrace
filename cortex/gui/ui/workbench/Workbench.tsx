@@ -1,3 +1,4 @@
+import { Spinner } from "../chrome/Progress";
 import {
 	DockviewApi,
 	DockviewReact,
@@ -60,15 +61,12 @@ function CallTreeDockPanel({ containerApi }: IDockviewPanelProps) {
 	const { workspace } = useSessionPanel();
 	return (
 		<CallTreePanel
-			key={workspace.file?.id ?? "demo"}
-			threads={workspace.session.threads}
+			key={workspace.file.id}
 			range={store.range}
 			activeTid={store.activeTid}
 			source={store.callRows}
-			fileId={workspace.file?.id}
-			demoNodes={store.activeTid === null ? undefined : workspace.callGraphsByTid[store.activeTid]?.nodes}
+			fileId={workspace.file.id}
 			selectedCall={store.selectedCall}
-			onSelectTid={store.setActiveTid}
 			onSelectCall={store.selectCall}
 			onJumpStep={jumpToStep}
 			onControlFlow={() => showPanel(containerApi, "controlflow")}
@@ -78,7 +76,7 @@ function CallTreeDockPanel({ containerApi }: IDockviewPanelProps) {
 
 function TraceDockPanel(_props: IDockviewPanelProps) {
 	const store = useTraceView();
-	const { selectedCall, selectCall } = useCallPanels();
+	const { selectCall } = useCallPanels();
 	const { focusMemory, setStatusMessage } = useSessionPanel();
 	return (
 		<TracePanel
@@ -86,12 +84,13 @@ function TraceDockPanel(_props: IDockviewPanelProps) {
 			ordinal={store.rowOrdinal}
 			stepNavigation={store.stepNavigation}
 			searching={store.searching}
+			searchProgress={store.searchProgress}
 			searchError={store.searchError}
 			onRetrySearch={store.retrySearch}
 			stepCount={store.stepCount}
 			onJump={store.jumpToStep}
 			selectedStep={store.selectedStep}
-			selectedCall={selectedCall}
+			selectedCall={store.traceScope}
 			filterKind={store.filterKind}
 			searchQuery={store.searchQuery}
 			onSelectRow={store.selectRow}
@@ -109,11 +108,12 @@ function CallGraphDockPanel({ containerApi }: IDockviewPanelProps) {
 	const { workspace } = useSessionPanel();
 	return (
 		<CallGraphPanel
+			key={JSON.stringify([store.activeTid, store.range])}
+			range={store.range}
 			source={store.callRows}
 			selectedCall={store.selectedCall}
-			fileId={workspace.file?.id}
+			fileId={workspace.file.id}
 			tid={store.activeTid}
-			demoNodes={store.activeTid === null ? undefined : workspace.callGraphsByTid[store.activeTid]?.nodes}
 			onControlFlow={node => { store.selectCall(node); showPanel(containerApi, "controlflow"); }}
 			onSelectCall={store.selectCall}
 		/>
@@ -134,7 +134,7 @@ function ControlFlowDockPanel({ api, containerApi }: IDockviewPanelProps) {
 		<strong>No function selected</strong>
 		<p>Select a call in Functions to view its control flow.</p>
 	</div>;
-	return <ControlFlowPanel key={`${workspace.file?.id ?? "demo"}/${selectedCall.tid}/${selectedCall.id}`}
+	return <ControlFlowPanel key={`${workspace.file.id}/${selectedCall.tid}/${selectedCall.id}`}
 		call={selectedCall}
 		base={workspace.session.module_base} hz={workspace.session.meta?.cntfrq ?? workspace.session.capture?.subset?.cntfrq ?? undefined}
 		lost={workspace.session.capture?.integrity === "partial"} visible={visible}
@@ -146,7 +146,7 @@ function RegistersDockPanel(_props: IDockviewPanelProps) {
 	const { selectedRow, currentRow, selectedStep, pending } = useInstruction();
 	return (
 		<RegisterPanel
-			fileId={workspace.file?.id}
+			fileId={workspace.file.id}
 			row={selectedRow}
 			selectedStep={selectedStep} pending={pending}
 			onInspectMemory={currentRow ? focusMemory : undefined}
@@ -161,13 +161,12 @@ function MemoryDockPanel({ api }: IDockviewPanelProps) {
 	}, [api]);
 	const visible = useSyncExternalStore(subscribe, () => api.isVisible);
 	const store = useMemoryPanel();
-	const { workspace, focusMemory } = useSessionPanel();
+	const { focusMemory } = useSessionPanel();
 	const { currentRow, selectedStep } = useInstruction(visible && !store.memoryImage);
-	const snapshot = useMemorySnapshot(visible, selectedStep);
+	const { snapshot, pending } = useMemorySnapshot(visible, selectedStep);
 	return (
 		<MemoryPanel
-			snapshot={snapshot}
-			segments={workspace.memorySegments}
+			snapshot={snapshot} pending={pending}
 			row={currentRow}
 			baseAddr={store.memoryBase}
 			rows={store.memoryRows}
@@ -194,7 +193,7 @@ function PanelTab(props: IDockviewPanelHeaderProps) {
 }
 
 function GroupHeaderActions(props: IDockviewHeaderActionsProps) {
-	useTabMotion(props.activePanel);
+	useTabMotion(props.group);
 	if (props.group.api.location.type === "floating") {
 		return null;
 	}
@@ -228,7 +227,7 @@ function GroupHeaderActions(props: IDockviewHeaderActionsProps) {
 
 const Report = lazy(() => import("../reports/ReportDock"));
 function ReportDock(props: IDockviewPanelProps) {
-	return <Suspense fallback={<p className="report-message">Loading tools…</p>}><Report {...props}/></Suspense>;
+	return <Suspense fallback={<p className="report-message"><Spinner/>Loading tools…</p>}><Report {...props}/></Suspense>;
 }
 
 const DOCK_COMPONENTS: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {

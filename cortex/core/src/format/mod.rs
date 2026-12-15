@@ -3,6 +3,7 @@ pub mod elf;
 pub mod ksym;
 pub mod maps;
 pub mod reader;
+pub mod vectors;
 pub mod writer;
 
 use crate::model::{MemAccess, SymbolLibInfo, TrailerMetaInfo, VaRange};
@@ -32,6 +33,8 @@ pub const KTRACE_REC_LOOP_BREAK: u16 = 1 << 3;
 pub const KTRACE_REC_CALL_RETURN: u16 = 1 << 4;
 pub const KTRACE_REC_FUNC_RETURN: u16 = 1 << 5;
 pub const KTRACE_REC_MEM_SNAP: u16 = 1 << 6;
+pub const KTRACE_REC_VEC_REGS: u16 = 1 << 7;
+pub const KTRACE_REC_VEC_HI: u16 = 1 << 8;
 pub const REC_GAP: u16 = 1 << 15;
 pub const DISCONTINUITY: u16 = REC_GAP | KTRACE_REC_ATOMIC_SKIP | KTRACE_REC_LOOP_BREAK;
 

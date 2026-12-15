@@ -1,4 +1,5 @@
 pub(crate) mod registers;
+pub mod branch;
 pub mod flow;
 pub mod mem;
 pub mod syscall;

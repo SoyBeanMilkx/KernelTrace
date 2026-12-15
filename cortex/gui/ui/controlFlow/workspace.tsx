@@ -1,11 +1,10 @@
 import { useCallPanels } from "../state/panelContexts";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
-import type { LoadedWorkspace, TraceStep } from "../lib/types";
+import type { LoadedWorkspace } from "../lib/types";
 import { graphVersion } from "./archive";
 import type { Observations } from "./analysis";
 import { ControlFlowCache } from "./cache";
-import { demoObservations } from "./demo";
 import type { RoutedGraph } from "./routes";
 
 let generation = Date.now() * 16;
@@ -24,7 +23,7 @@ async function readObservations(id: number, tid: number, callId: number, include
 
 interface WorkerResult { graph: RoutedGraph | null; saved?: string }
 
-async function runWorker(input: { saved: string } | { observations: Observations; persist: boolean }, signal: AbortSignal) {
+async function runWorker(input: { saved: string } | { observations: Observations }, signal: AbortSignal) {
 	signal.throwIfAborted();
 	const worker = new Worker(new URL("./graph.worker.ts", import.meta.url), { type: "module" });
 	let cancel: (() => void) | undefined;
@@ -43,19 +42,17 @@ async function runWorker(input: { saved: string } | { observations: Observations
 	}
 }
 
-async function analyze(file: number | undefined, rows: TraceStep[], includeChildren: boolean, tid: number, call: number, slot: number, signal: AbortSignal,
+async function analyze(file: number, includeChildren: boolean, tid: number, call: number, slot: number, signal: AbortSignal,
 	report: (message: string) => void) {
 	const key = { id: file, tid, callId: call, version: graphVersion + Number(includeChildren) };
-	if (file !== undefined) {
-		const saved = await invoke<string | null>("get_saved_control_flow", key).catch(() => null);
-		if (saved) {
-			const restored = await runWorker({ saved }, signal);
-			if (restored.graph) return restored.graph;
-		}
+	const archived = await invoke<string | null>("get_saved_control_flow", key).catch(() => null);
+	if (archived) {
+		const restored = await runWorker({ saved: archived }, signal);
+		if (restored.graph) return restored.graph;
 	}
 	signal.throwIfAborted();
-	const observations = file === undefined ? demoObservations(rows, call, includeChildren) : await readObservations(file, tid, call, includeChildren, slot, signal);
-	const { graph, saved } = await runWorker({ observations, persist: file !== undefined }, signal);
+	const observations = await readObservations(file, tid, call, includeChildren, slot, signal);
+	const { graph, saved } = await runWorker({ observations }, signal);
 	if (!graph) throw new Error("Could not build the control flow graph");
 	if (saved) {
 		try { await invoke("store_control_flow", { ...key, graph: saved }); }
@@ -66,9 +63,9 @@ async function analyze(file: number | undefined, rows: TraceStep[], includeChild
 
 export function ControlFlowWorkspace({ workspace, report, children }: { workspace: LoadedWorkspace; report: (message: string) => void; children: ReactNode }) {
 	const { includeChildren } = useCallPanels();
-	const file = workspace.file?.id, rows = workspace.stepsByTid;
+	const file = workspace.file.id;
 	const cache = useMemo(() => new ControlFlowCache((tid, call, slot, signal) =>
-		analyze(file, rows[tid] ?? [], includeChildren, tid, call, slot, signal, report)), [file, rows, includeChildren, report]);
+		analyze(file, includeChildren, tid, call, slot, signal, report)), [file, includeChildren, report]);
 	useEffect(() => () => cache.clear(), [cache]);
 	return <Context value={cache}>{children}</Context>;
 }

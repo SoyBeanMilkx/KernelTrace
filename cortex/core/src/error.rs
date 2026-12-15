@@ -5,6 +5,7 @@ use std::io;
 pub enum CortexError {
 	Io(io::Error),
 	InvalidFormat(String),
+	UnsupportedFormat(String),
 	InvalidArg(String),
 }
 
@@ -15,6 +16,7 @@ impl fmt::Display for CortexError {
 		match self {
 			Self::Io(e) => write!(f, "io error: {e}"),
 			Self::InvalidFormat(msg) => write!(f, "invalid format: {msg}"),
+			Self::UnsupportedFormat(msg) => f.write_str(msg),
 			Self::InvalidArg(msg) => write!(f, "invalid argument: {msg}"),
 		}
 	}

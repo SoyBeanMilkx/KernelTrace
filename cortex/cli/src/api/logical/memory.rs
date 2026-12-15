@@ -10,6 +10,8 @@ struct Evidence {
 	source: Option<(u32, u64, Option<usize>)>,
 	stale: Option<(u64, u32)>,
 	kind: &'static str,
+	evidence: &'static str,
+	validity: &'static str,
 	confidence: Confidence,
 	reason: Option<&'static str>,
 }
@@ -18,6 +20,8 @@ const UNKNOWN: Evidence = Evidence {
 	source: None,
 	stale: None,
 	kind: "unknown",
+	evidence: "none",
+	validity: "unknown",
 	confidence: Confidence::Unknown,
 	reason: Some("not_recorded"),
 };
@@ -52,12 +56,14 @@ impl Input<'_> {
 						source: (!cell.conflicting).then_some((tid, cell.step, cell.access_index)),
 						stale: cell.stale,
 						kind: match cell.kind {
-							_ if cell.conflicting => "unknown",
+							_ if cell.conflicting || (cell.access_index.is_none() && reason.is_some()) => "unknown",
 							AccessKind::Read => "read",
 							AccessKind::Write => "write",
 							AccessKind::Snapshot => "snapshot",
 						},
-						confidence: if reason.is_some() { Confidence::Unknown } else { cell.confidence },
+						evidence: cell.evidence(),
+						validity: cell.validity(),
+						confidence: cell.reported_confidence(),
 						reason,
 					};
 					if let Some(value) = cell.value {
@@ -215,6 +221,10 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 				"source":e.source.map(|(tid, step, _)| json!({"tid":tid,"step":step.to_string()})),
 				"access_index":e.source.and_then(|(_, _, id)| id),"kind":e.kind,"confidence":e.confidence,"reason":e.reason
 			});
+			if trace {
+				row["evidence"] = json!(e.evidence);
+				row["validity"] = json!(e.validity);
+			}
 			if trace && q.wants("observed_address") {
 				let address = selection
 					.observed(addr + i as u64)
@@ -235,7 +245,6 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 				row["stale_call_id"] = json!(call);
 				row["stale_function"] = json!(node(ctx.index()?, tid, call)?.name);
 				row["reason"] = json!("external_write");
-				row["confidence"] = json!("inferred");
 				earliest = earliest.min(since);
 				stale_bytes += j - i;
 				if page.warnings.len() == stale_index {

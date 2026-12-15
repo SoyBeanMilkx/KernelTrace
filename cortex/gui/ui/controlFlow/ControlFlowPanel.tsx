@@ -1,3 +1,4 @@
+import { Spinner } from "../chrome/Progress";
 import { CallScope } from "../chrome/CallScope";
 import { useNotebook } from "../analysis/Notebook";
 import { FitButton } from "../chrome/FitText";
@@ -43,7 +44,7 @@ export function ControlFlowPanel({ call, base, hz, lost, visible, onJump }: Prop
 	return <section className="cfg-panel">
 		<header><strong title={notebook.name(call)}>{notebook.name(call)}</strong><span>T{call.tid} · call #{call.id}</span><CallScope /></header>
 		{!graph ? error ? <p role="alert">{error}</p> : <div className="cfg-loading graph-paper" role="status">
-			<div><span className="cfg-spinner" aria-hidden="true"/><span>Loading control flow…</span></div>
+			<div className="wait-delayed"><Spinner/><span>Loading control flow…</span></div>
 		</div> : <>
 			<div className="cfg-totals">{graph.blocks.length.toLocaleString()} blocks · {graph.edges.length.toLocaleString()} edges · {graph.instructions.toLocaleString()} instructions</div>
 			{lost && <p>Partial recording. Counts cover observed instructions only.</p>}

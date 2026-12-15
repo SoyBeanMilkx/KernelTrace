@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cortex_core::engine::index::{
 	CallSearchPage, CallSearchRequest, FoldedCallPosition, IndexStatus, TraceFilter, TraceIndex,
@@ -15,8 +16,8 @@ use tauri::State;
 pub struct AppState {
 	sequence: AtomicU32,
 	flow_requests: [Arc<AtomicU64>; 2],
-	query: Arc<AtomicU32>,
-	filter: Mutex<Option<(u32, u32, Arc<TraceFilter>)>>,
+	query: Arc<AtomicU64>,
+	filter: Arc<Mutex<Option<(u32, u64, TraceFilter)>>>,
 	workspaces: Mutex<Workspaces>,
 }
 
@@ -55,23 +56,25 @@ pub async fn open_ktr_workspace(
 	state: State<'_, AppState>,
 	path: String,
 	main_so: Option<String>,
+	symbol_libraries: Option<Vec<std::path::PathBuf>>,
 	temp_dir: Option<std::path::PathBuf>,
 	compare_to: Option<u32>,
 ) -> Result<WorkspacePayload, String> {
 	let index = tauri::async_runtime::spawn_blocking(move || {
 		let path = Path::new(&path);
-		if path
-			.extension()
-			.is_some_and(|ext| ext.eq_ignore_ascii_case("atr"))
-		{
-			return TraceIndex::open_atr(path).map_err(|e| e.to_string());
+		let mut index = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("atr")) {
+			TraceIndex::open_atr(path).map_err(|e| e.to_string())?
+		} else {
+			let mut ktr = KtrFile::open(path).map_err(|e| e.to_string())?;
+			if let Some(so_path) = main_so.as_deref().filter(|path| !path.is_empty()) {
+				ktr.attach_main_so(Path::new(so_path)).map_err(|e| e.to_string())?;
+			}
+			TraceIndex::new(ktr)
+		};
+		for library in symbol_libraries.unwrap_or_default() {
+			index.attach_symbol_file(&library).map_err(|e| e.to_string())?;
 		}
-		let mut ktr = KtrFile::open(path).map_err(|e| e.to_string())?;
-		if let Some(so_path) = main_so.as_deref().filter(|path| !path.is_empty()) {
-			ktr.attach_main_so(Path::new(so_path))
-				.map_err(|e| e.to_string())?;
-		}
-		Ok(TraceIndex::new(ktr))
+		Ok::<_, String>(index)
 	})
 	.await
 	.map_err(|e| e.to_string())??;
@@ -97,6 +100,27 @@ pub async fn open_ktr_workspace(
 		state.filter.lock().map_err(|e| e.to_string())?.take();
 	}
 	Ok(WorkspacePayload { id, archive_version, session: session.into() })
+}
+
+#[derive(Serialize)]
+pub struct ArchiveTarget {
+	id: u32,
+	path: String,
+}
+
+#[tauri::command]
+pub async fn pending_archives(state: State<'_, AppState>) -> Result<Vec<ArchiveTarget>, String> {
+	let targets = {
+		let files = state.workspaces.lock().map_err(|e| e.to_string())?;
+		files.primary.iter().chain(&files.comparison).cloned().collect::<Vec<_>>()
+	};
+	tauri::async_runtime::spawn_blocking(move || {
+		targets.into_iter().filter(|(_, index)| index.needs_archive())
+			.map(|(id, index)| ArchiveTarget { id, path: index.session_info().path.clone() })
+			.collect()
+	})
+	.await
+	.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -142,7 +166,7 @@ pub async fn get_ktr_steps(
 	tid: u32,
 	start: u64,
 	count: usize,
-	query: Option<u32>,
+	query: Option<u64>,
 ) -> Result<Vec<wire::Step>, String> {
 	let index = state.index(id)?;
 	let filter = if let Some(query) = query {
@@ -161,7 +185,7 @@ pub async fn get_ktr_steps(
 	};
 	tauri::async_runtime::spawn_blocking(move || {
 		index
-			.rows(tid, start, count.min(1024), filter.as_deref())
+			.rows(tid, start, count.min(1024), filter.as_ref())
 			.map(|rows| rows.into_iter().map(wire::Step::from).collect())
 			.map_err(|e| e.to_string())
 	})
@@ -183,43 +207,54 @@ pub struct FilterRequest {
 pub async fn filter_ktr_steps(
 	state: State<'_, AppState>,
 	id: u32,
-	token: u32,
+	token: u64,
 	request: FilterRequest,
+	progress: tauri::ipc::Channel<(u64, u64, u64)>,
 ) -> Result<u64, String> {
-	let FilterRequest {
-		tid,
-		kind,
-		text,
-		start,
-		end,
-		call,
-	} = request;
+	let FilterRequest { tid, kind, text, start, end, call } = request;
 	let index = state.index(id)?;
 	let generation = state.query.clone();
-	generation.store(token, Ordering::Release);
-	let view = tauri::async_runtime::spawn_blocking(move || {
-		index
-			.filter(tid, &kind, &text, start..end, call, || {
-				generation.load(Ordering::Acquire) != token
-			})
-			.map_err(|e| e.to_string())
-	})
-	.await
-	.map_err(|e| e.to_string())??;
-	let mut guard = state.filter.lock().map_err(|e| e.to_string())?;
-	if state.query.load(Ordering::Acquire) != token {
+	let filter = state.filter.clone();
+	let job = token * 2;
+	if generation.fetch_max(job, Ordering::AcqRel) > job {
 		return Err("search cancelled".into());
 	}
+	let result = tauri::async_runtime::spawn_blocking(move || {
+		let mut last = Instant::now();
+		let mut published = 0;
+		index.filter_with_progress(tid, &kind, &text, start..end, call, |scanned, total, view| {
+			if generation.load(Ordering::Acquire) != job {
+				return true;
+			}
+			if (published == 0 && view.count > 0) || last.elapsed() >= Duration::from_millis(150) {
+				if view.count != published {
+					let mut current = filter.lock().unwrap();
+					if generation.load(Ordering::Acquire) != job {
+						return true;
+					}
+					*current = Some((id, token, view.clone()));
+					published = view.count;
+				}
+				last = Instant::now();
+				let _ = progress.send((scanned, total, view.count));
+			}
+			false
+		}).map_err(|e| e.to_string())
+	}).await.map_err(|e| e.to_string())?;
+	let mut guard = state.filter.lock().map_err(|e| e.to_string())?;
+	if state.query.load(Ordering::Acquire) != job {
+		return Err("search cancelled".into());
+	}
+	*guard = None;
+	let view = result?;
 	let count = view.count;
-	*guard = Some((id, token, Arc::new(view)));
+	*guard = Some((id, token, view));
 	Ok(count)
 }
 
 #[tauri::command]
-pub fn cancel_ktr_filter(state: State<'_, AppState>, token: u32) {
-	let _ = state
-		.query
-		.compare_exchange(token, 0, Ordering::AcqRel, Ordering::Acquire);
+pub fn cancel_ktr_filter(state: State<'_, AppState>, token: u64) {
+	state.query.fetch_max(token * 2 + 1, Ordering::AcqRel);
 	let mut guard = state.filter.lock().unwrap();
 	if guard.as_ref().is_some_and(|(_, t, _)| *t == token) {
 		*guard = None;
@@ -247,6 +282,17 @@ pub async fn get_ktr_calls(
 		)
 		.map(|rows| rows.into_iter().map(wire::CallRow::from).collect())
 		.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_ktr_invocations(
+	state: State<'_, AppState>,
+	id: u32,
+	tid: u32,
+) -> Result<Vec<cortex_core::engine::inventory::Invocation>, String> {
+	let index = state.index(id)?;
+	tauri::async_runtime::spawn_blocking(move || index.invocation_spans(tid).map_err(|e| e.to_string()))
+		.await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -344,6 +390,7 @@ pub struct StringPage {
 
 #[derive(Serialize)]
 struct StringRow {
+	invocation_id: Option<u32>,
 	history: Option<cortex_core::engine::strings::History>,
 	tid: Option<u32>,
 	step: Option<u64>,
@@ -361,6 +408,8 @@ pub async fn get_trace_strings(
 	state: State<'_, AppState>,
 	id: u32,
 	source: Option<StringSource>,
+	scope: Option<(u32, Option<[u64; 2]>)>,
+	call: Option<u32>,
 	query: String,
 	start: usize,
 	count: usize,
@@ -377,15 +426,15 @@ pub async fn get_trace_strings(
 			for s in found {
 				let address = base.checked_add(s.offset).ok_or("SO address overflow")?;
 				rows.push(StringRow {
-					history: None, tid: None, step: None, offset: Some(format!("0x{:x}", s.offset)),
+					invocation_id: None, history: None, tid: None, step: None, offset: Some(format!("0x{:x}", s.offset)),
 					address: format!("0x{address:x}"), text: s.text.into(),
 				});
 			}
 			return Ok(StringPage { total, rows, available: true });
 		}
-		let (total, found) = index.string_page(&query, start, count).map_err(|e| e.to_string())?;
+		let (total, found) = index.string_results(scope, call, &query, start, count).map_err(|e| e.to_string())?;
 		let rows = found.into_iter().map(|s| StringRow {
-			history: Some(s.history), tid: Some(s.tid), step: Some(s.step), offset: None,
+			invocation_id: Some(s.invocation_id), history: Some(s.history), tid: Some(s.tid), step: Some(s.step), offset: None,
 			address: format!("0x{:x}", s.address), text: s.text.to_string(),
 		}).collect();
 		Ok(StringPage { total, rows, available: true })
@@ -437,7 +486,7 @@ pub async fn trace_references(
 
 
 #[tauri::command]
-pub fn filtered_position(state: State<'_, AppState>, id: u32, token: u32, step: u64) -> Option<u64> {
+pub fn filtered_position(state: State<'_, AppState>, id: u32, token: u64, step: u64) -> Option<u64> {
 	let guard = state.filter.lock().ok()?;
 	let (file, current, filter) = guard.as_ref()?;
 	(*file == id && *current == token).then(|| filter.position(step)).flatten()
@@ -445,12 +494,14 @@ pub fn filtered_position(state: State<'_, AppState>, id: u32, token: u32, step: 
 
 #[tauri::command]
 pub async fn get_control_flow(state: State<'_, AppState>, id: u32, tid: u32, call_id: u32, include_children: bool, slot: Option<usize>, token: u64)
-	-> Result<cortex_core::engine::control_flow::Observations, String> {
+	-> Result<cortex_core::engine::control_flow::FlowAnalysis, String> {
 	let index = state.index(id)?;
 	let current = state.flow_requests.get(slot.unwrap_or(0)).ok_or("Unknown control flow job slot")?.clone();
 	current.fetch_max(token, Ordering::AcqRel);
 	tauri::async_runtime::spawn_blocking(move || {
-		index.control_flow(tid, call_id, include_children, || current.load(Ordering::Acquire) != token)
+		let cancelled = || current.load(Ordering::Acquire) != token;
+		index.control_flow(tid, call_id, include_children, cancelled)
+			.and_then(|obs| obs.analyze(cancelled))
 			.map_err(|e| e.to_string())
 	}).await.map_err(|e| e.to_string())?
 }

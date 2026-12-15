@@ -41,7 +41,7 @@ export function InspectionAddress({ address }: { address: string }) {
 
 	return <>
 		<SelectableAction className="inspection-address" data-modified={anchor && mode === "modified" ? "" : undefined}
-			aria-label={`Show ${address} in Memory`} aria-describedby={anchor ? id : undefined}
+			aria-label={`Show ${address} in Memory at the selected step`} aria-describedby={anchor ? id : undefined}
 			onPointerEnter={e => {
 				if (e.buttons || e.pointerType === "touch") return;
 				setMode(e.ctrlKey || e.metaKey ? "modified" : "hover");
@@ -60,7 +60,7 @@ export function InspectionAddress({ address }: { address: string }) {
 			}}>{address}</SelectableAction>
 		{anchor && createPortal(<div ref={hint} role="tooltip" id={id} className="address-hint">
 			{keyboard ? <kbd>Enter</kbd> : <><kbd>{modifier}</kbd> + Click</>}
-			<ArrowRight size={13} aria-hidden="true" /> Memory
+			<ArrowRight size={13} aria-hidden="true" /> Memory at selected step
 		</div>, anchor.ownerDocument.body)}
 	</>;
 }

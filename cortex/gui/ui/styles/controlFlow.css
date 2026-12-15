@@ -1,28 +1,29 @@
-.cfg-panel { display: flex; height: 100%; min-height: 0; flex-direction: column; background: var(--color-panel); color: var(--color-ink); font-size: 12px; }
+.cfg-panel { display: flex; height: 100%; min-height: 0; flex-direction: column; background: var(--color-panel); color: var(--color-ink); font-size: var(--text-ui); }
 .cfg-panel header, .cfg-tools { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
 .cfg-panel header { padding-bottom: 2px; flex-wrap: wrap; }
 .cfg-panel header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfg-panel header span, .cfg-totals, .cfg-node text, .cfg-link text, .cfg-jump, .cfg-panel td { font-family: var(--font-mono-code), monospace; }
-.cfg-panel header span, .cfg-totals { color: var(--color-muted); font-size: 11px; }
+.cfg-panel header span, .cfg-totals { color: var(--color-muted); font-size: var(--text-caption); }
 .cfg-totals { padding: 0 12px; }
 .cfg-tools { border-bottom: 1px solid var(--color-divider); flex-wrap: wrap; }
 .cfg-scroll { overflow: auto; flex: 1; min-height: 0; }
-.cfg-panel p, .cfg-empty { padding: 12px; color: var(--color-muted); font-size: 12px; }
+.cfg-panel p, .cfg-empty { padding: 12px; color: var(--color-muted); font-size: var(--text-ui); }
 .cfg-empty { display: grid; height: 100%; place-content: center; justify-items: center; gap: 5px; text-align: center; background-color: var(--color-subtle); }
 .cfg-empty svg { margin-bottom: 8px; color: var(--color-accent); }
-.cfg-empty strong { font-size: 15px; font-weight: 550; color: var(--color-ink); }
+.cfg-empty strong { font-size: 15px; font-weight: 500; color: var(--color-ink); }
 .cfg-panel table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.cfg-panel th, .cfg-panel td { border-bottom: 1px solid var(--color-divider); text-align: right; padding: 6px 10px; }
-.cfg-panel th { position: sticky; top: 0; background: var(--color-panel); color: var(--color-muted); font-weight: 500; }
+.cfg-panel th, .cfg-panel td { border-bottom: 1px solid var(--color-rule); text-align: right; padding: 6px 10px; }
+.cfg-panel th { position: sticky; top: 0; background: var(--color-subtle); color: var(--color-muted); font-weight: 500; }
 .cfg-panel th:first-child, .cfg-panel td:first-child { text-align: left; }
+.cfg-panel td { font-size: var(--text-code); }
 .cfg-panel small { display: block; color: var(--color-muted); }
 .cfg-jump { color: var(--color-accent); cursor: pointer; }
 .cfg-jump:hover { text-decoration: underline; }
 .cfg-node { cursor: pointer; }
 .cfg-node rect { fill: var(--color-panel); stroke: var(--color-divider); }
 .cfg-node:is(:hover, :focus) rect { fill: var(--color-chosen); }
-.cfg-node text, .cfg-link text { fill: var(--color-muted); font-size: 10px; }
-.cfg-node .cfg-address { fill: var(--color-ink); font-size: 12px; font-weight: 600; }
+.cfg-node text, .cfg-link text { fill: var(--color-muted); font-size: var(--text-caption); }
+.cfg-node .cfg-address { fill: var(--color-ink); font-size: var(--text-code); font-weight: 600; }
 .cfg-link path { fill: none; stroke: var(--color-accent); stroke-width: 1.25; }
 
 .cfg-loading {
@@ -30,10 +31,4 @@
 	background-color: var(--color-subtle); color: var(--color-muted);
 }
 .cfg-loading > div { display: grid; justify-items: center; gap: 10px; padding: 12px; }
-.cfg-spinner { width: 26px; height: 26px; border: 2px solid var(--color-divider); border-top-color: var(--color-accent); border-radius: 50%; }
-@media (prefers-reduced-motion: no-preference) {
-	.cfg-spinner { animation: cfg-spin .85s linear infinite; }
-	.cfg-loading > div { animation: cfg-appear .12s ease-out .12s backwards; }
-	@keyframes cfg-spin { to { transform: rotate(1turn); } }
-	@keyframes cfg-appear { from { opacity: 0; } }
-}
+.cfg-loading .activity-spinner { width: 26px; height: 26px; margin: 0; }

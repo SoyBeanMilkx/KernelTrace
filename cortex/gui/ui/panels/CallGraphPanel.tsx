@@ -1,3 +1,4 @@
+import { LoadingOverlay } from "../chrome/Progress";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CallCard, CallEdges } from "./graphDrawing";
 import { CARD_HEIGHT, CARD_TOP, CARD_WIDTH, graphHome, layoutTree, nodeX, ROW, TREE_LIMIT } from "./graphLayout";
@@ -11,20 +12,20 @@ import { useGraphViewport } from "./useGraphViewport";
 import { GraphPaper, GraphZoomControls } from "./GraphViewport";
 
 interface Props {
+	range?: [number, number];
 	source: RowSource<CallNode>;
 	selectedCall: CallNode | null;
-	fileId?: number;
+	fileId: number;
 	tid: number | null;
-	demoNodes?: CallNode[];
 	onSelectCall: (node: CallNode) => void;
 	onControlFlow: (node: CallNode) => void;
 }
 
-export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selectedCall, onSelectCall, onControlFlow }: Props) {
+export function CallGraphPanel({ range, source: expanded, fileId, tid, selectedCall, onSelectCall, onControlFlow }: Props) {
 	const { folded, toggle } = useLibraryFolding(saveAnchor);
 	const [anchor, setAnchor] = useState<{ source: typeof expanded; node: CallNode; screenY: number }>();
 	const focus = selectedCall ?? (anchor?.source === expanded ? anchor.node : null);
-	const { source, location, pending, error: foldError } = useCallRows(expanded, fileId, tid, demoNodes, folded, focus);
+	const { source, location, pending, error: foldError } = useCallRows(expanded, fileId, tid, folded, focus, "", "call", range);
 	const camera = useGraphViewport();
 	const { view, size, setView } = camera;
 	const { scale } = view;
@@ -122,9 +123,10 @@ export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selec
 		if (["PageUp", "PageDown", "ArrowUp", "ArrowDown"].includes(e.key)) followRows.current = true;
 		camera.navigate(e, home);
 	}
+	const total = range ? source.count : expanded.count;
 	return <section className="graph-canvas flex h-full flex-col">
-		<header className="panel-tools graph-controls justify-between text-xs">
-			<span className="graph-count">{expanded.count.toLocaleString()} calls{folded && (source.count > 0 || expanded.count === 0) ? ` · ${(expanded.count - source.count).toLocaleString()} folded` : ""}{stride > 1 ? " · Overview" : ""}</span>
+		<header className="panel-tools graph-controls justify-between text-ui">
+			<span className="graph-count">{total.toLocaleString()} {total === 1 ? "call" : "calls"}{!range && folded && (source.count > 0 || expanded.count === 0) ? ` · ${(expanded.count - source.count).toLocaleString()} folded` : ""}{stride > 1 ? " · Overview" : ""}</span>
 			<div className="flex items-center gap-2">
 				<FoldLibrariesButton folded={folded} onToggle={toggle} />
 				<GraphZoomControls camera={camera} onReset={() => setView(home)}/>
@@ -141,8 +143,9 @@ export function CallGraphPanel({ source: expanded, fileId, tid, demoNodes, selec
 								height={Math.max(1 / scale, ROW * stride)} fill={node.is_external ? "var(--color-external)" : "var(--color-call)"} />)}
 					</g>
 				</svg>
-				{!source.count && !pending && !error && !foldError && <p className="graph-empty">No calls in this thread</p>}
-				{(error || foldError) && <div role="alert" className="absolute left-2 top-2 text-xs text-error">{error || foldError}</div>}
+				{!error && !foldError && (pending || (count > 0 && page?.start !== start)) && <LoadingOverlay label="Loading calls…"/>}
+				{!source.count && !pending && !error && !foldError && <p className="graph-empty">{range ? "No calls in this range" : "No calls in this thread"}</p>}
+				{(error || foldError) && <div role="alert" className="absolute left-2 top-2 text-ui text-error">{error || foldError}</div>}
 			</GraphPaper>
 			{maxTop > 0 && <ScrollRail label="Call graph position" height={size.height} fraction={size.height / scale / worldHeight}
 				position={view.y / maxTop} value={Math.round(Math.max(0, Math.min(maxTop, view.y)))} max={Math.ceil(maxTop)}

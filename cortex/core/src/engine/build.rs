@@ -2,6 +2,7 @@ use super::backing::{Backing, IndexWriter};
 use std::collections::BTreeMap;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 
@@ -10,10 +11,13 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::callgraph::{CallGraphBuilder, CallStep, StepCallMeta};
+use super::filter_cache::Cache;
+use super::filter_columns::{Builder, Packed};
 use super::index::{TRACE_PAGE_SIZE, Thread, Workspace};
-use super::parsed::{Block, EncodeInput, Encoder};
+use super::parsed::{Block, EncodeInput, Encoder, Observation};
 use super::reorder::ReorderQueue;
 use super::strings::{self, Collector, TraceString};
+use super::timeline::Clock;
 use crate::arm64::{
 	Disasm, disassemble,
 	flow::{FlowKind, classify_flow},
@@ -109,9 +113,10 @@ struct Entry {
 struct EncodedPage {
 	tid: u32,
 	block: Block,
+	search: Option<Packed>,
 	bytes: Vec<u8>,
 	touched: FxHashMap<u64, u16>,
-	observations: Vec<(u16, Option<MemAccess>)>,
+	observations: Vec<(u16, Observation)>,
 }
 
 struct Page {
@@ -120,6 +125,7 @@ struct Page {
 	last_post: Option<Registers>,
 	last_mask: u64,
 	rows: Vec<Entry>,
+	vectors: super::vector_page::VectorPage,
 }
 
 impl Page {
@@ -130,10 +136,12 @@ impl Page {
 			last_post: None,
 			last_mask: 0,
 			rows: Vec::with_capacity(TRACE_PAGE_SIZE),
+			vectors: Default::default(),
 		}
 	}
 
-	fn encode(self) -> Result<EncodedPage> {
+	fn encode(self, base: u64, searchable: bool) -> Result<EncodedPage> {
+		let mut search = searchable.then(|| Builder::new(base, self.rows.len()));
 		let mut encoder = Encoder::default();
 		let mut regs = self.first_regs;
 		let mut rows = self.rows.into_iter().peekable();
@@ -157,15 +165,16 @@ impl Page {
 				call: entry.call,
 				return_insn: entry.is_ret,
 				snaps: entry.snaps,
-			})?;
+			}, search.as_mut())?;
 			regs = next_regs;
 			first = !same_inv;
 		}
 		let observations = std::mem::take(&mut encoder.observations);
-		let (block, bytes, touched) = encoder.finish()?;
+		let (block, bytes, touched) = encoder.finish(self.vectors)?;
 		Ok(EncodedPage {
 			tid: self.tid,
 			block,
+			search: search.map(Builder::pack),
 			bytes,
 			touched,
 			observations,
@@ -175,7 +184,9 @@ impl Page {
 
 struct Cursor {
 	regs: Registers,
+	clock: Clock,
 	pending: Option<Record>,
+	vectors: crate::format::vectors::Tracker,
 	pending_snaps: Vec<MemAccess>,
 	pending_after_svc: bool,
 	page: Page,
@@ -186,7 +197,9 @@ impl Cursor {
 	fn new(tid: u32) -> Self {
 		Self {
 			regs: [0; KTRACE_REG_COUNT],
+			clock: Clock::default(),
 			pending: None,
+			vectors: Default::default(),
 			pending_snaps: Vec::new(),
 			pending_after_svc: false,
 			page: Page::new(tid, [0; KTRACE_REG_COUNT]),
@@ -200,7 +213,11 @@ impl Cursor {
 		ktr: &KtrFile,
 		calls: &mut CallGraphBuilder,
 		assembly: &mut FxHashMap<u32, Disasm>,
-	) -> Option<Page> {
+	) -> Result<Option<Page>> {
+		if let Some(row) = next.as_ref().filter(|row| row.flags & crate::format::KTRACE_REC_VEC_REGS != 0) {
+			self.vectors.apply((row.timestamp, row.pc, row.invocation), row.flags, row.insn, row.mask, &row.values)?;
+			return Ok(None);
+		}
 		if let Some(snap) = next.as_ref().filter(|row| row.is_mem_snap()) {
 			if let Some(pending) = self.pending.as_ref()
 				&& pending.invocation == snap.invocation
@@ -208,7 +225,7 @@ impl Cursor {
 			{
 				self.pending_snaps.extend(snap.snap_accesses());
 			}
-			return None;
+			return Ok(None);
 		}
 		let same_inv = self.pending.as_ref().zip(next.as_ref()).is_some_and(|(p, row)| p.invocation == row.invocation);
 		if let Some(row) = &mut next {
@@ -245,6 +262,8 @@ impl Cursor {
 				.entry(record.insn)
 				.or_insert_with(|| disassemble(record.insn))
 				.mnemonic == "ret";
+			self.clock.observe(self.step, record.timestamp, record.flags);
+			self.page.vectors.push(self.page.rows.len(), self.vectors.state.as_ref());
 			self.page.rows.push(Entry {
 				record,
 				call,
@@ -254,6 +273,7 @@ impl Cursor {
 			self.step += 1;
 		}
 		if let Some(row) = &next {
+			self.vectors.begin((row.timestamp, row.pc, row.invocation), row.flags);
 			row.apply(&mut self.regs, !same_inv);
 		}
 		let ready = self.page.rows.len() == TRACE_PAGE_SIZE
@@ -264,10 +284,11 @@ impl Cursor {
 		}
 		self.pending = next;
 		self.pending_after_svc = next_after_svc;
-		ready.then(|| {
+		Ok(ready.then(|| {
+			self.clock.finish_block();
 			let tid = self.page.tid;
 			std::mem::replace(&mut self.page, Page::new(tid, self.regs))
-		})
+		}))
 	}
 }
 
@@ -285,6 +306,9 @@ fn workers() -> &'static rayon::ThreadPool {
 fn write_pages(
 	directory: &Path,
 	receiver: mpsc::Receiver<Vec<Page>>,
+	active: &mut Duration,
+	cache: Option<&Cache>,
+	base: u64,
 	cancelled: &AtomicBool,
 ) -> Result<(BTreeMap<u32, Thread>, Backing, Vec<TraceString>)> {
 	let mut writer = BufWriter::with_capacity(4 << 20, IndexWriter::new(directory)?);
@@ -292,31 +316,39 @@ fn write_pages(
 	let mut offset = 0;
 	let mut collectors = FxHashMap::<u32, Collector>::default();
 	for pages in receiver {
+		let started = Instant::now();
 		if cancelled.load(Ordering::Relaxed) {
 			return Err(CortexError::InvalidArg("load cancelled".into()));
 		}
-		let results: Vec<_> =
-			workers().install(|| pages.into_par_iter().map(Page::encode).collect());
+		let searchable = cache.is_some_and(Cache::writable);
+		let results: Vec<_> = workers().install(|| {
+			pages.into_par_iter().map(|p| p.encode(base, searchable)).collect()
+		});
 		for result in results {
 			let EncodedPage {
 				tid,
 				mut block,
+				search,
 				bytes,
 				touched,
 				observations,
 			} = result?;
 			block.offset = offset;
 			writer.write_all(&bytes)?;
+			if let (Some(cache), Some(page)) = (cache, search) {
+				cache.store(&block, page);
+			}
 			offset += bytes.len() as u64;
 			let thread = threads.entry(tid).or_default();
 			let collector = collectors.entry(tid).or_default();
 			for (i, access) in observations {
 				let step = thread.count + u64::from(i);
-				if let Some(access) = access {
-					collector.observe(step, &access);
-				} else {
-					thread.segments.push(step);
-					collector.boundary(step);
+				match access {
+					Observation::Access(access) => collector.observe(step, &access),
+					Observation::Boundary(invocation) => {
+						thread.segments.push(step);
+						collector.boundary(step, invocation);
+					}
 				}
 			}
 			for (region, mask) in touched {
@@ -329,13 +361,16 @@ fn write_pages(
 			thread.count += block.count as u64;
 			thread.blocks.push(block);
 		}
+		*active += started.elapsed();
 	}
+	let flush = Instant::now();
 	writer.flush()?;
 	let mut rows = Vec::new();
 	for (tid, collector) in collectors {
 		collector.finish(tid, &mut rows);
 	}
 	strings::sort(&mut rows);
+	*active += flush.elapsed();
 	Ok((
 		threads,
 		writer.into_inner().map_err(|e| e.into_error())?.backing,
@@ -348,6 +383,7 @@ pub(super) fn parse(
 	directory: &Path,
 	progress: &AtomicU64,
 	cancelled: &AtomicBool,
+	cache: Option<&Cache>,
 ) -> Result<Workspace> {
 	let mut input = ktr.record_stream()?;
 	let mut assembly = FxHashMap::default();
@@ -355,15 +391,24 @@ pub(super) fn parse(
 	let mut cursors = FxHashMap::default();
 	let mut reorder = ReorderQueue::new(super::DecodeOptions::default().reorder_window);
 	let (tx, rx) = mpsc::sync_channel(1);
-	let (threads, backing, strings) = std::thread::scope(|scope| -> Result<_> {
-		let writer = scope.spawn(|| write_pages(directory, rx, cancelled));
+	let mut writing = Duration::ZERO;
+	let mut waiting = Duration::ZERO;
+	let mut parsing = Duration::ZERO;
+	let (mut threads, backing, strings) = std::thread::scope(|scope| -> Result<_> {
+		let writer = scope.spawn(|| write_pages(directory, rx, &mut writing, cache, ktr.header.module_base, cancelled));
+		let started = Instant::now();
 		let scan = (|| -> Result<()> {
+			let mut send = |pages| -> Result<()> {
+				let start = Instant::now();
+				tx.send(pages).map_err(|_| CortexError::InvalidArg("decoder stopped".into()))?;
+				waiting += start.elapsed();
+				Ok(())
+			};
 			let mut batch = Vec::new();
 			let mut enqueue = |page| -> Result<()> {
 				batch.push(page);
 				if batch.len() == 32 {
-					tx.send(std::mem::take(&mut batch))
-						.map_err(|_| CortexError::InvalidArg("decoder stopped".into()))?;
+					send(std::mem::take(&mut batch))?;
 				}
 				Ok(())
 			};
@@ -371,7 +416,7 @@ pub(super) fn parse(
 				let cursor = cursors
 					.entry(record.tid)
 					.or_insert_with(|| Cursor::new(record.tid));
-				if let Some(page) = cursor.advance(Some(record), ktr, &mut calls, &mut assembly) {
+				if let Some(page) = cursor.advance(Some(record), ktr, &mut calls, &mut assembly)? {
 					enqueue(page)?;
 				}
 				Ok(true)
@@ -389,14 +434,13 @@ pub(super) fn parse(
 			}
 			reorder.finish(&mut emit)?;
 			for cursor in cursors.values_mut() {
-				if let Some(page) = cursor.advance(None, ktr, &mut calls, &mut assembly) {
+				if let Some(page) = cursor.advance(None, ktr, &mut calls, &mut assembly)? {
 					enqueue(page)?;
 				}
 			}
-			tx.send(batch)
-				.map_err(|_| CortexError::InvalidArg("decoder stopped".into()))?;
-			Ok(())
+			send(batch)
 		})();
+		parsing = started.elapsed().saturating_sub(input.read_time() + waiting);
 		drop(tx);
 		let result = writer
 			.join()
@@ -404,10 +448,22 @@ pub(super) fn parse(
 		scan?;
 		Ok(result)
 	})?;
+	for (tid, cursor) in cursors {
+		if let Some(thread) = threads.get_mut(&tid) {
+			thread.clock = cursor.clock.into();
+		}
+	}
 	calls.close_frames();
 	progress.store(ktr.file_bytes, Ordering::Relaxed);
 	Ok(Workspace {
+		timings: Some(super::index::BuildTimes {
+			read_us: input.read_time().as_micros() as u64,
+			parse_us: parsing.as_micros() as u64,
+			queue_us: waiting.as_micros() as u64,
+			writer_us: writing.as_micros() as u64,
+		}),
 		legacy_strings: Default::default(),
+		string_rebuild: Default::default(),
 		threads,
 		calls,
 		assembly,

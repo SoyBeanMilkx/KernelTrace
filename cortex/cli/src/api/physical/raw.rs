@@ -26,9 +26,7 @@ impl serde::Serialize for Record<'_> {
 				"kind" => map.serialize_entry(field, kind(h.insn, h.flags))?,
 				"tid" => map.serialize_entry(field, &h.tid)?,
 				"cpu" => map.serialize_entry(field, &u16::from_le_bytes(bytes[32..34].try_into().unwrap()))?,
-				"timestamp" => {
-					map.serialize_entry(field, &u64::from_le_bytes(bytes[..8].try_into().unwrap()).to_string())?
-				}
+				"timestamp" => map.serialize_entry(field, &h.timestamp.to_string())?,
 				"invocation_id" => map.serialize_entry(field, &h.invocation)?,
 				"raw_flags" => map.serialize_entry(field, &h.flags)?,
 				"pc_raw" => map.serialize_entry(field, &hex(h.pc))?,
@@ -76,7 +74,7 @@ fn row<'a>(
 	let header = Header::read(bytes);
 	let (step, status) = if let Some(scan) = scan {
 		match scan.lookup(q, raw) {
-			Ok(Some(step)) => (Some(step), if header.snapshot() { "attached" } else { "direct" }),
+			Ok(Some(step)) => (Some(step), if header.auxiliary() { "attached" } else { "direct" }),
 			Ok(None) => (None, "unattached"),
 			Err(e) if e.code == "CORRUPT_INPUT" => (None, "unknown"),
 			Err(e) => return Err(e),

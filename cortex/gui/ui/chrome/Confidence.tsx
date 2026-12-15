@@ -8,6 +8,6 @@ const meanings = {
 };
 
 export function Confidence({ level }: { level: Level }) {
-	return <span className={"text-[10px] capitalize " + (level === "unknown" || level === "inferred" ? "text-event" : "text-muted")}
+	return <span className={"text-caption capitalize " + (level === "unknown" || level === "inferred" ? "text-event" : "text-muted")}
 		title={meanings[level]}>{level}</span>;
 }
