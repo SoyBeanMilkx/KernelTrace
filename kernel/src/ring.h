@@ -15,6 +15,8 @@
 #define KT_RING_BP_LOW_SHIFT 2u
 #define KT_RING_DRAIN_STALL_MS 15000ULL
 #define KT_MAX_REC_BYTES (sizeof(struct ktrace_record_hdr) + KTRACE_REG_COUNT * sizeof(uint64_t))
+#define KT_MAX_VEC_REC_BYTES (sizeof(struct ktrace_record_hdr) + KTRACE_VEC_BANK_WORDS * sizeof(uint64_t))
+#define KT_MAX_STEP_BYTES (KT_MAX_REC_BYTES + 2u * KT_MAX_VEC_REC_BYTES)
 
 typedef int (*kt_ring_keep_waiting_fn_t)(void);
 
@@ -36,10 +38,13 @@ int ring_reset(void);
 
 int ring_try_push_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	const uint64_t *reg_vals, uint32_t reg_count);
+int ring_check_space_irqoff(uint16_t cpu, uint32_t need_bytes);
 int ring_has_headroom_irqoff(uint16_t cpu, uint32_t need_bytes, uint32_t reserve_shift);
 int ring_above_high_water_irqoff(uint16_t cpu);
 int ring_above_low_water(uint16_t cpu);
 int ring_drain_stalled(uint64_t max_stall_ms);
+void ring_account_snap_read_error(void);
+void ring_account_vec_missing(void);
 void ring_account_drop_irqoff(uint16_t cpu, uint16_t flags);
 int ring_wait_space(uint16_t cpu, uint32_t need_bytes, uint64_t max_wait_ms,
 	kt_ring_keep_waiting_fn_t keep_waiting);

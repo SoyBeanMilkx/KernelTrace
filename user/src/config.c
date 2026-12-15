@@ -48,6 +48,7 @@ int kt_prepare(struct kt_session *session, const struct kt_options *o) {
 	cfg->cfg_flags = o->flags;
 	cfg->max_steps = o->max_steps;
 	cfg->loop_limit = o->loop_limit;
+	cfg->max_calls = o->max_calls;
 	fhdr->magic = KTRACE_FILE_MAGIC;
 	fhdr->version = KTRACE_FILE_VERSION;
 	if (strlen(name) >= sizeof(fhdr->module_name)) {

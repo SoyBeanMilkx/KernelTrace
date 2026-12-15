@@ -164,7 +164,7 @@ int kt_probe_trampoline_target(int32_t pid, uint64_t entry_pc, uint64_t *target_
 static void fill_req_hdr(struct ktrace_req_hdr *hdr, uint16_t op, uint32_t size) {
 	hdr->magic = KTRACE_MAGIC;
 	hdr->abi_major = KTRACE_ABI_MAJOR;
-	hdr->abi_minor = KTRACE_ABI_MINOR;
+	hdr->abi_minor = ktrace_record_op(op) ? KTRACE_ABI_MINOR : KTRACE_ABI_REQUEST_MINOR;
 	hdr->op = op;
 	hdr->flags = 0;
 	hdr->struct_size = size;
@@ -189,9 +189,16 @@ static int call_rpc(const void *req, uint32_t req_size, void *rsp, uint32_t rsp_
 		return -EPROTO;
 
 	const struct ktrace_rsp_hdr *hdr = (const struct ktrace_rsp_hdr *)rsp;
+	const struct ktrace_req_hdr *request = req;
 	if (hdr->magic != KTRACE_MAGIC || hdr->abi_major != KTRACE_ABI_MAJOR ||
 	    hdr->struct_size < sizeof(*hdr) || hdr->struct_size > rsp_size)
 		return -EPROTO;
+	if ((request->op == KTRACE_OP_PING || ktrace_record_op(request->op)) &&
+	    hdr->abi_minor != KTRACE_ABI_MINOR) {
+		fprintf(stderr, "incompatible record ABI: kernel %u.%u, CLI %u.%u\n",
+			hdr->abi_major, hdr->abi_minor, KTRACE_ABI_MAJOR, KTRACE_ABI_MINOR);
+		return -EPROTO;
+	}
 	return hdr->status;
 #else
 	(void)req;
@@ -241,6 +248,16 @@ int kt_client_stop(void) {
 	memset(&req, 0, sizeof(req));
 	memset(&rsp, 0, sizeof(rsp));
 	fill_req_hdr(&req, KTRACE_OP_STOP, sizeof(req));
+	return call_rpc(&req, sizeof(req), &rsp, sizeof(rsp));
+}
+
+int kt_client_drain_stop(void) {
+	struct ktrace_req_hdr req;
+	struct ktrace_rsp_hdr rsp;
+
+	memset(&req, 0, sizeof(req));
+	memset(&rsp, 0, sizeof(rsp));
+	fill_req_hdr(&req, KTRACE_OP_DRAIN_STOP, sizeof(req));
 	return call_rpc(&req, sizeof(req), &rsp, sizeof(rsp));
 }
 

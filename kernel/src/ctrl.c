@@ -40,6 +40,7 @@ static uint32_t expected_req_size(uint16_t op) {
 	case KTRACE_OP_STOP:
 	case KTRACE_OP_STATUS:
 	case KTRACE_OP_PREPARE_UNLOAD:
+	case KTRACE_OP_DRAIN_STOP:
 		return sizeof(struct ktrace_req_hdr);
 	case KTRACE_OP_CONFIGURE:
 		return sizeof(struct ktrace_config_req);
@@ -57,6 +58,7 @@ static uint32_t expected_rsp_size(uint16_t op) {
 	case KTRACE_OP_START:
 	case KTRACE_OP_STOP:
 	case KTRACE_OP_PREPARE_UNLOAD:
+	case KTRACE_OP_DRAIN_STOP:
 		return sizeof(struct ktrace_rsp_hdr);
 	case KTRACE_OP_DRAIN:
 		return sizeof(struct ktrace_drain_rsp);
@@ -89,6 +91,8 @@ static int dispatch_rpc(const struct ktrace_req_hdr *req, struct ktrace_rsp_hdr 
 	case KTRACE_OP_PREPARE_UNLOAD:
 		tracer_prepare_unload();
 		return 0;
+	case KTRACE_OP_DRAIN_STOP:
+		return tracer_drain_stop();
 	default:
 		return -ENOSYS;
 	}
@@ -121,6 +125,7 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 	if (req->magic != KTRACE_MAGIC ||
 	    req->abi_major != KTRACE_ABI_MAJOR ||
 	    req->abi_minor > KTRACE_ABI_MINOR ||
+	    (ktrace_record_op(req->op) && req->abi_minor != KTRACE_ABI_MINOR) ||
 	    req->flags != 0 ||
 	    req->struct_size != req_size)
 		return -EINVAL;
@@ -132,7 +137,8 @@ static long handle_rpc(unsigned long req_addr, unsigned long req_size,
 
 	memset(&rsp_buf, 0, need_rsp);
 	if (req->op == KTRACE_OP_STATUS && rsp_size < need_rsp)
-		need_rsp = KTRACE_STATUS_BASE_SIZE;
+		need_rsp = rsp_size >= KTRACE_STATUS_V4_SIZE ?
+			KTRACE_STATUS_V4_SIZE : KTRACE_STATUS_BASE_SIZE;
 	if (rsp_size < need_rsp) {
 		init_rsp_hdr(rsp, sizeof(*rsp), -ENOSPC);
 		need_rsp = sizeof(*rsp);
@@ -232,11 +238,16 @@ long control_ctl0(const char *ctl_args, char *__user out_msg, int outlen) {
 		write_ctl_msg(out_msg, outlen, "ktrace: stopped\n");
 		return 0;
 	}
+	if (strcmp(ctl_args, "drain-stop") == 0) {
+		tracer_drain_stop();
+		write_ctl_msg(out_msg, outlen, "ktrace: draining\n");
+		return 0;
+	}
 	if (strcmp(ctl_args, "unload") == 0) {
 		tracer_prepare_unload();
 		write_ctl_msg(out_msg, outlen, "ktrace: prepared for unload\n");
 		return 0;
 	}
-	write_ctl_msg(out_msg, outlen, "ktrace: unknown cmd (ping|stop|unload)\n");
+	write_ctl_msg(out_msg, outlen, "ktrace: unknown cmd (ping|stop|drain-stop|unload)\n");
 	return -EINVAL;
 }

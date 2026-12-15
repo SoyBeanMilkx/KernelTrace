@@ -81,6 +81,8 @@ struct kt_kapi_ctx {
 	int32_t pid_offset;
 	int32_t tgid_offset;
 	int32_t file_fpath_offset;
+	int32_t ti_flags_offset;
+	int32_t fpsimd_offset;
 	struct kt_kapi_syms syms;
 	uint32_t cpu_count;
 	int ready;

@@ -30,6 +30,10 @@ enum kt_result_flags {
 	KT_RESULT_DURATION = 1u << 2,
 	KT_RESULT_SIGNAL = 1u << 3,
 	KT_RESULT_PARTIAL = 1u << 4,
+	KT_RESULT_SNAP_READ_ERROR = 1u << 5,
+	KT_RESULT_SNAP_READ_STATS = 1u << 6,
+	KT_RESULT_VEC_MISSING = 1u << 7,
+	KT_RESULT_VEC_STATS = 1u << 8,
 };
 
 struct kt_trailer_meta {
@@ -39,7 +43,7 @@ struct kt_trailer_meta {
 	uint64_t atomic_skips;
 	uint64_t ext_skips;
 	uint32_t cfg_flags;
-	uint32_t reserved;
+	uint32_t snap_read_errors;
 	uint64_t dropped_snap;
 	uint64_t produced_bytes;
 	uint64_t written_bytes;
@@ -48,9 +52,12 @@ struct kt_trailer_meta {
 	uint64_t loop_breaks;
 	uint32_t stop_reason;
 	uint32_t result_flags;
+	uint64_t vec_missing;
 };
 
+_Static_assert(__builtin_offsetof(struct kt_trailer_meta, snap_read_errors) == 44, "snapshot read count");
 _Static_assert(__builtin_offsetof(struct kt_trailer_meta, dropped_snap) == 48, "V2 metadata prefix");
+_Static_assert(__builtin_offsetof(struct kt_trailer_meta, vec_missing) == 104, "vector metadata ABI");
 
 struct kt_trailer_footer {
 	uint64_t trailer_offset;

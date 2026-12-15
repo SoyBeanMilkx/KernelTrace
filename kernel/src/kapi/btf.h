@@ -79,5 +79,8 @@ int kapi_btf_init(struct kt_btf_ctx *ctx);
 void kapi_btf_exit(struct kt_btf_ctx *ctx);
 int kapi_btf_field_offset(const struct kt_btf_ctx *ctx,
 	const char *struct_name, const char *field_name, int32_t *out_offset);
+int kapi_btf_field_path(const struct kt_btf_ctx *ctx,
+	const char *struct_name, const char *const *fields,
+	uint32_t field_count, int32_t *out_offset);
 
 #endif

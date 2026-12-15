@@ -22,6 +22,7 @@ struct kt_mapping;
 const struct kt_trace_target *session_target(int32_t tgid);
 const struct ktrace_config_req *session_config(void);
 int session_running(void);
+int session_draining(void);
 int session_waiting_mmap(void);
 void session_finish(enum ktrace_stop_reason reason);
 void session_on_mmap(const struct kt_mapping *mapping);

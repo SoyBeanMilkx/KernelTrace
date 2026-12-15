@@ -12,9 +12,13 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t stop_signal;
+static volatile sig_atomic_t drain_signal;
 
 static void on_signal(int sig) {
-	stop_signal = sig;
+	if (sig == SIGUSR1)
+		drain_signal = 1;
+	else
+		stop_signal = sig;
 }
 
 static uint64_t monotonic_ms(void) {
@@ -37,8 +41,9 @@ static void print_start(const struct kt_session *s, const struct kt_options *o) 
 		printf("tracing pid=%d module=%s base=0x%llx ", o->pid, o->so_name,
 			(unsigned long long)s->header.module_base);
 	}
-	printf("ranges=%u entry=0x%llx once=%d lossless=%d buf=%uMB -> %s\n", cfg->range_count,
+	printf("ranges=%u entry=0x%llx once=%d count=%u lossless=%d buf=%uMB -> %s\n", cfg->range_count,
 		(unsigned long long)cfg->entry_pc, !!(o->flags & KTRACE_CFG_ONCE),
+		cfg->max_calls ? cfg->max_calls : ((o->flags & KTRACE_CFG_ONCE) ? 1u : 0u),
 		!(o->flags & KTRACE_CFG_NO_LOSSLESS),
 		s->output.writer.chunk_count * KT_CHUNK_MB, o->out_path);
 	fflush(stdout);
@@ -75,6 +80,7 @@ static void consume(struct kt_session *s, const struct kt_options *o) {
 	uint32_t flushes = 0;
 	uint8_t *buf = kt_writer_acquire(writer, &idx);
 	int running = 1;
+	int draining = 0;
 	int stopped = 0;
 
 	boost_consumer_sched();
@@ -85,6 +91,17 @@ static void consume(struct kt_session *s, const struct kt_options *o) {
 		uint32_t space = KT_CHUNK_BYTES - filled;
 		int rc;
 
+		if (!stopped && !draining && drain_signal) {
+			draining = 1;
+			rc = kt_client_drain_stop();
+			if (rc) {
+				fprintf(stderr, "drain-stop failed: %d\n", rc);
+				s->failed = 1;
+			} else if (poll_status(s, &running)) {
+				s->failed = 1;
+				break;
+			}
+		}
 		if (!stopped && (stop_signal || !running || s->failed ||
 		    (o->duration_ms && monotonic_ms() - start >= o->duration_ms))) {
 			if (stop_signal)
@@ -178,11 +195,18 @@ int kt_run(const struct kt_options *o) {
 	struct kt_cpu_topo topo;
 	int rc;
 
+	rc = kt_client_ping();
+	if (rc) {
+		fprintf(stderr, "ABI check failed: %d\n", rc);
+		return 1;
+	}
 	if (kt_prepare(&s, o))
 		return 1;
 	stop_signal = 0;
+	drain_signal = 0;
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
+	signal(SIGUSR1, on_signal);
 	setpriority(PRIO_PROCESS, 0, -20);
 	rc = kt_output_open(&s.output, o->out_path, &s.header, o->buf_mb);
 	if (rc) {

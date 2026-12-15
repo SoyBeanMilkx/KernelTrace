@@ -19,6 +19,7 @@ static struct ktrace_config_req g_saved_cfg;
 static struct ktrace_config_req g_run_cfg;
 static struct kt_trace_target g_target;
 static uint32_t g_running;
+static uint32_t g_draining;
 static uint32_t g_stop_reason;
 static uint32_t g_waiting_mmap;
 static uint32_t g_stops_in_progress;
@@ -36,6 +37,10 @@ const struct ktrace_config_req *session_config(void) {
 
 int session_running(void) {
 	return __atomic_load_n(&g_running, __ATOMIC_ACQUIRE);
+}
+
+int session_draining(void) {
+	return __atomic_load_n(&g_draining, __ATOMIC_ACQUIRE);
 }
 
 int session_waiting_mmap(void) {
@@ -66,7 +71,7 @@ void session_on_mmap(const struct kt_mapping *mapping) {
 		return;
 
 	flags = kapi_spin_lock_irqsave(&g_session_lock);
-	if (!session_waiting_mmap() || !session_running()) {
+	if (!session_waiting_mmap() || !session_running() || session_draining()) {
 		kapi_spin_unlock_irqrestore(&g_session_lock, flags);
 		return;
 	}
@@ -90,6 +95,7 @@ int tracer_init(void) {
 	memset(&g_run_cfg, 0, sizeof(g_run_cfg));
 	memset(&g_target, 0, sizeof(g_target));
 	g_running = 0;
+	g_draining = 0;
 	g_waiting_mmap = 0;
 	g_stops_in_progress = 0;
 	g_start_state = KT_START_IDLE;
@@ -118,6 +124,12 @@ static int validate_config(const struct ktrace_config_req *cfg) {
 	if ((cfg->cfg_flags & KTRACE_CFG_NO_FOLLOW) &&
 	    (cfg->cfg_flags & KTRACE_CFG_MODULE_MODE))
 		return -EINVAL;
+	if (cfg->max_calls) {
+		if (cfg->cfg_flags & KTRACE_CFG_MODULE_MODE)
+			return -EINVAL;
+		if ((cfg->cfg_flags & KTRACE_CFG_DEFERRED_MMAP) ? !cfg->deferred_entry_off : !cfg->entry_pc)
+			return -EINVAL;
+	}
 	for (i = 0; i < cfg->range_count; i++) {
 		if (cfg->ranges[i].end <= cfg->ranges[i].start)
 			return -EINVAL;
@@ -165,6 +177,7 @@ static void start_session(const struct ktrace_config_req *cfg) {
 	memcpy(g_target.ranges, g_run_cfg.ranges, g_target.range_count * sizeof(g_target.ranges[0]));
 	__atomic_store_n(&g_target.pid, deferred ? 0 : g_run_cfg.target_pid, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_waiting_mmap, deferred, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_draining, 0u, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_stop_reason, KTRACE_STOP_UNKNOWN, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_running, 1u, __ATOMIC_RELEASE);
 }
@@ -228,6 +241,7 @@ int tracer_stop(void) {
 	if (g_start_state == KT_START_RESETTING)
 		g_start_state = KT_START_CANCELLED;
 	__atomic_store_n(&g_waiting_mmap, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_draining, 0u, __ATOMIC_RELEASE);
 	was_running = __atomic_exchange_n(&g_running, 0u, __ATOMIC_ACQ_REL);
 	if (was_running)
 		set_stop_reason(KTRACE_STOP_REQUEST);
@@ -243,6 +257,24 @@ int tracer_stop(void) {
 	flags = kapi_spin_lock_irqsave(&g_session_lock);
 	g_stops_in_progress--;
 	kapi_spin_unlock_irqrestore(&g_session_lock, flags);
+	return 0;
+}
+
+int tracer_drain_stop(void) {
+	unsigned long flags = kapi_spin_lock_irqsave(&g_session_lock);
+	int running = session_running();
+
+	if (running) {
+		__atomic_store_n(&g_waiting_mmap, 0u, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_draining, 1u, __ATOMIC_RELEASE);
+	}
+	kapi_spin_unlock_irqrestore(&g_session_lock, flags);
+
+	if (!running)
+		return 0;
+	engine_begin_drain_stop();
+	logi("trace drain-stop active_threads=%u running=%u\n",
+		engine_active_threads(), session_running());
 	return 0;
 }
 

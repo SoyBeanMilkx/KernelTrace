@@ -118,6 +118,7 @@ static int emit_chunk_bulk(uint32_t tid, uint32_t invocation_id, uint64_t va,
 	irq_flags = kapi_irq_save();
 	cpu = kapi_cpu_id();
 	if (!ring_has_headroom_irqoff(cpu, need, KT_SNAP_RING_RESERVE_SHIFT)) {
+		ring_account_drop_irqoff(cpu, KTRACE_REC_MEM_SNAP);
 		kapi_irq_restore(irq_flags);
 		return -ENOSPC;
 	}
@@ -130,6 +131,8 @@ static int emit_chunk_bulk(uint32_t tid, uint32_t invocation_id, uint64_t va,
 	hdr.flags = KTRACE_REC_MEM_SNAP;
 	hdr.invocation_id = invocation_id;
 	push_rc = ring_try_push_irqoff(cpu, &hdr, vals, words);
+	if (push_rc == -ENOSPC)
+		ring_account_drop_irqoff(cpu, hdr.flags);
 	kapi_irq_restore(irq_flags);
 	return push_rc;
 }
@@ -225,6 +228,8 @@ static int capture_bulk_range(uint32_t tid, uint32_t invocation_id,
 		if (want > KT_SNAP_MAX_BYTES)
 			want = KT_SNAP_MAX_BYTES;
 		avail = read_user_page_safe(va + off, buf, want);
+		if (avail < want)
+			ring_account_snap_read_error();
 		if (!avail)
 			return -EFAULT;
 		if (emit_chunk_bulk(tid, invocation_id, va + off, buf, avail) != 0)
@@ -296,15 +301,17 @@ static void capture_explicit_cstring(struct kt_snap_state *state, uint32_t tid,
 	uint32_t avail;
 	uint32_t i;
 
-	avail = read_user_page_safe(va, buf, sizeof(buf));
-	if (!avail)
+	if (!is_user_ptr(va))
 		return;
+	avail = read_user_page_safe(va, buf, sizeof(buf));
 	for (i = 0; i < avail; i++) {
 		if (buf[i] == 0) {
 			emit_cached(state, tid, invocation_id, va, buf, i + 1u, force_emit);
 			return;
 		}
 	}
+	if (avail < sizeof(buf))
+		ring_account_snap_read_error();
 	emit_cached(state, tid, invocation_id, va, buf, avail, force_emit);
 }
 
@@ -384,6 +391,8 @@ static void try_register_natives(struct kt_snap_state *state, uint32_t tid,
 	n = count > KT_SNAP_REG_NATIVES_MAX ? KT_SNAP_REG_NATIVES_MAX : (uint32_t)count;
 	total_bytes = n * 24u;
 	avail = read_user_page_safe(table_va, table_buf, total_bytes);
+	if (avail < total_bytes)
+		ring_account_snap_read_error();
 	if (avail < 24u)
 		return;
 	n = avail / 24u;
@@ -411,14 +420,20 @@ static uint64_t read_len_deref(uint64_t ptr_va, uint32_t flags) {
 		return 0;
 	if (flags & KTRACE_SNAP_LEN_DEREF32) {
 		uint32_t v = 0;
-		if (kapi_read_user_u32_nofault(ptr_va, &v) != 0 || (int32_t)v <= 0)
+		if (kapi_read_user_u32_nofault(ptr_va, &v) != 0) {
+			ring_account_snap_read_error();
+			return 0;
+		}
+		if ((int32_t)v <= 0)
 			return 0;
 		return (uint64_t)v;
 	}
 	if (flags & KTRACE_SNAP_LEN_DEREF64) {
 		uint64_t v = 0;
-		if (kapi_read_user_u64_nofault(ptr_va, &v) != 0)
+		if (kapi_read_user_u64_nofault(ptr_va, &v) != 0) {
+			ring_account_snap_read_error();
 			return 0;
+		}
 		return v;
 	}
 	return 0;

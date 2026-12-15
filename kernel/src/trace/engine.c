@@ -23,6 +23,7 @@ static uint64_t g_total_steps;
 static uint64_t g_atomic_skips;
 static uint64_t g_ext_skips;
 static uint32_t g_entry_claimed;
+static uint32_t g_completed_calls;
 static uint32_t g_invocation_seq;
 
 void engine_reset(void) {
@@ -33,6 +34,7 @@ void engine_reset(void) {
 	__atomic_store_n(&g_atomic_skips, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_ext_skips, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_entry_claimed, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&g_completed_calls, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_invocation_seq, 0, __ATOMIC_RELEASE);
 }
 
@@ -51,6 +53,26 @@ static int in_trace_ranges(const struct kt_trace_target *target, uint64_t pc) {
 static int is_func_mode(const struct ktrace_config_req *cfg,
 	const struct kt_trace_target *target) {
 	return target->entry_pc != 0 && !(cfg->cfg_flags & KTRACE_CFG_MODULE_MODE);
+}
+
+static uint32_t call_limit(const struct ktrace_config_req *cfg) {
+	if (cfg->max_calls)
+		return cfg->max_calls;
+	return (cfg->cfg_flags & KTRACE_CFG_ONCE) ? 1u : 0u;
+}
+
+static int claim_entry_call(uint32_t limit) {
+	uint32_t cur;
+
+	if (!limit)
+		return 1;
+	cur = __atomic_load_n(&g_entry_claimed, __ATOMIC_ACQUIRE);
+	while (cur < limit) {
+		if (__atomic_compare_exchange_n(&g_entry_claimed, &cur, cur + 1u, 0,
+			__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			return 1;
+	}
+	return 0;
 }
 
 static int func_returned(const struct kt_thread_slot *slot, const struct pt_regs *regs) {
@@ -99,6 +121,8 @@ static struct kt_thread_slot *acquire_thread_slot(int32_t tid) {
 			claimed->last_pc = 0;
 			claimed->same_window_steps = 0;
 			claimed->history.has_prev_regs = 0;
+			claimed->history.vec_state = KT_VEC_UNINIT;
+			claimed->history.prev_insn = 0;
 			snap_reset(&claimed->snap);
 			__atomic_store_n(&claimed->state, KT_THR_STEPPING, __ATOMIC_RELEASE);
 			return claimed;
@@ -228,13 +252,25 @@ static uint32_t count_active_threads(void) {
 
 static void finish_or_rearm_thread(struct task_struct *task, struct pt_regs *regs,
 	struct kt_thread_slot *slot, uint64_t entry_pc, enum ktrace_stop_reason reason) {
+	uint32_t limit = call_limit(session_config());
+
 	disarm_current_thread(task, regs, slot);
-	if (session_config()->cfg_flags & KTRACE_CFG_ONCE) {
+	if (session_draining()) {
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 		if (count_active_threads() == 0)
 			session_finish(reason);
-	} else if (entry_pc) {
-		hwbp_set_current(KT_HWBP_SLOT_MAIN, entry_pc);
+		return;
 	}
+	if (limit) {
+		if (__atomic_add_fetch(&g_completed_calls, 1u, __ATOMIC_ACQ_REL) >= limit) {
+			session_finish(reason);
+			return;
+		}
+		if (__atomic_load_n(&g_entry_claimed, __ATOMIC_ACQUIRE) >= limit)
+			return;
+	}
+	if (entry_pc)
+		hwbp_set_current(KT_HWBP_SLOT_MAIN, entry_pc);
 }
 
 static void emit_skip_exit_snap(struct kt_thread_slot *slot,
@@ -725,19 +761,17 @@ int engine_breakpoint(struct pt_regs *regs) {
 	}
 
 	if (target->entry_pc && pc == target->entry_pc) {
-		if (cfg->cfg_flags & KTRACE_CFG_ONCE) {
-			uint32_t expected = 0;
-			if (!__atomic_compare_exchange_n(&g_entry_claimed, &expected, 1u, 0,
-				__ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-				hwbp_clear_current(KT_HWBP_SLOT_MAIN);
-				return 1;
-			}
+		uint32_t limit = call_limit(cfg);
+
+		if (session_draining() || !claim_entry_call(limit)) {
+			hwbp_clear_current(KT_HWBP_SLOT_MAIN);
+			return 1;
 		}
 		hwbp_clear_current(KT_HWBP_SLOT_MAIN);
 		slot = acquire_thread_slot(tid);
 		if (!slot) {
-			if (cfg->cfg_flags & KTRACE_CFG_ONCE)
-				__atomic_store_n(&g_entry_claimed, 0u, __ATOMIC_RELEASE);
+			if (limit)
+				__atomic_sub_fetch(&g_entry_claimed, 1u, __ATOMIC_RELEASE);
 			return 1;
 		}
 		slot->invocation_id = __atomic_add_fetch(&g_invocation_seq, 1u, __ATOMIC_RELAXED);
@@ -809,11 +843,36 @@ void engine_on_schedule(void) {
 		return;
 	}
 
-	if ((session_config()->cfg_flags & KTRACE_CFG_ONCE) &&
-	    __atomic_load_n(&g_entry_claimed, __ATOMIC_ACQUIRE))
+	if (session_draining())
 		return;
 
+	{
+		uint32_t limit = call_limit(session_config());
+		if (limit && __atomic_load_n(&g_entry_claimed, __ATOMIC_ACQUIRE) >= limit)
+			return;
+	}
+
 	engine_arm_current(target->entry_pc, tid);
+}
+
+static void clear_entry_hwbp_cb(void *info) {
+	struct task_struct *cur = current;
+	const struct kt_trace_target *target;
+
+	(void)info;
+	if (cur) {
+		target = session_target(kapi_task_tgid(cur));
+		if (target && find_thread_slot(kapi_task_pid(cur)))
+			return;
+	}
+	hwbp_clear_if_armed_current();
+}
+
+void engine_begin_drain_stop(void) {
+	kapi_on_each_cpu(clear_entry_hwbp_cb, 0);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if (count_active_threads() == 0)
+		session_finish(KTRACE_STOP_RETURN);
 }
 
 void engine_arm_current(uint64_t entry_pc, int32_t tid) {
@@ -837,6 +896,10 @@ void engine_wait_bp_idle(uint32_t max_wait_ms) {
 			break;
 		}
 	}
+}
+
+uint32_t engine_active_threads(void) {
+	return count_active_threads();
 }
 
 uint64_t engine_total_steps(void) {

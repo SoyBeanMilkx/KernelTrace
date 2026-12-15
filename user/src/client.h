@@ -19,6 +19,7 @@ int kt_client_ping(void);
 int kt_client_configure(const struct ktrace_config_req *cfg);
 int kt_client_start(void);
 int kt_client_stop(void);
+int kt_client_drain_stop(void);
 int kt_client_prepare_unload(void);
 int kt_client_status(struct ktrace_status_rsp *out);
 int kt_client_drain(uint8_t *buf, uint32_t buf_size,

@@ -2,6 +2,7 @@
 #include "io.h"
 
 #include <ctype.h>
+#include <elf.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,24 +170,24 @@ static int find_zip_stored_entry(FILE *fp, const char *entry_name,
 
 static int parse_elf_loads(FILE *fp, uint64_t base_off, uint64_t page_size,
 	struct kt_elf_info *out) {
-	struct kt_elf64_ehdr eh;
+	Elf64_Ehdr eh;
 	int found = 0;
 
 	if (read_at(fp, base_off, &eh, sizeof(eh)) != 0)
 		return -EIO;
-	if (memcmp(eh.e_ident, "\x7f""ELF", 4) != 0 ||
-	    eh.e_ident[4] != 2 || eh.e_ident[5] != 1 ||
-	    eh.e_machine != 183u ||
-	    eh.e_phentsize < sizeof(struct kt_elf64_phdr) ||
+	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+	    eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+	    eh.e_machine != EM_AARCH64 ||
+	    eh.e_phentsize < sizeof(Elf64_Phdr) ||
 	    eh.e_phnum == 0 || eh.e_phnum > 128u)
 		return -EINVAL;
 
 	for (uint16_t i = 0; i < eh.e_phnum; i++) {
-		struct kt_elf64_phdr ph;
+		Elf64_Phdr ph;
 		uint64_t ph_off = base_off + eh.e_phoff + (uint64_t)i * eh.e_phentsize;
 		if (read_at(fp, ph_off, &ph, sizeof(ph)) != 0)
 			return -EIO;
-		if (ph.p_type != KT_ELF_PT_LOAD || !(ph.p_flags & KT_ELF_PF_X) || !ph.p_memsz)
+		if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) || !ph.p_memsz)
 			continue;
 
 		uint64_t seg_va = ph.p_vaddr & ~(page_size - 1ULL);

@@ -21,6 +21,7 @@ set(KPM_SOURCES
 	src/trace/engine.c
 	src/trace/record.c
 	src/trace/snap.c
+	src/arch/fpsimd.c
 	src/arch/hwbp.c
 	src/arch/insn.c
 	src/kapi/kapi.c

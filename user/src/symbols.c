@@ -1,13 +1,17 @@
 #include "symbols.h"
 #include "io.h"
 
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <xz.h>
 
 static const char *const g_sys_libs[] = {
 	"libc.so",
@@ -86,257 +90,6 @@ static int write_all(int fd, const uint8_t *buf, size_t len) {
 	return 0;
 }
 
-static void sym_vec_free(struct kt_sym_vec *v) {
-	if (!v)
-		return;
-	for (uint32_t i = 0; i < v->count; i++)
-		free(v->items[i].name);
-	free(v->items);
-	v->items = NULL;
-	v->count = 0;
-	v->cap = 0;
-}
-
-static int sym_vec_push(struct kt_sym_vec *v, uint32_t offset, uint32_t size,
-	uint32_t prio, const char *name) {
-	if (v->count >= v->cap) {
-		uint32_t next_cap = v->cap ? v->cap * 2u : 1024u;
-		struct kt_sym_raw *next = (struct kt_sym_raw *)realloc(
-			v->items, (size_t)next_cap * sizeof(*next));
-		if (!next)
-			return -ENOMEM;
-		v->items = next;
-		v->cap = next_cap;
-	}
-	char *dup = strdup(name);
-	if (!dup)
-		return -ENOMEM;
-	v->items[v->count].offset = offset;
-	v->items[v->count].size = size;
-	v->items[v->count].prio = prio;
-	v->items[v->count].name = dup;
-	v->count++;
-	return 0;
-}
-
-static int cmp_sym_raw(const void *a, const void *b) {
-	const struct kt_sym_raw *sa = (const struct kt_sym_raw *)a;
-	const struct kt_sym_raw *sb = (const struct kt_sym_raw *)b;
-
-	if (sa->offset != sb->offset)
-		return sa->offset < sb->offset ? -1 : 1;
-	if (sa->prio != sb->prio)
-		return sa->prio < sb->prio ? -1 : 1;
-	if (sa->size != sb->size)
-		return sa->size > sb->size ? -1 : 1;
-	return strcmp(sa->name, sb->name);
-}
-
-static int read_min_load_vaddr(int fd, const struct kt_sym_elf64_ehdr *eh,
-	uint64_t *out_min) {
-	uint64_t min_va = UINT64_MAX;
-	int found = 0;
-
-	if (eh->e_phentsize < sizeof(struct kt_sym_elf64_phdr) || eh->e_phnum == 0) {
-		*out_min = 0;
-		return 0;
-	}
-	for (uint16_t i = 0; i < eh->e_phnum; i++) {
-		struct kt_sym_elf64_phdr ph;
-		uint64_t off = eh->e_phoff + (uint64_t)i * eh->e_phentsize;
-		if (pread_exact(fd, &ph, sizeof(ph), off) != 0)
-			return -EIO;
-		if (ph.p_type == KT_ELF_PT_LOAD_SYM) {
-			uint64_t aligned = ph.p_vaddr & ~0xFFFULL;
-			if (!found || aligned < min_va) {
-				min_va = aligned;
-				found = 1;
-			}
-		}
-	}
-	*out_min = found ? min_va : 0;
-	return 0;
-}
-
-static int collect_sym_section(int fd, const struct kt_sym_elf64_shdr *sym_sh,
-	const struct kt_sym_elf64_shdr *str_sh, uint64_t min_vaddr,
-	uint32_t prio, struct kt_sym_vec *vec) {
-	if (sym_sh->sh_entsize != sizeof(struct kt_sym_elf64_sym))
-		return 0;
-	if (sym_sh->sh_size == 0 || sym_sh->sh_size > KT_KSYM_MAX_SYMTAB_BYTES)
-		return 0;
-	if (str_sh->sh_size == 0 || str_sh->sh_size > KT_KSYM_MAX_STRTAB_BYTES)
-		return 0;
-
-	uint32_t sym_count = (uint32_t)(sym_sh->sh_size / sizeof(struct kt_sym_elf64_sym));
-	struct kt_sym_elf64_sym *syms = (struct kt_sym_elf64_sym *)malloc((size_t)sym_sh->sh_size);
-	char *strs = (char *)malloc((size_t)str_sh->sh_size + 1u);
-	if (!syms || !strs) {
-		free(syms);
-		free(strs);
-		return -ENOMEM;
-	}
-
-	int rc = pread_exact(fd, syms, (size_t)sym_sh->sh_size, sym_sh->sh_offset);
-	if (rc == 0)
-		rc = pread_exact(fd, strs, (size_t)str_sh->sh_size, str_sh->sh_offset);
-	if (rc != 0) {
-		free(syms);
-		free(strs);
-		return rc;
-	}
-	strs[str_sh->sh_size] = '\0';
-
-	for (uint32_t i = 0; i < sym_count; i++) {
-		uint8_t stype = syms[i].st_info & 0x0Fu;
-		if (stype != KT_ELF_STT_FUNC && stype != KT_ELF_STT_GNU_IFUNC)
-			continue;
-		if (syms[i].st_shndx == 0 || syms[i].st_value < min_vaddr)
-			continue;
-		uint64_t rel = syms[i].st_value - min_vaddr;
-		if (rel > 0xFFFFFFFFULL || syms[i].st_name >= str_sh->sh_size)
-			continue;
-		const char *name = strs + syms[i].st_name;
-		if (!name[0])
-			continue;
-		uint32_t sz = syms[i].st_size > 0xFFFFFFFFULL ?
-			0xFFFFFFFFu : (uint32_t)syms[i].st_size;
-		rc = sym_vec_push(vec, (uint32_t)rel, sz, prio, name);
-		if (rc != 0)
-			break;
-	}
-
-	free(syms);
-	free(strs);
-	return rc;
-}
-
-static int build_ksym_blob(const char *so_path, const char *so_name,
-	const struct stat *st, uint8_t **out_buf, size_t *out_len) {
-	int fd = open(so_path, O_RDONLY);
-	if (fd < 0)
-		return -errno;
-
-	struct kt_sym_elf64_ehdr eh;
-	int rc = pread_exact(fd, &eh, sizeof(eh), 0);
-	if (rc != 0) {
-		close(fd);
-		return rc;
-	}
-	if (memcmp(eh.e_ident, "\x7f""ELF", 4) != 0 ||
-	    eh.e_ident[4] != 2 || eh.e_ident[5] != 1 ||
-	    eh.e_machine != KT_ELF_EM_AARCH64) {
-		close(fd);
-		return -EINVAL;
-	}
-	if (eh.e_shoff == 0 || eh.e_shnum == 0 ||
-	    eh.e_shentsize < sizeof(struct kt_sym_elf64_shdr)) {
-		close(fd);
-		return -ENOENT;
-	}
-
-	uint64_t min_vaddr = 0;
-	rc = read_min_load_vaddr(fd, &eh, &min_vaddr);
-	if (rc != 0) {
-		close(fd);
-		return rc;
-	}
-
-	struct kt_sym_elf64_shdr *shdrs = (struct kt_sym_elf64_shdr *)calloc(
-		eh.e_shnum, sizeof(*shdrs));
-	if (!shdrs) {
-		close(fd);
-		return -ENOMEM;
-	}
-	for (uint16_t i = 0; i < eh.e_shnum; i++) {
-		uint64_t off = eh.e_shoff + (uint64_t)i * eh.e_shentsize;
-		rc = pread_exact(fd, &shdrs[i], sizeof(shdrs[i]), off);
-		if (rc != 0) {
-			free(shdrs);
-			close(fd);
-			return rc;
-		}
-	}
-
-	struct kt_sym_vec vec;
-	memset(&vec, 0, sizeof(vec));
-
-	for (uint16_t i = 0; i < eh.e_shnum; i++) {
-		uint32_t t = shdrs[i].sh_type;
-		if ((t == KT_ELF_SHT_SYMTAB || t == KT_ELF_SHT_DYNSYM) &&
-		    shdrs[i].sh_link < eh.e_shnum) {
-			uint32_t prio = (t == KT_ELF_SHT_SYMTAB) ? 0u : 1u;
-			rc = collect_sym_section(fd, &shdrs[i], &shdrs[shdrs[i].sh_link],
-				min_vaddr, prio, &vec);
-			if (rc != 0)
-				break;
-		}
-	}
-	free(shdrs);
-	close(fd);
-
-	if (rc != 0) {
-		sym_vec_free(&vec);
-		return rc;
-	}
-	if (vec.count == 0) {
-		sym_vec_free(&vec);
-		return -ENOENT;
-	}
-
-	qsort(vec.items, vec.count, sizeof(vec.items[0]), cmp_sym_raw);
-
-	uint32_t unique_count = 0;
-	size_t strtab_size = 0;
-	for (uint32_t i = 0; i < vec.count; i++) {
-		if (unique_count > 0 && vec.items[i].offset == vec.items[unique_count - 1u].offset) {
-			free(vec.items[i].name);
-			continue;
-		}
-		if (unique_count != i)
-			vec.items[unique_count] = vec.items[i];
-		strtab_size += strlen(vec.items[unique_count].name) + 1u;
-		unique_count++;
-	}
-	vec.count = unique_count;
-
-	size_t entries_bytes = (size_t)unique_count * sizeof(struct kt_ksym_entry);
-	size_t total_len = sizeof(struct kt_ksym_header) + entries_bytes + strtab_size;
-	uint8_t *blob = (uint8_t *)calloc(1u, total_len);
-	if (!blob) {
-		sym_vec_free(&vec);
-		return -ENOMEM;
-	}
-
-	struct kt_ksym_header *hdr = (struct kt_ksym_header *)blob;
-	hdr->magic = KT_KSYM_MAGIC;
-	hdr->version = KT_KSYM_VERSION;
-	hdr->src_size = (uint64_t)st->st_size;
-	hdr->src_mtime = (int64_t)st->st_mtime;
-	hdr->sym_count = unique_count;
-	hdr->strtab_size = (uint32_t)strtab_size;
-	snprintf(hdr->so_name, sizeof(hdr->so_name), "%s", so_name);
-
-	struct kt_ksym_entry *entries = (struct kt_ksym_entry *)(blob + sizeof(*hdr));
-	char *str_out = (char *)(blob + sizeof(*hdr) + entries_bytes);
-	uint32_t str_pos = 0;
-
-	for (uint32_t i = 0; i < unique_count; i++) {
-		size_t nlen = strlen(vec.items[i].name) + 1u;
-		entries[i].offset = vec.items[i].offset;
-		entries[i].size = vec.items[i].size;
-		entries[i].name_off = str_pos;
-		entries[i].flags = 0;
-		memcpy(str_out + str_pos, vec.items[i].name, nlen);
-		str_pos += (uint32_t)nlen;
-	}
-
-	sym_vec_free(&vec);
-	*out_buf = blob;
-	*out_len = total_len;
-	return 0;
-}
-
 static int load_cached_ksym(const char *cache_path, const struct stat *src_st,
 	uint8_t **out_buf, size_t *out_len) {
 	int fd = open(cache_path, O_RDONLY);
@@ -396,6 +149,278 @@ static void save_cached_ksym(const char *sym_dir, const char *cache_path,
 		close(fd);
 		unlink(tmp_path);
 	}
+}
+
+static void sym_vec_free(struct kt_sym_vec *v) {
+	if (!v)
+		return;
+	for (uint32_t i = 0; i < v->count; i++)
+		free(v->items[i].name);
+	free(v->items);
+	v->items = NULL;
+	v->count = 0;
+	v->cap = 0;
+}
+
+static int sym_vec_push(struct kt_sym_vec *v, uint32_t offset, uint32_t size,
+	uint32_t prio, const char *name) {
+	size_t bytes = strlen(name) + 1u;
+	if (bytes > KT_KSYM_MAX_STRTAB_BYTES - v->name_bytes ||
+	    v->count >= KT_KSYM_MAX_SYMTAB_BYTES / sizeof(struct kt_sym_raw))
+		return -EFBIG;
+	if (v->count >= v->cap) {
+		uint32_t next_cap = v->cap ? v->cap * 2u : 1024u;
+		struct kt_sym_raw *next = (struct kt_sym_raw *)realloc(
+			v->items, (size_t)next_cap * sizeof(*next));
+		if (!next)
+			return -ENOMEM;
+		v->items = next;
+		v->cap = next_cap;
+	}
+	char *dup = strdup(name);
+	if (!dup)
+		return -ENOMEM;
+	v->items[v->count].offset = offset;
+	v->items[v->count].size = size;
+	v->items[v->count].prio = prio;
+	v->items[v->count].name = dup;
+	v->count++;
+	v->name_bytes += bytes;
+	return 0;
+}
+
+static int cmp_sym_raw(const void *a, const void *b) {
+	const struct kt_sym_raw *sa = (const struct kt_sym_raw *)a;
+	const struct kt_sym_raw *sb = (const struct kt_sym_raw *)b;
+
+	if (sa->offset != sb->offset)
+		return sa->offset < sb->offset ? -1 : 1;
+	if (sa->prio != sb->prio)
+		return sa->prio < sb->prio ? -1 : 1;
+	if (sa->size != sb->size)
+		return sa->size > sb->size ? -1 : 1;
+	return strcmp(sa->name, sb->name);
+}
+
+static const uint8_t *slice(struct kt_sym_image image, uint64_t off, uint64_t len) {
+	if (off > image.size || len > image.size - off)
+		return NULL;
+	return image.data + off;
+}
+
+static uint64_t min_load_vaddr(struct kt_sym_image image, const Elf64_Ehdr *eh) {
+	uint64_t min_va = UINT64_MAX;
+	if (eh->e_phentsize < sizeof(Elf64_Phdr) ||
+	    !slice(image, eh->e_phoff, (uint64_t)eh->e_phnum * eh->e_phentsize))
+		return 0;
+	for (uint16_t i = 0; i < eh->e_phnum; i++) {
+		Elf64_Phdr ph;
+		memcpy(&ph, image.data + eh->e_phoff + (size_t)i * eh->e_phentsize, sizeof(ph));
+		if (ph.p_type == PT_LOAD && ph.p_vaddr < min_va)
+			min_va = ph.p_vaddr & ~0xfffULL;
+	}
+	return min_va == UINT64_MAX ? 0 : min_va;
+}
+
+static const char *string_at(const uint8_t *strs, size_t size, uint32_t off) {
+	if (!strs || off >= size || !strs[off] || !memchr(strs + off, 0, size - off))
+		return NULL;
+	return (const char *)strs + off;
+}
+
+static int collect_section(struct kt_sym_image image, const Elf64_Shdr *sh,
+	const Elf64_Shdr *str, uint64_t base, uint32_t prio, struct kt_sym_vec *vec) {
+	if (sh->sh_entsize != sizeof(Elf64_Sym) ||
+	    sh->sh_size > KT_KSYM_MAX_SYMTAB_BYTES || str->sh_size > KT_KSYM_MAX_STRTAB_BYTES)
+		return 0;
+	const uint8_t *syms = slice(image, sh->sh_offset, sh->sh_size);
+	const uint8_t *strs = slice(image, str->sh_offset, str->sh_size);
+	if (!syms || !strs)
+		return 0;
+
+	for (size_t i = 0; i + sizeof(Elf64_Sym) <= sh->sh_size; i += sh->sh_entsize) {
+		Elf64_Sym sym;
+		memcpy(&sym, syms + i, sizeof(sym));
+		uint8_t type = ELF64_ST_TYPE(sym.st_info);
+		if ((type != STT_FUNC && type != STT_GNU_IFUNC) ||
+		    sym.st_shndx == SHN_UNDEF || sym.st_value < base || sym.st_value - base > UINT32_MAX)
+			continue;
+		const char *name = string_at(strs, str->sh_size, sym.st_name);
+		if (!name)
+			continue;
+		uint32_t size = sym.st_size > UINT32_MAX ? UINT32_MAX : (uint32_t)sym.st_size;
+		int rc = sym_vec_push(vec, (uint32_t)(sym.st_value - base), size, prio, name);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
+
+static void init_crc(void) {
+	xz_crc32_init();
+	xz_crc64_init();
+}
+
+static uint8_t *decode_debug(struct kt_sym_image image, const Elf64_Shdr *sh,
+	size_t *size) {
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	struct xz_buf buf = { .in = slice(image, sh->sh_offset, sh->sh_size), .in_size = sh->sh_size };
+	if (!buf.in || !buf.in_size || buf.in_size > KT_KSYM_MAX_DEBUG_BYTES)
+		return NULL;
+	pthread_once(&once, init_crc);
+	struct xz_dec *decoder = xz_dec_init(XZ_DYNALLOC, KT_KSYM_MAX_DEBUG_BYTES);
+	if (!decoder)
+		return NULL;
+	for (size_t cap = 256u << 10; cap <= KT_KSYM_MAX_DEBUG_BYTES; cap *= 2) {
+		uint8_t *out = realloc(buf.out, cap);
+		if (!out)
+			break;
+		buf.out = out;
+		buf.out_size = cap;
+		enum xz_ret rc = xz_dec_run(decoder, &buf);
+		if (rc == XZ_STREAM_END && buf.in_pos == buf.in_size) {
+			xz_dec_end(decoder);
+			*size = buf.out_pos;
+			return out;
+		}
+		if (rc != XZ_OK || buf.out_pos != cap)
+			break;
+	}
+	xz_dec_end(decoder);
+	free(buf.out);
+	return NULL;
+}
+
+static int collect_elf(struct kt_sym_image image, struct kt_sym_vec *vec, const uint64_t *outer_base) {
+	Elf64_Ehdr eh;
+	if (image.size < sizeof(eh))
+		return -EINVAL;
+	memcpy(&eh, image.data, sizeof(eh));
+	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+	    eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+	    eh.e_machine != EM_AARCH64)
+		return -EINVAL;
+	if (!eh.e_shoff || !eh.e_shnum || eh.e_shentsize < sizeof(Elf64_Shdr) ||
+	    !slice(image, eh.e_shoff, (uint64_t)eh.e_shnum * eh.e_shentsize))
+		return -ENOENT;
+
+	uint64_t base = outer_base ? *outer_base : min_load_vaddr(image, &eh);
+	Elf64_Shdr *sections = calloc(eh.e_shnum, sizeof(*sections));
+	if (!sections)
+		return -ENOMEM;
+	for (uint16_t i = 0; i < eh.e_shnum; i++)
+		memcpy(&sections[i], image.data + eh.e_shoff + (size_t)i * eh.e_shentsize, sizeof(*sections));
+
+	int rc = 0;
+	for (uint16_t i = 0; i < eh.e_shnum; i++) {
+		const Elf64_Shdr *sh = &sections[i];
+		if ((sh->sh_type != SHT_SYMTAB && sh->sh_type != SHT_DYNSYM) ||
+		    sh->sh_link >= eh.e_shnum)
+			continue;
+		uint32_t prio = (outer_base ? KT_KSYM_DEBUG_PRIO : 0) + (sh->sh_type == SHT_DYNSYM);
+		rc = collect_section(image, sh, &sections[sh->sh_link], base, prio, vec);
+		if (rc)
+			break;
+	}
+	if (!rc && !outer_base && eh.e_shstrndx < eh.e_shnum) {
+		const Elf64_Shdr *str = &sections[eh.e_shstrndx];
+		const uint8_t *names = slice(image, str->sh_offset, str->sh_size);
+		for (uint16_t i = 0; i < eh.e_shnum; i++) {
+			const char *name = string_at(names, str->sh_size, sections[i].sh_name);
+			if (!name || strcmp(name, ".gnu_debugdata"))
+				continue;
+			size_t len = 0;
+			uint8_t *debug = decode_debug(image, &sections[i], &len);
+			if (debug) {
+				uint32_t before = vec->count;
+				if (collect_elf((struct kt_sym_image){ debug, len }, vec, &base)) {
+					while (vec->count > before)
+						free(vec->items[--vec->count].name);
+				}
+				free(debug);
+			}
+			break;
+		}
+	}
+	free(sections);
+	return rc;
+}
+
+static int build_ksym_blob(const char *so_path, const char *so_name,
+	const struct stat *st, uint8_t **out_buf, size_t *out_len) {
+	if (!S_ISREG(st->st_mode) || st->st_size <= 0)
+		return -EINVAL;
+	int fd = open(so_path, O_RDONLY);
+	if (fd < 0)
+		return -errno;
+	void *data = mmap(NULL, st->st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	int rc = data == MAP_FAILED ? -errno : 0;
+	close(fd);
+	if (rc)
+		return rc;
+	struct kt_sym_vec vec = {0};
+	rc = collect_elf((struct kt_sym_image){ data, st->st_size }, &vec, NULL);
+	munmap(data, st->st_size);
+	if (rc != 0) {
+		sym_vec_free(&vec);
+		return rc;
+	}
+	if (vec.count == 0) {
+		sym_vec_free(&vec);
+		return -ENOENT;
+	}
+
+	qsort(vec.items, vec.count, sizeof(vec.items[0]), cmp_sym_raw);
+
+	uint32_t unique_count = 0;
+	size_t strtab_size = 0;
+	for (uint32_t i = 0; i < vec.count; i++) {
+		if (unique_count > 0 && vec.items[i].offset == vec.items[unique_count - 1u].offset) {
+			free(vec.items[i].name);
+			continue;
+		}
+		if (unique_count != i)
+			vec.items[unique_count] = vec.items[i];
+		strtab_size += strlen(vec.items[unique_count].name) + 1u;
+		unique_count++;
+	}
+	vec.count = unique_count;
+
+	size_t entries_bytes = (size_t)unique_count * sizeof(struct kt_ksym_entry);
+	size_t total_len = sizeof(struct kt_ksym_header) + entries_bytes + strtab_size;
+	uint8_t *blob = (uint8_t *)calloc(1u, total_len);
+	if (!blob) {
+		sym_vec_free(&vec);
+		return -ENOMEM;
+	}
+
+	struct kt_ksym_header *hdr = (struct kt_ksym_header *)blob;
+	hdr->magic = KT_KSYM_MAGIC;
+	hdr->version = KT_KSYM_VERSION;
+	hdr->src_size = (uint64_t)st->st_size;
+	hdr->src_mtime = (int64_t)st->st_mtime;
+	hdr->sym_count = unique_count;
+	hdr->strtab_size = (uint32_t)strtab_size;
+	snprintf(hdr->so_name, sizeof(hdr->so_name), "%s", so_name);
+
+	struct kt_ksym_entry *entries = (struct kt_ksym_entry *)(blob + sizeof(*hdr));
+	char *str_out = (char *)(blob + sizeof(*hdr) + entries_bytes);
+	uint32_t str_pos = 0;
+
+	for (uint32_t i = 0; i < unique_count; i++) {
+		size_t nlen = strlen(vec.items[i].name) + 1u;
+		entries[i].offset = vec.items[i].offset;
+		entries[i].size = vec.items[i].size;
+		entries[i].name_off = str_pos;
+		entries[i].flags = vec.items[i].prio >= KT_KSYM_DEBUG_PRIO ? KT_KSYM_DEBUG : 0;
+		memcpy(str_out + str_pos, vec.items[i].name, nlen);
+		str_pos += (uint32_t)nlen;
+	}
+
+	sym_vec_free(&vec);
+	*out_buf = blob;
+	*out_len = total_len;
+	return 0;
 }
 
 int kt_symbols_default_dir(char *out, size_t out_size) {
@@ -481,7 +506,7 @@ int kt_symbols_ensure(const char *sym_dir, const char *so_path,
 	if (stat(so_path, &st) != 0)
 		return -errno;
 
-	snprintf(cache_path, sizeof(cache_path), "%s/%s.ksym", sym_dir, so_name);
+	snprintf(cache_path, sizeof(cache_path), "%s/%s.v2.ksym", sym_dir, so_name);
 	if (load_cached_ksym(cache_path, &st, out_buf, out_len) == 0)
 		return 0;
 
@@ -514,7 +539,8 @@ int kt_symbols_lookup(const uint8_t *blob, size_t len,
 	strtab = (const char *)(blob + strtab_off);
 	for (i = 0; i < hdr->sym_count; i++) {
 		uint32_t noff = entries[i].name_off;
-		if (noff < hdr->strtab_size && strcmp(strtab + noff, sym_name) == 0) {
+		if (!(entries[i].flags & KT_KSYM_DEBUG) && noff < hdr->strtab_size &&
+		    strcmp(strtab + noff, sym_name) == 0) {
 			*out_off = entries[i].offset;
 			return 0;
 		}

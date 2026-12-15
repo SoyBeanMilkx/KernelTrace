@@ -6,6 +6,7 @@
 #define KT_ATOMIC_SCAN_MAX 16u
 #define KT_ARM64_UC_SP_OFF 0x1B0u
 #define KT_ARM64_UC_PC_OFF 0x1B8u
+#define KT_ARM64_VEC_OP0_MASK 0xC0C5u
 
 static inline int arm64_is_load_exclusive(uint32_t insn) {
 	return (insn & 0x3FC00000u) == 0x08400000u;
@@ -36,6 +37,10 @@ static inline uint64_t arm64_indirect_call_target(uint32_t insn,
 		return rn < 31u ? regs[rn] : 0ULL;
 	}
 	return 0ULL;
+}
+
+static inline int arm64_may_touch_vec(uint32_t insn) {
+	return (int)((KT_ARM64_VEC_OP0_MASK >> ((insn >> 25) & 0xfu)) & 1u);
 }
 
 int arm64_scan_atomic_exits(uint64_t pc, uint64_t *exit_a, uint64_t *exit_b);

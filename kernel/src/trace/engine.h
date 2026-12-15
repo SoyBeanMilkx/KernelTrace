@@ -66,8 +66,10 @@ int engine_single_step(struct pt_regs *regs);
 int engine_breakpoint(struct pt_regs *regs);
 void engine_on_schedule(void);
 void engine_arm_current(uint64_t entry_pc, int32_t tid);
+void engine_begin_drain_stop(void);
 void engine_wait_bp_idle(uint32_t max_wait_ms);
 void engine_get_status(struct ktrace_status_rsp *out);
+uint32_t engine_active_threads(void);
 uint64_t engine_total_steps(void);
 
 #endif

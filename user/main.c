@@ -59,6 +59,16 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 
+	if (strcmp(argv[1], "drain-stop") == 0) {
+		int rc = kt_client_drain_stop();
+		if (rc != 0) {
+			fprintf(stderr, "drain-stop failed: %d\n", rc);
+			return 1;
+		}
+		printf("draining\n");
+		return 0;
+	}
+
 	if (strcmp(argv[1], "unload-prep") == 0) {
 		int rc = kt_client_prepare_unload();
 		if (rc != 0) {

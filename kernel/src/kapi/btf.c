@@ -97,7 +97,8 @@ static const struct kt_btf_type *find_named_struct(const struct kt_btf_ctx *ctx,
 
 static int find_member_in_type(const struct kt_btf_ctx *ctx,
 	const struct kt_btf_type *type, const char *field_name,
-	uint32_t base_offset, uint32_t depth, int32_t *out_offset) {
+	uint32_t base_offset, uint32_t depth, int32_t *out_offset,
+	uint32_t *out_type_id) {
 	const struct kt_btf_native_member *members;
 	uint32_t vlen;
 	uint32_t i;
@@ -121,6 +122,8 @@ static int find_member_in_type(const struct kt_btf_ctx *ctx,
 
 		if (name && strcmp(name, field_name) == 0) {
 			*out_offset = (int32_t)(base_offset + bits / 8u);
+			if (out_type_id)
+				*out_type_id = members[i].type;
 			return 0;
 		}
 
@@ -132,7 +135,7 @@ static int find_member_in_type(const struct kt_btf_ctx *ctx,
 				if (sub_kind == KT_BTF_STRUCT || sub_kind == KT_BTF_UNION) {
 					if (find_member_in_type(ctx, sub, field_name,
 						base_offset + bits / 8u, depth + 1,
-						out_offset) == 0)
+						out_offset, out_type_id) == 0)
 						return 0;
 				}
 			}
@@ -220,5 +223,44 @@ int kapi_btf_field_offset(const struct kt_btf_ctx *ctx,
 	if (!type)
 		return -ENOENT;
 
-	return find_member_in_type(ctx, type, field_name, 0, 0, out_offset);
+	return find_member_in_type(ctx, type, field_name, 0, 0, out_offset, 0);
+}
+
+int kapi_btf_field_path(const struct kt_btf_ctx *ctx,
+	const char *struct_name, const char *const *fields,
+	uint32_t field_count, int32_t *out_offset) {
+	const struct kt_btf_type *type;
+	int32_t total = 0;
+	uint32_t i;
+
+	if (!ctx || !ctx->ready || !struct_name || !fields || !field_count || !out_offset)
+		return -EINVAL;
+
+	type = find_named_struct(ctx, struct_name);
+	if (!type)
+		return -ENOENT;
+
+	for (i = 0; i < field_count; i++) {
+		int32_t step_off = 0;
+		uint32_t next_id = 0;
+		uint32_t kind;
+
+		if (!fields[i])
+			return -EINVAL;
+		if (find_member_in_type(ctx, type, fields[i], 0, 0, &step_off, &next_id) != 0)
+			return -ENOENT;
+		total += step_off;
+		if (i + 1u < field_count) {
+			next_id = resolve_type_id(ctx, next_id);
+			type = type_by_id(ctx, next_id);
+			if (!type)
+				return -ENOENT;
+			kind = KT_BTF_KIND(type->info);
+			if (kind != KT_BTF_STRUCT && kind != KT_BTF_UNION)
+				return -ENOENT;
+		}
+	}
+
+	*out_offset = total;
+	return 0;
 }

@@ -14,25 +14,26 @@ void kt_print_usage(const char *prog) {
 		"  %s ping\n"
 		"  %s status\n"
 		"  %s stop\n"
+		"  %s drain-stop\n"
 		"  %s unload-prep\n"
 		"  %s sym-init\n"
 		"  %s trace <pid> <so_name> [--entry <hex_off>] [--entry-va <hex_va>]\n"
-		"        [--no-follow] [--module] [--range <start_hex>-<end_hex>] [--once]\n"
+		"        [--no-follow] [--module] [--range <start_hex>-<end_hex>] [--once|--count <N>]\n"
 		"        [--no-snap] [--snap-raw] [--snap-cap <bytes>]\n"
 		"        [--snap-fn <lib!sym:enter|exit|both:ptr:len[:max]>]\n"
 		"        [--no-syms] [--no-lossless] [--pin-big] [--buf-mb <MB>]\n"
 		"        [--max-steps <N>] [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n"
 		"  %s trace --pkg <package> <so_name> [--entry <hex_off>] [--no-follow] [--module]\n"
-		"        [--launch] [--once] [--no-snap] [--snap-raw] [--snap-cap <bytes>]\n"
+		"        [--launch] [--once|--count <N>] [--no-snap] [--snap-raw] [--snap-cap <bytes>]\n"
 		"        [--snap-fn <spec>] [--no-syms] [--no-lossless] [--pin-big]\n"
 		"        [--so-path <path>] [--buf-mb <MB>] [--max-steps <N>]\n"
 		"        [--loop-limit <N>] [--duration <sec>] [--out <file.ktr>]\n"
 		"  %s trace --uid <uid> <so_name> [--so-path <path>] [--entry <hex_off>]\n"
-		"        [--no-follow] [--module] [--once] [--no-snap] [--snap-raw]\n"
+		"        [--no-follow] [--module] [--once|--count <N>] [--no-snap] [--snap-raw]\n"
 		"        [--snap-cap <bytes>] [--snap-fn <spec>] [--no-syms] [--no-lossless]\n"
 		"        [--pin-big] [--buf-mb <MB>] [--max-steps <N>] [--loop-limit <N>]\n"
 		"        [--duration <sec>] [--out <file.ktr>]\n",
-		prog, prog, prog, prog, prog, prog, prog, prog);
+		prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 static int number(const char *s, int base, uint64_t limit, uint64_t *out, char **end) {
@@ -271,6 +272,10 @@ int kt_parse_options(int argc, char **argv, struct kt_options *o) {
 				o->buf_mb = (uint32_t)value;
 			} else if (!strcmp(arg, "--loop-limit")) {
 				o->loop_limit = (uint32_t)value;
+			} else if (!strcmp(arg, "--count")) {
+				if (!value || o->max_calls)
+					return invalid(arg);
+				o->max_calls = (uint32_t)value;
 			} else if (!strcmp(arg, "--duration")) {
 				o->duration_ms = value * 1000;
 			} else {
@@ -293,6 +298,9 @@ int kt_parse_options(int argc, char **argv, struct kt_options *o) {
 		return invalid("--entry");
 	if ((o->flags & KTRACE_CFG_NO_FOLLOW) && (!o->has_entry || (o->flags & KTRACE_CFG_MODULE_MODE)))
 		return invalid("--no-follow");
+	if (o->max_calls && ((o->flags & KTRACE_CFG_ONCE) || !o->has_entry ||
+	    (o->flags & KTRACE_CFG_MODULE_MODE)))
+		return invalid("--count");
 	if ((o->flags & KTRACE_CFG_NO_SNAP) &&
 	    ((o->flags & KTRACE_CFG_SNAP_RAW) || o->snap_cap || o->snap_spec_count))
 		return invalid("--no-snap");

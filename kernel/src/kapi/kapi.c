@@ -90,8 +90,17 @@ int kapi_init(void) {
 	g_kapi.pid_offset = task_struct_offset.pid_offset;
 	g_kapi.tgid_offset = task_struct_offset.tgid_offset;
 	g_kapi.file_fpath_offset = -1;
+	g_kapi.ti_flags_offset = 0;
+	g_kapi.fpsimd_offset = -1;
 
 	if (kapi_btf_init(&g_kapi.btf) == 0) {
+		static const char *const fp_uw_path[] = {
+			"thread", "uw", "fpsimd_state", "vregs"
+		};
+		static const char *const fp_flat_path[] = {
+			"thread", "fpsimd_state", "vregs"
+		};
+
 		if (g_kapi.pid_offset < 0)
 			kapi_btf_field_offset(&g_kapi.btf, "task_struct", "pid",
 				&g_kapi.pid_offset);
@@ -100,6 +109,12 @@ int kapi_init(void) {
 				&g_kapi.tgid_offset);
 		kapi_btf_field_offset(&g_kapi.btf, "file", "f_path",
 			&g_kapi.file_fpath_offset);
+		kapi_btf_field_offset(&g_kapi.btf, "thread_info", "flags",
+			&g_kapi.ti_flags_offset);
+		if (kapi_btf_field_path(&g_kapi.btf, "task_struct",
+			fp_uw_path, 4u, &g_kapi.fpsimd_offset) != 0)
+			kapi_btf_field_path(&g_kapi.btf, "task_struct",
+				fp_flat_path, 3u, &g_kapi.fpsimd_offset);
 	}
 
 	int rc = resolve_symbols();
@@ -120,9 +135,10 @@ int kapi_init(void) {
 	g_kapi.cpu_count = nr_cpus;
 
 	g_kapi.ready = 1;
-	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d btf=%d cpus=%u bp=%d\n",
+	logi("kapi ready kver=0x%x pid_off=%d tgid_off=%d fp_off=%d btf=%d cpus=%u bp=%d\n",
 		g_kapi.kernel_version, g_kapi.pid_offset,
-		g_kapi.tgid_offset, g_kapi.btf.ready, g_kapi.cpu_count,
+		g_kapi.tgid_offset, g_kapi.fpsimd_offset,
+		g_kapi.btf.ready, g_kapi.cpu_count,
 		kapi_can_sleep_bp());
 	return 0;
 }

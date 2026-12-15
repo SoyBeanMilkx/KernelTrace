@@ -27,8 +27,45 @@ static void print_drops(uint64_t total, uint64_t snap) {
 		(unsigned long long)(total >= snap ? total - snap : 0), (unsigned long long)snap);
 }
 
-static void print_accounting(const struct ktrace_status_rsp *st) {
-	if (st->hdr.struct_size < sizeof(*st)) {
+static const char *qv_coverage_name(const struct ktrace_status_rsp *st,
+	uint32_t cfg_flags, int has_cfg, int incomplete) {
+	if (st->hdr.abi_minor < KTRACE_ABI_VEC_STATS_MINOR ||
+	    st->hdr.struct_size < sizeof(*st))
+		return "unknown";
+	if (has_cfg && (cfg_flags & KTRACE_CFG_NO_VEC))
+		return "disabled";
+	if (st->vec_missing)
+		return "partial";
+	if (!has_cfg || !st->total_steps || incomplete ||
+	    st->running || st->dropped_records || st->dropped_snap ||
+	    st->record_errors || st->slot_failures ||
+	    st->stop_reason == KTRACE_STOP_ERROR)
+		return "unknown";
+	return "full";
+}
+
+static void print_qv_stats(const struct ktrace_status_rsp *st, uint32_t cfg_flags,
+	int has_cfg, int incomplete) {
+	const char *cov = qv_coverage_name(st, cfg_flags, has_cfg, incomplete);
+
+	if (st->hdr.abi_minor < KTRACE_ABI_VEC_STATS_MINOR ||
+	    st->hdr.struct_size < sizeof(*st)) {
+		printf(" qv_coverage=%s qv_missing=unknown", cov);
+		return;
+	}
+	if (has_cfg && (cfg_flags & KTRACE_CFG_NO_VEC)) {
+		printf(" qv_coverage=%s qv_missing=0", cov);
+		return;
+	}
+	printf(" qv_coverage=%s qv_missing=%llu", cov,
+		(unsigned long long)st->vec_missing);
+}
+
+static void print_accounting(const struct ktrace_status_rsp *st, uint32_t cfg_flags,
+	int has_cfg, int incomplete) {
+	printf(" abi=%u.%u", st->hdr.abi_major, st->hdr.abi_minor);
+	print_qv_stats(st, cfg_flags, has_cfg, incomplete);
+	if (st->hdr.struct_size < KTRACE_STATUS_V4_SIZE) {
 		printf(" accounting=unavailable");
 		return;
 	}
@@ -36,6 +73,8 @@ static void print_accounting(const struct ktrace_status_rsp *st) {
 		reason_name(st->stop_reason), (unsigned long long)st->produced_bytes,
 		(unsigned long long)st->slot_failures, (unsigned long long)st->record_errors,
 		(unsigned long long)st->loop_breaks);
+	if (st->hdr.abi_minor >= KTRACE_ABI_SNAP_STATS_MINOR || st->snap_read_errors)
+		printf(" snap_read_errors=%u", st->snap_read_errors);
 }
 
 void kt_print_status(const struct ktrace_status_rsp *st) {
@@ -47,7 +86,7 @@ void kt_print_status(const struct ktrace_status_rsp *st) {
 	printf(" atomic_skips=%llu ext_skips=%llu kver=0x%x btf=%u",
 		(unsigned long long)st->atomic_skips, (unsigned long long)st->ext_skips,
 		st->kernel_version, st->btf_ready);
-	print_accounting(st);
+	print_accounting(st, 0, 0, 0);
 	putchar('\n');
 }
 
@@ -62,10 +101,25 @@ static void check_status(struct kt_session *s, struct kt_trailer_meta *meta,
 	meta->ext_skips = st->ext_skips;
 	if (st->running || meta->dropped_records || meta->dropped_snap)
 		s->failed = 1;
-	if (st->hdr.struct_size < sizeof(*st))
+	if (st->hdr.struct_size < KTRACE_STATUS_V4_SIZE)
 		return;
 
 	meta->result_flags |= KT_RESULT_ACCOUNTING;
+	if (st->hdr.abi_minor >= KTRACE_ABI_SNAP_STATS_MINOR)
+		meta->result_flags |= KT_RESULT_SNAP_READ_STATS;
+	if (st->snap_read_errors) {
+		meta->result_flags |= KT_RESULT_SNAP_READ_ERROR;
+		meta->snap_read_errors = st->snap_read_errors;
+	}
+	if (st->hdr.abi_minor >= KTRACE_ABI_VEC_STATS_MINOR &&
+	    st->hdr.struct_size >= sizeof(*st)) {
+		meta->result_flags |= KT_RESULT_VEC_STATS;
+		meta->vec_missing = st->vec_missing;
+		if (st->vec_missing) {
+			meta->result_flags |= KT_RESULT_VEC_MISSING;
+			s->failed = 1;
+		}
+	}
 	meta->produced_bytes = st->produced_bytes;
 	meta->slot_failures = st->slot_failures;
 	meta->record_errors = st->record_errors;
@@ -135,7 +189,7 @@ int kt_finish(struct kt_session *s, const struct kt_options *o) {
 		(unsigned long long)s->max_gap_ms, stats.maps_bytes, stats.sym_libs, stats.syms_bytes,
 		(unsigned long long)s->received);
 	if (meta.result_flags & KT_RESULT_STATUS)
-		print_accounting(&st);
+		print_accounting(&st, s->cfg.cfg_flags, 1, rc || s->failed);
 	if (s->flags & KT_RESULT_DURATION)
 		printf(" stop=duration");
 	if (s->flags & KT_RESULT_SIGNAL)

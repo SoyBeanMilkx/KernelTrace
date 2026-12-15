@@ -11,6 +11,8 @@ _Static_assert(__builtin_offsetof(struct kt_cpu_ring, write_pos) == 8 &&
 	__builtin_offsetof(struct kt_cpu_ring, read_pos) == 64 &&
 	sizeof(struct kt_cpu_ring) == 128, "ring cursor cache-line layout");
 static uint64_t g_record_errors;
+static uint32_t g_snap_read_errors;
+static uint64_t g_vec_missing;
 static uint32_t g_ring_count;
 static uint32_t g_drain_busy;
 static uint32_t g_ring_ready;
@@ -99,6 +101,8 @@ int ring_init(void) {
 	g_ring_ready = 0;
 	g_drain_cursor = 0;
 	__atomic_store_n(&g_record_errors, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_snap_read_errors, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_vec_missing, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_last_drain_ts, kapi_timestamp(), __ATOMIC_RELEASE);
 
@@ -154,6 +158,8 @@ int ring_reset(void) {
 
 	g_drain_cursor = 0;
 	__atomic_store_n(&g_record_errors, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_snap_read_errors, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&g_vec_missing, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_backpressure_paused, 0u, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_last_drain_ts, kapi_timestamp(), __ATOMIC_RELEASE);
 	for (i = 0; i < KT_MAX_CPU_MAP; i++) {
@@ -231,6 +237,25 @@ int ring_try_push_irqoff(uint16_t cpu, const struct ktrace_record_hdr *hdr,
 	return 0;
 }
 
+int ring_check_space_irqoff(uint16_t cpu, uint32_t need_bytes) {
+	struct kt_cpu_ring *r;
+	uint64_t w;
+	uint64_t rd;
+
+	if (!__atomic_load_n(&g_ring_ready, __ATOMIC_ACQUIRE) || cpu >= KT_MAX_CPU_MAP)
+		return -ENODEV;
+	r = &g_rings[cpu];
+	if (!r->data)
+		return -ENODEV;
+	w = __atomic_load_n(&r->write_pos, __ATOMIC_RELAXED);
+	rd = r->cached_read_pos;
+	if (r->ring_bytes - (w - rd) >= need_bytes)
+		return 0;
+	rd = __atomic_load_n(&r->read_pos, __ATOMIC_ACQUIRE);
+	r->cached_read_pos = rd;
+	return r->ring_bytes - (w - rd) >= need_bytes ? 0 : -ENOSPC;
+}
+
 int ring_has_headroom_irqoff(uint16_t cpu, uint32_t need_bytes, uint32_t reserve_shift) {
 	struct kt_cpu_ring *r;
 	uint64_t w;
@@ -303,6 +328,18 @@ int ring_drain_stalled(uint64_t max_stall_ms) {
 	max_ticks = (freq * max_stall_ms) / 1000ULL;
 	last = __atomic_load_n(&g_last_drain_ts, __ATOMIC_ACQUIRE);
 	return kapi_timestamp() - last >= max_ticks;
+}
+
+void ring_account_snap_read_error(void) {
+	uint32_t count = __atomic_load_n(&g_snap_read_errors, __ATOMIC_RELAXED);
+
+	while (count != (uint32_t)-1 && !__atomic_compare_exchange_n(&g_snap_read_errors,
+		&count, count + 1u, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		;
+}
+
+void ring_account_vec_missing(void) {
+	__atomic_add_fetch(&g_vec_missing, 1, __ATOMIC_RELAXED);
 }
 
 void ring_account_drop_irqoff(uint16_t cpu, uint16_t flags) {
@@ -483,6 +520,8 @@ void ring_get_status(struct ktrace_status_rsp *out) {
 
 	out->dropped_records = ring_dropped_total();
 	out->record_errors = __atomic_load_n(&g_record_errors, __ATOMIC_RELAXED);
+	out->snap_read_errors = __atomic_load_n(&g_snap_read_errors, __ATOMIC_RELAXED);
+	out->vec_missing = __atomic_load_n(&g_vec_missing, __ATOMIC_RELAXED);
 	out->dropped_snap = 0;
 	out->produced_bytes = 0;
 	for (i = 0; i < g_ring_count; i++) {
