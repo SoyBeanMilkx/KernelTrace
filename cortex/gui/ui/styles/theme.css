@@ -179,8 +179,7 @@ button:disabled { opacity: .55; }
 .data-row:hover, .string-result:hover { background: var(--color-subtle); }
 .data-row[data-context-target] { background: var(--color-hover); }
 .data-row[data-selected="true"], .string-result[aria-pressed="true"] {
-	background: var(--color-chosen);
-	box-shadow: inset 3px 0 var(--color-accent);
+	background: linear-gradient(var(--color-accent) 0 0) left / 3px 100% no-repeat var(--color-chosen);
 }
 .surface-dialog, .memory-regions {
 	border: 0;
