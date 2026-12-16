@@ -1,8 +1,5 @@
 use super::*;
-use spec::{Kind, Shape, in_set, kind};
-
-const COMMON: &str =
-	"format max_bytes timeout_ms cursor page_size limit fields text_offset text_length other use_other so symbol_source symbol_map metrics progress prefer_atr";
+use spec::{COMMON, Kind, Shape, in_set, kind};
 
 fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 	let mut schema = match kind(cmd, key) {
@@ -13,7 +10,7 @@ fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 		Kind::Decimal(true) => json!({"$ref":"#/$defs/UInput","not":{"enum":["0",0]}}),
 		Kind::Hex(n) => {
 			let hex = json!({"type":"string","pattern":format!("^0x[0-9a-fA-F]{{1,{n}}}$")});
-			if key == "offset" { json!({"anyOf":[hex,ty("UInput")]}) } else { hex }
+			if matches!(key, "offset" | "equals") { json!({"anyOf":[hex,ty("UInput")]}) } else { hex }
 		}
 		Kind::Text if key == "command" => json!({"enum":COMMANDS.iter().map(|item|item.0).collect::<Vec<_>>()}),
 		Kind::Text if key == "reg" => {
@@ -42,6 +39,9 @@ fn option(cmd: &str, key: &str, view: &str, shape: &Shape) -> Value {
 	};
 	let default = match key {
 		"page_size" => json!(100),
+		"output" => json!("full"),
+		"range_mode" => json!("overlap"),
+		"numeric_source" => json!("any"),
 		"max_bytes" => json!(1048576),
 		"format" => json!("json"),
 		"chunk_size" | "text_length" => json!(4096),
@@ -128,7 +128,16 @@ fn constraints(cmd: &str, view: &str, shape: &Shape) -> Vec<Value> {
 				{"required":["clear"],"properties":{"clear":{"const":true}},"not":{"required":[key]}}
 			]}));
 		}
+		("strings", "dynamic") => rules.push(json!({"dependentRequired":{"expand":["group_by"]}})),
 		("memory", _) => {
+			let spans: Vec<_> = words(shape.fields).into_iter().filter(|k| {
+				!in_set(spec::BUFFER_FIELDS, k)
+			}).collect();
+			rules.push(json!({"if":{"required":["layout"],"properties":{"layout":{"const":"contiguous"}}},
+				"then":{"properties":{"format":{"not":{"const":"base64"}},"encoding":{"not":{"const":"base64"}},
+					"fields":{"not":{"contains":{"enum":spans}}}}}}));
+			rules.push(json!({"if":{"required":["fields"],"properties":{"fields":{"contains":{"const":"validity_map"}}}},
+				"then":{"properties":{"layout":{"const":"contiguous"}}}}));
 			rules.push(json!({"if":{"required":["fields"],"properties":{"fields":{"contains":{"const":"bytes_base64"}}}},
 				"then":{"properties":{"encoding":{"not":{"const":"coverage"}},"format":{"not":{"const":"coverage"}}}}}));
 			for encoding in ["hex", "ascii", "base64", "coverage"] {
@@ -166,12 +175,15 @@ fn constraints(cmd: &str, view: &str, shape: &Shape) -> Vec<Value> {
 		("search", _) => {
 			if view == "steps" {
 				rules.push(any(
-					"pc insn module offset symbol target mnemonic text event svc reg address access value byte",
+					"pc insn module offset symbol target mnemonic text event svc reg equals address access value byte",
 				));
+				rules.push(json!({"dependentRequired":{"numeric_source":["equals"]},"not":{"required":["numeric_source","reg"]}}));
+			} else {
+				rules.push(json!({"dependentRequired":{"equals":["reg"]}}));
 			}
 			rules.push(json!({"not":{"required":["byte","value"]},"dependentRequired":{
 				"offset":["module"],"pc_end":["pc"],"ignore_case":["text"],"length":["address"],
-				"equals":["reg"],"changed":["reg"],"changed_to":["reg"]
+				"changed":["reg"],"changed_to":["reg"]
 			}}));
 			rules.push(json!({"if":{"required":["reg"]},"then":{"oneOf":[
 				{"required":["equals"]},{"required":["changed_to"]},
@@ -226,7 +238,7 @@ fn alternatives(cmd: &str, batch_only: bool) -> Result<Value> {
 					"event" | "so" => "repeat",
 					"steps" | "fields" => "comma_list",
 					_ if matches!(kind(cmd, key), Kind::Flag) => "switch",
-					"offset" => "hex_or_unsigned_decimal",
+					"offset" | "equals" => "hex_or_unsigned_decimal",
 					_ if matches!(kind(cmd, key), Kind::Hex(_)) => "hex_short_or_padded",
 					_ => "value",
 				});
@@ -255,7 +267,7 @@ fn alternatives(cmd: &str, batch_only: bool) -> Result<Value> {
 		});
 		if in_set(shape.options, "tid") || cmd == "diff" {
 			let fields = words(spec::selection(cmd, view));
-			let triggers: Vec<_> = words("start end step steps inv call").into_iter()
+			let triggers: Vec<_> = words("start end step steps inv call descendant_of").into_iter()
 				.filter(|k| in_set(shape.options, k)).collect();
 			let selection = json!({"required_when_ambiguous":fields,"require_tid_for":triggers,"infer":"single_thread"});
 			cli[label]["thread_selection"] = selection.clone();
@@ -298,7 +310,8 @@ pub(super) fn args(cmd: &str) -> Result<Value> {
 		schema["x-cli"]["stdin"] = json!({
 			"format":"jsonl","item":ty("Request"),"utf8_bom":"optional_per_line","blank_lines":"ignore",
 			"input_binding":"Use the positional input or args.input on the first successful non-schema request. Bind another file after session close.",
-			"pages_per_request":1
+			"pages_per_request":1,
+			"result_file":"Startup only. A new JSONL file receives responses. Receipts use byte offsets and lengths including the newline."
 		});
 	}
 	Ok(schema)

@@ -190,7 +190,7 @@ pub(super) fn data(cmd: &str, view: &str) -> Result<Value> {
 		("memory", _) => {
 			let mut fields = json!({
 				"encoding":choice("base64 hex ascii coverage"),
-				"unit":{"const":"span"},"view":{"const":view},"address_space":choice("va module_offset"),
+				"unit":choice("span buffer"),"view":{"const":view},"address_space":choice("va module_offset"),
 				"start":ty("A"),"length":ty("U"),"segment_id":nullable(ty("U")),"at":nullable(choice("before after"))
 			});
 			if view == "trace" {
@@ -204,7 +204,7 @@ pub(super) fn data(cmd: &str, view: &str) -> Result<Value> {
 			"unit":{"const":"string"},"view":{"const":view},"encoding":{"const":"utf-8"},
 			"granularity":match view {
 				"summary" => choice("text"),
-				"dynamic" => choice("history"),
+				"dynamic" => choice("history history_group"),
 				_ => choice("static observed_readonly")
 			}
 		})),

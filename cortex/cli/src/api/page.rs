@@ -12,6 +12,7 @@ pub(super) struct Page {
 	pub next: Option<Value>,
 	pub reason: &'static str,
 	checkpoints: Vec<Checkpoint>,
+	bounds: Option<(Value, Value)>,
 }
 
 struct Checkpoint {
@@ -66,7 +67,7 @@ impl Query {
 	fn project(&self, row: &mut Value) {
 		if let Some(obj) = row.as_object_mut()
 			&& self.args.get("fields").is_some() {
-			obj.retain(|key, _| key == "unavailable" || self.wants(key) || spec::in_set(self.shape.keys, key));
+			obj.retain(|key, _| matches!(key.as_str(), "unavailable" | "validity_map" | "group_id") || self.wants(key) || spec::in_set(self.shape.keys, key));
 		}
 		if self.args.get("text_offset").is_none() && self.args.get("text_length").is_none() {
 			return;
@@ -102,6 +103,7 @@ impl Page {
 			next: None,
 			reason: "page_size",
 			checkpoints: Vec::new(),
+			bounds: None,
 		}
 	}
 
@@ -111,11 +113,23 @@ impl Page {
 	}
 
 	pub fn write_row(&mut self, q: &Query, row: &impl serde::Serialize, next: Value) -> bool {
-		if !self.rows.is_empty() {
-			self.rows.push(b',');
-		}
 		let start = q.metrics.then(std::time::Instant::now);
-		serde_json::to_writer(&mut self.rows, row).expect("Serializable row");
+		if q.output() == "summary" {
+			let mut key = serde_json::to_value(row).expect("Serializable row");
+			if let Some(fields) = key.as_object_mut() {
+				fields.retain(|k, _| spec::in_set(q.shape.keys, k));
+			}
+			if let Some((_, last)) = &mut self.bounds {
+				*last = key;
+			} else {
+				self.bounds = Some((key.clone(), key));
+			}
+		} else {
+			if !self.rows.is_empty() {
+				self.rows.push(b',');
+			}
+			serde_json::to_writer(&mut self.rows, row).expect("Serializable row");
+		}
 		if let Some(start) = start {
 			q.row_time.set(q.row_time.get() + start.elapsed());
 		}
@@ -124,6 +138,7 @@ impl Page {
 			next,
 			scanned: self.scanned,
 			state: match q.cmd.as_str() {
+				_ if q.output() == "summary" => PageState::Fixed,
 				"search" | "taint" | "references" => PageState::Data(self.data.clone()),
 				"memory" => PageState::Memory(self.warnings.clone()),
 				_ => PageState::Fixed,
@@ -174,15 +189,41 @@ impl Page {
 			"complete":token.is_none(), "has_more":token.is_some(), "next_cursor":token,
 			"stop_reason":if self.next.is_some() {self.reason} else {"end"}
 		});
-		let mut buf = serde_json::to_vec(&json!({
-			"schema_version":1,"command":q.cmd,"id":q.id,"ok":true,"source":ctx.map(Context::source),
-			"scope":scope,"data":self.data,"page":meta,"warnings":self.warnings,"error":null
-		}))?;
+		let mut response = json!({
+			"schema_version":1,"command":q.cmd,"id":q.id,"ok":true,
+			"data":self.data,"page":meta,"warnings":self.warnings
+		});
+		if q.output() == "full" {
+			response["scope"] = scope;
+			response["source"] = json!(ctx.map(Context::source));
+			response["error"] = Value::Null;
+		} else {
+			response["output"] = json!(q.output());
+			response["view"] = json!(q.s(spec::selector(&q.cmd)));
+			if q.output() == "summary" {
+				response["summary"] = json!({
+					"count":self.checkpoints.len(),
+					"first":self.bounds.as_ref().map(|v| &v.0),
+					"last":self.bounds.as_ref().map(|v| &v.1)
+				});
+			}
+		}
+		let mut buf = serde_json::to_vec(&response)?;
 		buf.pop();
 		buf.extend_from_slice(b",\"items\":[");
 		buf.extend_from_slice(&self.rows);
 		buf.extend_from_slice(b"]}\n");
 		Ok(buf)
+	}
+
+	pub fn fits_first(&mut self, q: &Query, ctx: &Context, mut row: Value, next: Option<Value>) -> Result<bool> {
+		q.project(&mut row);
+		self.next = next;
+		let reason = std::mem::replace(&mut self.reason, "byte_budget");
+		let size = self.encode(q, Some(ctx))?.len() + serde_json::to_vec(&row)?.len();
+		self.next = None;
+		self.reason = reason;
+		Ok(size <= q.max_bytes)
 	}
 
 	pub fn finish(mut self, q: &Query, ctx: Option<&Context>) -> Result<(Vec<u8>, Option<Value>)> {

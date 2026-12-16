@@ -63,7 +63,7 @@ fn check_step(tid: u32, step: u64, count: u64, position: Option<usize>) -> Resul
 	if let Some(i) = position {
 		details["request_index"] = json!(i);
 	}
-	Err(error("OUT_OF_RANGE", "Step outside thread").details(details))
+	Err(error("OUT_OF_RANGE", format!("Step {step} is outside T{tid}. Expected 0 <= step < {count}")).details(details))
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +74,16 @@ struct Window {
 	end: u64,
 }
 
+pub(super) fn step_range(q: &Query, tid: u32, count: u64) -> Result<[u64; 2]> {
+	let start = q.u("start").unwrap_or(0);
+	let end = q.u("end").unwrap_or(count);
+	if start > end || end > count {
+		return Err(error("OUT_OF_RANGE", format!("Invalid T{tid} range [{start}, {end}). Expected 0 <= start <= end <= {count}, end is exclusive"))
+			.details(json!({"tid":tid,"step_count":count.to_string(),"start":start.to_string(),"end":end.to_string()})));
+	}
+	Ok([start, end])
+}
+
 fn windows(index: &TraceIndex, q: &Query) -> Result<Vec<Window>> {
 	let tid = q.n("tid");
 	let mut rows = Vec::new();
@@ -82,13 +92,7 @@ fn windows(index: &TraceIndex, q: &Query) -> Result<Vec<Window>> {
 			continue;
 		}
 		let count = thread.step_count;
-		let start = q.u("start").unwrap_or(0);
-		let end = q.u("end").unwrap_or(count);
-		if start > end || end > count {
-			return Err(error("OUT_OF_RANGE", "Invalid step range").details(json!({
-				"tid":thread.tid,"step_count":count.to_string(),"start":start.to_string(),"end":end.to_string()
-			})));
-		}
+		let [start, end] = step_range(q, thread.tid, count)?;
 		rows.push(Window { tid: thread.tid, count, start, end });
 	}
 	if let Some(id) = tid
@@ -111,7 +115,7 @@ fn scope(page: &mut Page, q: &Query, ranges: &[Window]) {
 		page.scope["start"] = json!(r.start.to_string());
 		page.scope["end"] = json!(r.end.to_string());
 	}
-	if q.n("call").is_some() {
+	if q.n("call").is_some() && q.cmd != "calls" {
 		page.scope["scope"] = json!(q.s("scope").unwrap_or("inclusive"));
 	}
 }

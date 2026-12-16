@@ -1,4 +1,5 @@
 use super::*;
+mod memory;
 use spec::{Kind, Shape, in_set, kind, selector};
 use std::time::{Duration, Instant};
 
@@ -50,7 +51,8 @@ fn normalized(cmd: &str, key: &str, mut value: Value, cli: bool) -> Result<Value
 				value = json!(s.parse::<u64>().unwrap());
 			}
 			if !value.as_u64().is_some_and(|v| (lo as u64..=hi as u64).contains(&v)) {
-				return Err(bad());
+				return Err(invalid(format!("--{} expects an integer in {lo}..={hi}", key.replace('_', "-")))
+					.details(json!({"field":key,"minimum":lo,"maximum":hi})));
 			}
 		}
 		Kind::Decimal(positive) => {
@@ -58,22 +60,24 @@ fn normalized(cmd: &str, key: &str, mut value: Value, cli: bool) -> Result<Value
 				value = json!(n.to_string());
 			}
 			if !value.as_str().is_some_and(|s| decimal(s) && (!positive || s != "0")) {
-				return Err(bad());
+				let sign = if positive { "positive" } else { "nonnegative" };
+				return Err(invalid(format!("--{} expects a {sign} decimal integer", key.replace('_', "-"))).details(json!({"field":key})));
 			}
 		}
 		Kind::Hex(width) => {
 			let hex = value.as_str().and_then(|s| s.strip_prefix("0x"));
-			let decimal_offset = key == "offset" && (value.is_u64() || value.as_str().is_some_and(decimal));
-			if !decimal_offset && !hex.is_some_and(|s| {
+			let decimal_value = matches!(key, "offset" | "equals") && (value.is_u64() || value.as_str().is_some_and(decimal));
+			if !decimal_value && !hex.is_some_and(|s| {
 				!s.is_empty() && s.len() <= width && s.bytes().all(|b| b.is_ascii_hexdigit())
 			}) {
-				let suffix = if key == "offset" { " or an unsigned decimal offset (e.g. 0)" } else { "" };
+				let suffix = if matches!(key, "offset" | "equals") { " or an unsigned decimal integer" } else { "" };
 				return Err(invalid(format!("--{} expects 0x followed by 1 to {width} hex digits{suffix}",key.replace('_', "-")))
 					.details(json!({"field":key})));
 			}
 			value = json!(format!("0x{:0width$x}", number(&value).ok_or_else(bad)?));
 		}
 		Kind::Enum(set) if value.as_str().is_some_and(|s| in_set(set, s)) => {}
+		Kind::Enum(set) => return Err(error::choice(key, value.as_str().unwrap_or(""), set)),
 		Kind::Array => {
 			let list = value.as_array_mut().filter(|a| !a.is_empty()).ok_or_else(bad)?;
 			if key == "steps" && list.len() > 4096 {
@@ -111,8 +115,10 @@ pub(super) fn parse(cmd: &str, args: &[String]) -> Result<(Option<PathBuf>, Valu
 		}
 		let flag = token
 			.strip_prefix("--")
-			.filter(|s| !s.contains('_'))
 			.ok_or_else(|| invalid(token))?;
+		if flag.contains('_') {
+			return Err(invalid(format!("CLI options use hyphens. Use --{}", flag.replace('_', "-"))));
+		}
 		let key = &flag.replace('-', "_");
 		if key == "use_other" || options.get(key).is_some() && !matches!(key.as_str(), "so" | "event") {
 			return Err(invalid(format!("Unexpected or repeated {token}")));
@@ -218,32 +224,19 @@ impl Query {
 		for (key, v) in obj.iter_mut() {
 			let input = batch && cmd != "schema" && key == "input";
 			if (!input && !shape.allows(cmd, &view, key)) || batch && in_set("symbol_source symbol_map so prefer_atr", key) {
-				return Err(invalid(format!("Invalid {cmd} option --{}", key.replace('_', "-"))));
+				return Err(error::unknown(cmd, &view, key, false, &shape));
 			}
 			*v = normalized(cmd, key, v.take(), !batch)?;
 		}
 		if let Some(fields) = obj.get("fields").and_then(Value::as_array) {
 			for field in fields.iter().filter_map(Value::as_str) {
 				if !in_set(shape.keys, field) && !in_set(shape.fields, field) {
-					return Err(invalid(format!("Unknown field: {field}")));
+					return Err(error::unknown(cmd, &view, field, true, &shape));
 				}
 			}
 		}
-		if cmd == "memory"
-			&& let Some(fields) = obj.get("fields").and_then(Value::as_array) {
-			if obj.get("encoding").is_some_and(|v| v == "coverage")
-				&& fields.iter().any(|v| v.as_str().is_some_and(|s| s.starts_with("bytes_"))) {
-				return Err(invalid("Coverage excludes byte fields"));
-			}
-			let hex = fields.iter().any(|f| f == "bytes_hex");
-			let ascii = fields.iter().any(|f| f == "bytes_ascii");
-			if hex || ascii {
-				let encoding = if hex { "hex" } else { "ascii" };
-				if hex && ascii || obj.get("encoding").is_some_and(|e| e != encoding) {
-					return Err(invalid("Use one display encoding matching --fields"));
-				}
-				obj.insert("encoding".into(), json!(encoding));
-			}
+		if cmd == "memory" {
+			memory::normalize(obj)?;
 		}
 		if cmd == "diff" && obj.contains_key("other") {
 			if obj.contains_key("use_other") {
@@ -307,10 +300,21 @@ impl Query {
 		if has("address_mode") && !has("address") {
 			return Err(invalid("--address-mode requires --address"));
 		}
-		if cmd == "taint" {
-			if has("expand") && !has("group_by") {
-				return Err(invalid("--expand requires --group-by call"));
+		if has("expand") && !has("group_by") {
+			return Err(invalid("--expand requires --group-by"));
+		}
+		if cmd == "search" {
+			if has("numeric_source") && (!has("equals") || has("reg")) {
+				return Err(invalid("--numeric-source requires --equals without --reg"));
 			}
+			if !has("reg") && (has("changed changed_to") || view == "accesses" && has("equals")) {
+				return Err(invalid("Use --reg for this condition or --view steps --equals for a global number"));
+			}
+		}
+		if let (Some(min), Some(max)) = (self.n("min_depth"), self.n("max_depth")) && min > max {
+			return Err(invalid("--min-depth must not exceed --max-depth"));
+		}
+		if cmd == "taint" {
 			if has("reg") == has("address") || has("address") != has("length") || has("address") && has("width") {
 				return Err(invalid("Select --reg [--width 4|8] or --address with --length"));
 			}
@@ -370,14 +374,15 @@ impl Query {
 			return Err(invalid("Invalid step window or conflicting step selections"));
 		}
 		if has("start") && has("end") && self.u("start") > self.u("end") {
-			return Err(error("OUT_OF_RANGE", "Range start exceeds end"));
+			return Err(error("OUT_OF_RANGE", "--start must not exceed the exclusive --end")
+				.details(json!({"start":self.args["start"],"end":self.args["end"]})));
 		}
 		Ok(())
 	}
 
 	fn filter_key(cmd: &str, scope: &Value) -> Result<String> {
 		let mut filter = scope.clone();
-		filter.as_object_mut().unwrap().retain(|k, _| !in_set("fields detail text_offset text_length encoding", k));
+		filter.as_object_mut().unwrap().retain(|k, _| !in_set("fields detail text_offset text_length encoding output", k));
 		Ok(context::digest(&serde_json::to_vec(&(cmd, filter))?))
 	}
 
@@ -385,7 +390,7 @@ impl Query {
 		let view = self.s(selector(&self.cmd)).unwrap_or("");
 		let fields = spec::selection(&self.cmd, view);
 		let conditional = in_set(self.shape.options, "tid")
-			&& ["inv", "call", "step", "steps", "start", "end"].iter().any(|k| self.args.get(k).is_some());
+			&& ["inv", "call", "descendant_of", "step", "steps", "start", "end"].iter().any(|k| self.args.get(k).is_some());
 		let fields = if fields.is_empty() && conditional { "tid" } else { fields };
 		if self.cmd == "notes" && ctx.is_ktr() {
 			return Ok(());
@@ -444,6 +449,9 @@ impl Query {
 	}
 	pub fn view<'a>(&'a self, default: &'a str) -> &'a str {
 		self.s("view").unwrap_or(default)
+	}
+	pub fn output(&self) -> &str {
+		self.s("output").unwrap_or("full")
 	}
 	pub fn desc(&self) -> bool {
 		self.s("direction") == Some("desc")

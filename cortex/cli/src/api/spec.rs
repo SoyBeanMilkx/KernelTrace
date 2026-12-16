@@ -1,5 +1,8 @@
 use super::*;
 
+pub(super) const COMMON: &str =
+	"format max_bytes timeout_ms cursor page_size limit fields text_offset text_length other use_other so symbol_source symbol_map metrics progress prefer_atr output";
+
 pub(super) const MAX_RESPONSE_BYTES: u32 = 64 << 20;
 
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
@@ -84,7 +87,8 @@ impl Shape {
 
 	pub fn allows(&self, cmd: &str, view: &str, key: &str) -> bool {
 		match key {
-			"metrics" | "progress" => cmd != "schema",
+			"metrics" | "progress" | "output" => cmd != "schema",
+			"numeric_source" => cmd == "search" && view == "steps",
 			"prefer_atr" => !matches!(cmd, "schema" | "index" | "check" | "split" | "notes") && !writes(cmd, view)
 				&& !matches!((cmd, view), ("decode", "bytes" | "raw") | ("info", "sections" | "maps" | "symbols")),
 			"format" | "max_bytes" | "timeout_ms" => cmd != "batch",
@@ -109,12 +113,14 @@ impl Shape {
 
 const CALL_FIELDS: &str = "parent_id invocation_id depth external child_count target_va module target_offset name alias callsite_step body_start body_end return_step self_steps total_steps selected_self_steps selected_total_steps clipped args ret_val return_status body_confidence";
 const STEP_FIELDS: &str = "invocation_id segment_id kind pc insn mnemonic operands call_id flags timestamp cpu module module_offset symbol symbol_offset depth events raw_index byte_offset regs_before vectors_before deltas after_status mem call_target svc unavailable";
-const SEARCH: &str = "tid start end inv call scope direction scan_steps pc pc_end insn module offset symbol target mnemonic text ignore_case event svc reg equals changed changed_to address address_mode length access value byte observed_only";
+const SEARCH: &str = "tid start end inv call scope direction scan_steps pc pc_end insn module offset symbol target mnemonic text ignore_case event svc reg equals numeric_source changed changed_to address address_mode length access value byte observed_only";
 const METRIC: &str =
 	"name module first calls self_steps inclusive_steps min_self median_self p95_self max_self mean_self self_ratio";
 const CFG: &str = "tid call scope scan_steps";
-const MEMORY: &str = "byte_len bytes_base64 bytes_hex bytes_ascii known source access_index kind confidence reason stale stale_since stale_call_id stale_function";
-const STRINGS: &str = "tid inv call scope address address_mode text exact min_chars";
+pub(super) const BUFFER_FIELDS: &str = "address byte_len bytes_hex bytes_ascii validity_map known stale";
+const MEMORY: &str = "byte_len bytes_base64 bytes_hex bytes_ascii known source access_index kind confidence reason stale stale_since stale_call_id stale_function validity_map";
+const STRINGS: &str = "tid start end inv call scope address address_mode text exact min_chars";
+const CALL_FILTERS: &str = "tid call start end inv target module name external min_depth max_depth direction min_steps min_self_steps sort_by range_mode";
 
 pub(super) fn shape(cmd: &str, view: &str) -> Result<Shape> {
 	let (options, keys, fields) = match (cmd, view) {
@@ -162,7 +168,7 @@ pub(super) fn shape(cmd: &str, view: &str) -> Result<Shape> {
 		("search", "steps") => (
 			SEARCH,
 			"tid step",
-			"call_id pc insn matched_fields access_indices confidence external_writes",
+			"call_id pc insn matched_fields access_indices confidence external_writes numeric_matches",
 		),
 		("search", "accesses") => (
 			SEARCH,
@@ -170,21 +176,21 @@ pub(super) fn shape(cmd: &str, view: &str) -> Result<Shape> {
 			"call_id pc kind address size value byte_offsets confidence external_write",
 		),
 		("memory", "trace") => (
-			"tid step address address_mode length at encoding", "address",
-			"byte_len bytes_base64 bytes_hex bytes_ascii known source access_index kind confidence reason stale stale_since stale_call_id stale_function observed_address evidence validity",
+			"tid step address address_mode length at encoding layout", "address",
+			"byte_len bytes_base64 bytes_hex bytes_ascii known source access_index kind confidence reason stale stale_since stale_call_id stale_function observed_address evidence validity validity_map",
 		),
-		("memory", "static") => ("module offset length encoding", "address", MEMORY),
+		("memory", "static") => ("module offset length encoding layout", "address", MEMORY),
 		("calls", "list") => (
-			"tid start end inv target module name external max_depth direction min_steps min_self_steps sort_by",
+			"tid start end inv target module name external min_depth max_depth direction min_steps min_self_steps sort_by range_mode descendant_of",
 			"tid call_id",
 			CALL_FIELDS,
 		),
 		("calls", "node" | "ancestors") => ("tid call step", "tid call_id", CALL_FIELDS),
-		("calls", "children" | "subtree") => ("tid call", "tid call_id", CALL_FIELDS),
+		("calls", "children" | "subtree") => (CALL_FILTERS, "tid call_id", CALL_FIELDS),
 		("strings", "dynamic") => (
-			STRINGS,
+			"tid start end inv call scope address address_mode text exact min_chars group_by expand",
 			"string_id",
-			"tid invocation_id address text byte_len first_step last_step occurrences until confidence",
+			"tid invocation_id address text byte_len first_step last_step occurrences until confidence group_id versions group_start group_end",
 		),
 		("strings", "summary") => (
 			STRINGS, "string_id",
@@ -255,7 +261,7 @@ pub(super) fn shape(cmd: &str, view: &str) -> Result<Shape> {
 			"kind severity tid step call_id raw_index byte_offset expected actual confidence message",
 		),
 		("index", "") => ("out accelerate", "", ""),
-		("batch", "") => ("stdin", "", ""),
+		("batch", "") => ("stdin result_file", "", ""),
 		("session", _) => ("", "", ""),
 		("schema", "") => ("command part", "", ""),
 		("notes", "bookmark") => ("tid step clear revision", "", ""),
@@ -264,7 +270,7 @@ pub(super) fn shape(cmd: &str, view: &str) -> Result<Shape> {
 		("notes", "marks") => ("tid start end bookmarked text", "tid step", "call_id bookmark note"),
 		("notes", "aliases") => ("module text", "module relative address", "name original_name"),
 		("split", "") => ("out_dir max_input_steps tid start end", "", ""),
-		_ => return Err(invalid(format!("Unknown {cmd} view: {view}"))),
+		_ => return Err(error::choice(selector(cmd), view, views(cmd)?)),
 	};
 	Ok(Shape { options, keys, fields })
 }
@@ -288,7 +294,7 @@ pub(super) fn kind(cmd: &str, key: &str) -> Kind {
 	match key {
 		"fast" | "ignore_case" | "changed" | "include_code" | "include_unchanged" | "bookmarked" | "use_other"
 		| "clear" | "accelerate" | "stdin" | "observed_only" | "metrics" | "progress" | "prefer_atr" | "exact" => Flag,
-		"tid" | "inv" | "call" | "svc" | "max_depth" | "left_tid" | "right_tid" | "left_call" | "right_call" => {
+		"tid" | "inv" | "call" | "svc" | "min_depth" | "max_depth" | "descendant_of" | "left_tid" | "right_tid" | "left_call" | "right_call" => {
 			Number(0, u32::MAX)
 		}
 		"width" => Number(4, 8),
@@ -298,11 +304,16 @@ pub(super) fn kind(cmd: &str, key: &str) -> Kind {
 		"chunk_size" | "text_length" => Number(1, 65536),
 		"page_size" | "limit" => Number(1, 4096),
 		"bins" => Number(1, 1024),
-		"max_bytes" => Number(4096, MAX_RESPONSE_BYTES),
+		"max_bytes" => Number(1024, MAX_RESPONSE_BYTES),
 		"step" | "start" | "end" | "left_start" | "left_end" | "right_start" | "right_end" | "block" | "loop"
 		| "byte_offset" | "byte_length" | "edge" | "revision" | "text_offset" | "min_steps" | "min_self_steps" => Decimal(false),
 		"expand" => Decimal(false),
+		"group_by" if cmd == "strings" => Enum("history"),
 		"group_by" => Enum("call"),
+		"range_mode" => Enum("overlap start contained"),
+		"output" => Enum("full compact summary"),
+		"layout" => Enum("spans contiguous"),
+		"numeric_source" => Enum("any register change memory immediate"),
 		"length" | "scan_steps" | "max_input_steps" => Decimal(true),
 		"insn" => Hex(8),
 		"byte" => Hex(2),

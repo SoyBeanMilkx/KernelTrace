@@ -40,16 +40,41 @@ fn success(cmd: &str, view: &str) -> Result<Value> {
 	Ok(branch)
 }
 
+fn reduced(cmd: &str, view: &str, full: &Value) -> Value {
+	let props = &full["properties"];
+	let mut branch = object(json!({
+		"schema_version":{"const":1},"command":{"const":cmd},"id":nullable(ty("string")),"ok":{"const":true},
+		"output":choice("compact summary"),"view":{"const":(!view.is_empty()).then_some(view)},
+		"data":props["data"],"items":props["items"],"warnings":list(ty("Warning")),"page":ty("Page")
+	}));
+	branch["title"] = json!(format!("{}.reduced", full["title"].as_str().unwrap()));
+	branch["if"] = json!({"properties":{"output":{"const":"summary"}}});
+	branch["then"] = json!({"required":["summary"],"properties":{
+		"items":{"maxItems":0},
+		"summary":object(json!({"count":ty("N"),"first":nullable(ty("object")),"last":nullable(ty("object"))}))
+	}});
+	branch
+}
+
 pub(super) fn result(cmd: &str) -> Result<Value> {
 	let mut variants = Vec::new();
 	for &(name, _, _) in COMMANDS {
 		if name == cmd && name != "batch" || cmd == "batch" && batch_allowed(name) {
 			for view in views(name)? {
 				if cmd != "batch" || !spec::writes(name, view) {
-					variants.push(success(name, view)?);
+					let full = success(name, view)?;
+					let brief = (name != "schema").then(|| reduced(name, view, &full));
+					variants.push(full);
+					variants.extend(brief);
 				}
 			}
 		}
+	}
+	if cmd == "batch" {
+		variants.push(object(json!({
+			"schema_version":{"const":1},"command":nullable(ty("string")),"id":nullable(ty("string")),
+			"ok":ty("boolean"),"error_code":nullable(ty("string")),"offset":ty("U"),"bytes":ty("U")
+		})));
 	}
 	let mut failed = object(json!({
 		"schema_version":{"const":1},"command":nullable(ty("string")),"id":nullable(ty("string")),

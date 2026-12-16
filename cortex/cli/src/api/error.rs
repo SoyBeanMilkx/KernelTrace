@@ -38,6 +38,44 @@ pub(super) fn error(code: &'static str, msg: impl ToString) -> Error {
 	}
 }
 
+pub(super) fn choice(field: &str, supplied: &str, options: &str) -> Error {
+	let allowed = options.split_ascii_whitespace().collect::<Vec<_>>();
+	invalid(format!("Invalid --{} '{}'. Choose {}", field.replace('_', "-"), supplied, allowed.join(", ")))
+		.details(json!({"field":field,"allowed":allowed}))
+}
+
+fn distance(a: &str, b: &str) -> usize {
+	let mut costs: Vec<_> = (0..=b.len()).collect();
+	for (i, x) in a.bytes().enumerate() {
+		let mut prev = costs[0];
+		costs[0] = i + 1;
+		for (j, y) in b.bytes().enumerate() {
+			let next = (prev + usize::from(x != y)).min(costs[j].min(costs[j + 1]) + 1);
+			prev = std::mem::replace(&mut costs[j + 1], next);
+		}
+	}
+	costs[b.len()]
+}
+
+pub(super) fn unknown(cmd: &str, view: &str, key: &str, fields: bool, shape: &spec::Shape) -> Error {
+	let set = if fields {
+		format!("{} {}", shape.keys, shape.fields)
+	} else {
+		format!("{} {} {}", shape.options, spec::COMMON, spec::selector(cmd))
+	};
+	let allowed: Vec<_> = set.split_ascii_whitespace()
+		.filter(|s| fields || shape.allows(cmd, view, s))
+		.collect();
+	let closest = allowed.iter().filter(|s| s.len().abs_diff(key.len()) <= 2)
+		.map(|s| (distance(key, s), *s)).filter(|(d, _)| *d <= 2).min().map(|(_, s)| s);
+	let display = |s: &str| if fields { s.to_owned() } else { format!("--{}", s.replace('_', "-")) };
+	let hint = closest.map(|s| format!(" Did you mean {}?", display(s)))
+		.unwrap_or_else(|| format!(" See cortex --api 1 {cmd} --help."));
+	let what = if fields { "field" } else { "option" };
+	invalid(format!("Unknown {what} {} for {cmd} {view}.{hint}", display(key)))
+		.details(json!({"field":key,"view":view,"suggestion":closest,"allowed":allowed}))
+}
+
 pub(super) fn invalid(msg: impl ToString) -> Error {
 	error("INVALID_ARGUMENT", msg)
 }

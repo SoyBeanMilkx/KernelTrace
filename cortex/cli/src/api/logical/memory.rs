@@ -1,4 +1,5 @@
 use super::*;
+mod contiguous;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use cortex_core::engine::memory::address::{self, Resolution};
@@ -198,6 +199,9 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 		page.scope["address_mode"] = json!(q.s("address_mode").unwrap_or("auto"));
 		report_address(&mut page, &selection);
 	}
+	if q.s("layout") == Some("contiguous") {
+		return contiguous::read(ctx, q, page, &input, &selection, start..end, encoding);
+	}
 	let stale_index = page.warnings.len();
 	let mut addr = q.pos.as_u64().unwrap_or(start);
 	let first = addr;
@@ -231,7 +235,8 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 					.filter(|_| e.source.is_some() || e.reason == Some("conflicting"));
 				row["observed_address"] = json!(address.map(hex));
 			}
-			if encoding != "coverage" && q.wants("bytes_base64") {
+			if encoding != "coverage" && q.wants("bytes_base64")
+				&& (encoding == "base64" || q.output() == "full" || q.args.get("fields").is_some()) {
 				row["bytes_base64"] = json!(observed.map(|v| STANDARD.encode(v)));
 			}
 			if encoding == "hex" && q.wants("bytes_hex") {

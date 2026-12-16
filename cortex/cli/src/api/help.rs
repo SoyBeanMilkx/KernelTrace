@@ -106,14 +106,14 @@ fn argument(cmd: &str, key: &str) -> Value {
 		Kind::Number(_, _) if key == "width" => json!([4,8]),
 		Kind::Number(lo, hi) => json!(format!("{lo}..{hi}")),
 		Kind::Decimal(positive) => json!(if positive { "positive u64" } else { "u64" }),
-		Kind::Hex(_) if key == "offset" => json!("u64 or 0xHEX"),
+		Kind::Hex(_) if matches!(key, "offset" | "equals") => json!("u64 or 0xHEX"),
 		Kind::Hex(n) => json!(format!("0xHEX (1..{n})")),
 		Kind::Enum(values) => json!(values.split_ascii_whitespace().collect::<Vec<_>>()),
 		Kind::Array if key == "event" => json!(spec::EVENTS.split_ascii_whitespace().collect::<Vec<_>>()),
 		Kind::Array if key == "so" => json!("path"),
 		Kind::Array if key == "steps" => json!("u64,..."),
 		Kind::Array => json!("field,..."),
-		Kind::Text if in_set("out out_dir other symbol_source symbol_map", key) => json!("path"),
+		Kind::Text if in_set("out out_dir other result_file symbol_source symbol_map", key) => json!("path"),
 		Kind::Text => json!("string"),
 	}
 }
@@ -194,6 +194,17 @@ fn command(cmd: &str, q: &Query) -> Result<Value> {
 	let (args, hint) = example(cmd);
 	let options = options(cmd, views, q)?;
 	let mut notes = vec![hint];
+	if cmd != "schema" {
+		notes.push("--output full 默认保留完整响应。compact 省略重复的来源和查询范围。summary 只返回本页计数、首尾键和元数据，items 为空。检查 page.has_more 和 warnings。");
+	}
+	match cmd {
+		"batch" => notes.push("--result-file PATH 新建 JSONL 文件，逐条写入响应并刷新。终端回执的 offset 和 bytes 是文件内字节位置和含换行的长度。请求可单独覆盖 --output。"),
+		"memory" => notes.push("--layout contiguous 连续显示 hex 或 ascii。compact 默认合并，指定来源字段或 Base64 时按 spans 返回。validity_map 每字节一位，K 已知，S 可能过期，? 未知，C 冲突，B 生命周期边界。"),
+		"calls" => notes.push("list 用 --descendant-of ID 排除根节点和祖先。children 仅看直接子调用，subtree 包含根节点。三者支持 --min-depth、--max-depth 和 --range-mode overlap|start|contained，依次按相交、调用点落入、完整落入 [start,end) 筛选。"),
+		"strings" => notes.push("dynamic 和 summary 可按 first_step 使用 --start 和 --end，右边界不含。dynamic 用 --group-by history 折叠同线程、调用和地址的连续增长版本，--expand GROUP_ID 展开对应组。"),
+		"search" => notes.push("steps 的 --equals 支持十进制或 0x 十六进制。省略 --reg 时搜索步前通用寄存器、确认的寄存器变化值、标量访存值和整数立即数。--numeric-source 可限定来源，numeric_matches 返回每个命中位置。"),
+		_ => {}
+	}
 	let write_views: Vec<_> = spec::write_views(cmd).split_ascii_whitespace().collect();
 	if !write_views.is_empty() {
 		notes.push("write_views 列出的写入操作仅支持单次 JSON 命令，batch 只接受读取请求。");

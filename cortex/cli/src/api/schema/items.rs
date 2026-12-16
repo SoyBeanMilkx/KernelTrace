@@ -43,7 +43,13 @@ fn field(cmd: &str, view: &str, key: &str) -> Value {
 		("memory", _, "access_index" | "stale_call_id") => return nullable(ty("N")),
 		("memory", _, "stale") => return ty("boolean"),
 		("memory", _, "stale_function") => return nullable(ty("string")),
-		("memory", _, "bytes_hex") => return nullable(json!({"type":"string","pattern":"^([0-9a-f]{2})*$"})),
+		("memory", _, "bytes_hex") => return nullable(json!({"type":"string","pattern":"^([0-9a-f]{2}|[?]{2})*$"})),
+		("memory", _, "validity_map") => return json!({"type":"string","pattern":"^[KSCB?]+$"}),
+		("search", "steps", "numeric_matches") => return list(json!({"oneOf":[
+			object(json!({"source":choice("register change"),"register":ty("string")})),
+			object(json!({"source":{"const":"memory"},"access_index":ty("N"),"kind":choice("read write snapshot")})),
+			object(json!({"source":{"const":"immediate"},"operand_index":ty("N")}))
+		]})),
 		("memory", _, "bytes_ascii") => return nullable(json!({"type":"string","pattern":"^[ -~]*$"})),
 		("memory", _, "bytes_base64") => return nullable(ty("Bytes")),
 		("memory", _, "kind") => return choice("read write snapshot static unknown"),

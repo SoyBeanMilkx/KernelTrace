@@ -5,6 +5,8 @@ use cortex_core::engine::search_index::Events;
 use cortex_core::model::{Confidence, ResolvedAddr};
 use std::collections::HashMap;
 
+mod numeric;
+
 enum Register {
 	Equals(u64),
 	Changed(Option<u64>),
@@ -31,7 +33,7 @@ struct Filter<'a> {
 
 fn register(q: &Query) -> Result<Option<(usize, Register)>> {
 	let Some(name) = q.s("reg") else {
-		forbid(q, &["equals", "changed", "changed_to"])?;
+		forbid(q, &["changed", "changed_to"])?;
 		return Ok(None);
 	};
 	let id = query::register(name)?;
@@ -94,13 +96,16 @@ impl<'a> Filter<'a> {
 		}
 		let register = register(q)?;
 		let memory = memory(q, accesses)?;
-		let fields: Vec<_> = [
+		let mut fields: Vec<_> = [
 			"pc", "insn", "module", "offset", "symbol", "target", "mnemonic", "text", "event", "svc", "reg", "address",
 			"access", "value", "byte",
 		]
 		.into_iter()
 		.filter(|&name| q.args.get(name).is_some())
 		.collect();
+		if register.is_none() && q.u("equals").is_some() {
+			fields.push("equals");
+		}
 		if !accesses && fields.is_empty() {
 			return Err(invalid("Specify a search condition or --view accesses"));
 		}
@@ -249,12 +254,14 @@ impl Scan {
 pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let accesses = q.view("steps") == "accesses";
 	let mut filter = Filter::new(q, accesses)?;
+	let mut numeric = numeric::Numeric::new(q);
+	let details = numeric.is_some() && q.wants("numeric_matches") && q.output() != "summary";
 	let index = ctx.index()?;
 	let mut selected = Selection::new(
 		ctx,
 		q,
 		windows(index, q)?,
-		filter.register.is_some(),
+		filter.register.is_some() || numeric.as_ref().is_some_and(numeric::Numeric::registers),
 		filter.mnemonic.is_some() || filter.text.is_some(),
 	)?;
 	let mut page = Page::new(json!({"unit":if accesses { "access" } else { "step" }}));
@@ -341,6 +348,16 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 				continue;
 			}
 		}
+		let mut numbers = numeric::Hits::default();
+		if let Some(test) = &mut numeric {
+			numbers = test.matches(&step, details);
+			if numbers.confidence.is_none() {
+				if numbers.unknown {
+					scan.unknown += 1;
+				}
+				continue;
+			}
+		}
 		if skip == 0 && (decision.is_none() || unknown && (accesses || matches.is_empty())) {
 			scan.unknown += 1;
 		}
@@ -351,7 +368,7 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 		let count = if accesses { matches.len() + writes.len() } else { 1 };
 		for i in skip..count {
 			let position = if q.desc() { count - 1 - i } else { i };
-			let item = if accesses && position < writes.len() {
+			let mut item = if accesses && position < writes.len() {
 				let write = external::describe(index, row.tid, writes[position])?;
 				json!({"tid":row.tid,"step":row.step.to_string(),"call_id":row.call_id,"pc":hex(row.pc),
 					"access_index":null,"kind":"external_write","address":write["address"],"size":null,"value":null,
@@ -364,11 +381,12 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 					"value":m.value.map(hex),"byte_offsets":offsets,"confidence":m.confidence(),"external_write":null})
 			} else {
 				let external = writes.iter().map(|&id| external::describe(index, row.tid, id)).collect::<Result<Vec<_>>>()?;
-				let confidence = if !external.is_empty() || !matches.is_empty() {
+				let confidence = if !external.is_empty() || !matches.is_empty() || numbers.confidence.is_some() {
 					matches
 						.iter()
 						.map(|(i, _)| row.mem[*i].confidence())
 						.chain((!external.is_empty()).then_some(Confidence::Inferred))
+						.chain(numbers.confidence)
 						.min_by_key(|v| match v {
 							Confidence::Unknown => 0,
 							Confidence::Inferred => 1,
@@ -386,6 +404,9 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 					"insn":code.then(|| word(row.insn)),"matched_fields":filter.fields,
 					"external_writes":external,"access_indices":matches.iter().map(|(i, _)| *i).collect::<Vec<_>>(),"confidence":confidence})
 			};
+			if !numbers.items.is_empty() {
+				item["numeric_matches"] = Value::Array(std::mem::take(&mut numbers.items));
+			}
 			let next = if i + 1 < count {
 				json!([pos, i + 1])
 			} else {

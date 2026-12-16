@@ -65,49 +65,46 @@ fn relation(index: &TraceIndex, q: &Query, r: Window, mut page: Page) -> Result<
 	};
 	let nodes = index.nodes(r.tid)?;
 	let call = node(index, r.tid, id)?;
-	let view = q.view("node");
-	if view == "children" {
-		let mut i = q.pos.as_u64().map_or(id as usize + 1, |v| v as usize);
-		while let Some(child) = nodes.get(i).filter(|c| c.parent_id == Some(id)) {
-			q.check()?;
-			let next = subtree_end(nodes, child).max(i + 1);
-			if !page.push(q, render(index, q, nodes, child, r)?, json!(next)) {
-				if nodes.get(next).is_none_or(|c| c.parent_id != Some(id)) {
-					page.next = None;
-				}
-				break;
-			}
-			i = next;
+	let mut path = vec![call];
+	if q.view("") == "ancestors" {
+		let mut current = call;
+		while let Some(parent) = current.parent_id {
+			current = node(index, r.tid, parent)?;
+			path.push(current);
 		}
-	} else if view == "subtree" {
-		let first = id as usize;
-		page.list(q, subtree_end(nodes, call).saturating_sub(first), |i| {
-			render(index, q, nodes, &nodes[first + i], r)
-		})?;
-	} else {
-		let mut path = vec![call];
-		if view == "ancestors" {
-			let mut current = call;
-			while let Some(parent) = current.parent_id {
-				current = node(index, r.tid, parent)?;
-				path.push(current);
-			}
-			path.reverse();
-		}
-		page.list(q, path.len(), |i| render(index, q, nodes, path[i], r))?;
+		path.reverse();
 	}
+	page.list(q, path.len(), |i| render(index, q, nodes, path[i], r))?;
 	Ok(page)
+}
+
+fn bounds(nodes: &[CallNode], r: Window, parent: Option<&CallNode>, view: &str) -> std::ops::Range<usize> {
+	let mut end = nodes.partition_point(|n| n.start_step < r.end);
+	let start = if let Some(root) = parent {
+		end = end.min(subtree_end(nodes, root));
+		root.id as usize + usize::from(view != "subtree")
+	} else {
+		0
+	};
+	start..if r.start == r.end { start } else { end.max(start) }
 }
 
 pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let index = ctx.index()?;
 	let mut ranges = windows(index, q)?;
 	let mut page = Page::new(json!({"unit":"call"}));
-	if q.view("list") != "list" {
+	let view = q.view("list");
+	if matches!(view, "node" | "ancestors") {
 		thread_id(q)?;
 		return relation(index, q, ranges[0], page);
 	}
-	scope(&mut page, q, &ranges);
+	if view == "list" {
+		scope(&mut page, q, &ranges);
+	}
+	let root = q.n("descendant_of").or_else(|| q.n("call"));
+	let parent = root.map(|id| node(index, thread_id(q)?, id)).transpose()?;
+	let min_depth = q.n("min_depth").unwrap_or(0);
+	let range_mode = q.s("range_mode").unwrap_or("overlap");
 	let target = q.u("target");
 	let module = q.s("module");
 	let inv = q.n("inv");
@@ -117,6 +114,10 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let work = query::Workload::new(q, "total_steps");
 	let matches = |n: &CallNode, r: Window| {
 		n.end_step >= r.start && work.keep(n.total_steps, n.self_steps)
+			&& (view != "children" || n.parent_id == root)
+			&& (range_mode == "overlap" || n.start_step >= r.start)
+			&& (range_mode != "contained" || n.end_step < r.end)
+			&& u32::from(n.depth) >= min_depth
 			&& inv.is_none_or(|v| n.invocation_id == v)
 			&& target.is_none_or(|v| n.target_va == v)
 			&& module.is_none_or(|v| n.module == v)
@@ -132,7 +133,8 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 				if r.start == r.end {
 					continue;
 				}
-				for n in index.nodes(r.tid)?.iter().take_while(|n| n.start_step < r.end) {
+				let nodes = index.nodes(r.tid)?;
+				for n in &nodes[bounds(nodes, r, parent, view)] {
 					if n.id.is_multiple_of(4096) {
 						q.check()?;
 					}
@@ -152,12 +154,12 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 		})?;
 		return Ok(page);
 	}
-	if ["target", "module", "inv", "external", "max_depth", "name", "start", "end", "min_steps", "min_self_steps"]
+	if view != "children" && ["target", "module", "inv", "external", "min_depth", "max_depth", "name", "start", "end", "min_steps", "min_self_steps"]
 		.iter()
 		.all(|&key| q.args.get(key).is_none()) {
 		let mut count = 0;
 		for r in &ranges {
-			count += index.nodes(r.tid)?.len() as u64;
+			count += bounds(index.nodes(r.tid)?, *r, parent, view).len() as u64;
 		}
 		page.total = Some(count);
 	}
@@ -166,25 +168,41 @@ pub(super) fn run(ctx: &Context, q: &Query) -> Result<Page> {
 	let mut scanned = 0u64;
 	for (w, &r) in ranges.iter().enumerate().skip(first) {
 		let nodes = index.nodes(r.tid)?;
-		let end = if r.start == r.end { 0 } else { nodes.partition_point(|n| n.start_step < r.end) };
-		for i in std::mem::take(&mut offset)..end {
+		let span = bounds(nodes, r, parent, view);
+		let end = span.len();
+		let origin = if view == "children" { span.start } else { 0 };
+		let mut i = if view == "list" {
+			std::mem::take(&mut offset)
+		} else {
+			q.pos.as_u64().map_or(0, |v| (v as usize).saturating_sub(origin))
+		};
+		if i > end {
+			return Err(error("INVALID_CURSOR", "Call cursor outside selection"));
+		}
+		while i < end {
 			if scanned.is_multiple_of(4096) {
 				q.check()?;
 			}
 			scanned += 1;
-			let n = &nodes[if q.desc() { end - i - 1 } else { i }];
+			let n = &nodes[if q.desc() { span.end - i - 1 } else { span.start + i }];
+			i = if view == "children" && !q.desc() {
+				(subtree_end(nodes, n) - span.start).min(end).max(i + 1)
+			} else {
+				i + 1
+			};
 			if !matches(n, r) {
 				continue;
 			}
-			page.scanned = Some(scanned);
-			if !page.push(q, render(index, q, nodes, n, r)?, json!([w, i + 1])) {
-				if i + 1 == end && w + 1 == ranges.len() {
+			let next = if view == "list" { json!([w, i]) } else { json!(origin + i) };
+			page.scanned = (view == "list").then_some(scanned);
+			if !page.push(q, render(index, q, nodes, n, r)?, next) {
+				if i == end && w + 1 == ranges.len() {
 					page.next = None;
 				}
 				return Ok(page);
 			}
 		}
 	}
-	page.scanned = Some(scanned);
+	page.scanned = (view == "list").then_some(scanned);
 	Ok(page)
 }

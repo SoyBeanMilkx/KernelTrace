@@ -1,4 +1,6 @@
 use super::*;
+mod history;
+pub(in crate::api) use history::Group;
 use super::content::{module_matches, scan};
 use cortex_core::engine::memory::address;
 use cortex_core::engine::strings::{TraceString, printable_strings};
@@ -112,13 +114,18 @@ fn dynamic_strings(ctx: &Context, q: &Query, page: Page, keep: impl Fn(&str) -> 
 		}
 		_ => None,
 	};
-	let range = call.map(|node| {
+	let mut range = call.map(|node| {
 		if node.total_steps == 0 {
 			[node.start_step, node.start_step + 1]
 		} else {
 			[node.body_start(), node.end_step.saturating_add(1)]
 		}
 	});
+	if let Some(tid) = tid && (q.u("start").is_some() || q.u("end").is_some()) {
+		let [start, end] = logical::step_range(q, tid, logical::length(index, tid)?)?;
+		let [lo, hi] = range.unwrap_or([start, end]);
+		range = Some([lo.max(start), hi.min(end)]);
+	}
 	let self_call = call.filter(|n| n.total_steps > 0 && q.s("scope") == Some("self")).map(|n| n.id);
 	let rows = history(index, q)?;
 	let (window, includes) = index.string_window(rows, tid.map(|t| (t, range)), self_call)?;
@@ -133,16 +140,17 @@ fn dynamic_strings(ctx: &Context, q: &Query, page: Page, keep: impl Fn(&str) -> 
 	if q.view("") == "summary" {
 		return summary(ctx, q, page, rows, window, matches);
 	}
-	scan(page, q, window, |id| {
-		let s = &rows[id];
-		if !matches(s) {
-			return None;
-		}
-		Some(json!({"string_id":id.to_string(),"tid":s.tid,"invocation_id":s.invocation_id,"address":hex(s.address),"text":s.text,
+	if q.s("group_by") == Some("history") {
+		return history::grouped(ctx, q, page, rows, window, matches);
+	}
+	scan(page, q, window, |id| matches(&rows[id]).then(|| item(id, &rows[id])))
+}
+
+fn item(id: usize, s: &TraceString) -> Value {
+	json!({"string_id":id.to_string(),"tid":s.tid,"invocation_id":s.invocation_id,"address":hex(s.address),"text":s.text,
 			"byte_len":s.text.len().to_string(),"first_step":s.step.to_string(),
 			"last_step":s.history.last_step.to_string(),"occurrences":s.history.occurrences.to_string(),
-			"until":s.history.until.map(|v|v.to_string()),"confidence":s.history.confidence}))
-	})
+			"until":s.history.until.map(|v|v.to_string()),"confidence":s.history.confidence})
 }
 
 pub(super) fn run(ctx: &Context, q: &Query, view: &str) -> Result<Page> {

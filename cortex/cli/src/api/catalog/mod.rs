@@ -1,7 +1,7 @@
 mod content;
 mod notes;
 mod strings;
-pub(super) use strings::Summary;
+pub(super) use strings::{Group, Summary};
 
 use super::*;
 use cortex_core::engine::inventory::Inventory;
